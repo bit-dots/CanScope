@@ -1,5 +1,5 @@
 import { Component, createMemo, createSignal, For, Show } from 'solid-js';
-import { ChevronDown, ChevronRight, Database, FileText, Network, Plus, Radio, Trash2 } from 'lucide-solid';
+import { ChevronDown, ChevronRight, FileText, Network, Plus, Radio, Trash2 } from 'lucide-solid';
 import PanelSettingsWindow from './PanelSettingsWindow';
 import './ChannelConfigDialog.css';
 
@@ -163,7 +163,6 @@ const ChannelConfigDialog: Component<ChannelConfigDialogProps> = (props) => {
                           setError('');
                         }}
                       >
-                        <Radio size={15} />
                         <span>CAN {channelId + 1}</span>
                       </button>
                       <button
@@ -199,7 +198,6 @@ const ChannelConfigDialog: Component<ChannelConfigDialogProps> = (props) => {
                   aria-disabled="true"
                 >
                   <span class="channel-config__tree-toggle-spacer" />
-                  <Network size={16} />
                   <span class="channel-config__tree-label">硬件映射</span>
                   <span class="channel-config__tree-status">暂未支持</span>
                 </div>
@@ -222,7 +220,6 @@ const ChannelConfigDialog: Component<ChannelConfigDialogProps> = (props) => {
                     >
                       {databaseExpanded() ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
                     </button>
-                    <Database size={16} />
                     <span class="channel-config__tree-label">数据库</span>
                   </div>
 
