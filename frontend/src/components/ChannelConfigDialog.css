@@ -147,13 +147,24 @@
 }
 
 .channel-config__detail {
+  display: flex;
   width: 100%;
+  flex-direction: column;
+  gap: 14px;
   padding: 24px;
 }
 
 .channel-config__section {
-  padding: 20px 0 22px;
-  border-bottom: 1px solid var(--border);
+  min-width: 0;
+  padding: 16px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-primary);
+}
+
+.channel-config__section--disabled {
+  padding-top: 12px;
+  padding-bottom: 12px;
 }
 
 .channel-config__section-heading {
@@ -193,15 +204,8 @@
   line-height: 1.5;
 }
 
-.channel-config__database-empty {
-  margin: 14px 0 0 24px;
-  color: var(--text-muted);
-  font-size: 12px;
-  line-height: 1.5;
-}
-
 .channel-config__dbc-list {
-  max-width: 720px;
+  max-width: 100%;
   margin: 14px 0 0 24px;
   overflow: hidden;
   border: 1px solid var(--border);
@@ -354,13 +358,6 @@
   white-space: nowrap;
 }
 
-.channel-config__binding-warning {
-  margin: 10px 0 0;
-  color: var(--warning);
-  font-size: 11px;
-  line-height: 1.5;
-}
-
 .channel-config__empty-list,
 .channel-config__empty-detail {
   display: flex;
@@ -420,7 +417,6 @@
   }
 
   .channel-config__dbc-list,
-  .channel-config__database-empty,
   .channel-config__resource-picker {
     margin-left: 0;
   }

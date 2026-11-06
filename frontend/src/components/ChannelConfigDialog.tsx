@@ -198,9 +198,6 @@ const ChannelConfigDialog: Component<ChannelConfigDialogProps> = (props) => {
                     <h4 id="channel-hardware-heading">硬件映射</h4>
                     <span class="channel-config__section-status">暂未支持</span>
                   </div>
-                  <p class="channel-config__section-description">
-                    硬件通道映射暂不可配置。
-                  </p>
                 </section>
 
                 <section class="channel-config__section" aria-labelledby="channel-database-heading">
@@ -208,14 +205,6 @@ const ChannelConfigDialog: Component<ChannelConfigDialogProps> = (props) => {
                     <Database size={16} />
                     <h4 id="channel-database-heading">数据库</h4>
                   </div>
-                  <p class="channel-config__section-description">
-                    绑定用于解码此逻辑通道报文的 DBC 文件。
-                  </p>
-                  <Show when={selectedBindings().length > 1}>
-                    <p class="channel-config__binding-warning" role="status">
-                      此通道已有多个 DBC 绑定。当前解码只使用其中一份；解除多余绑定后再选择单个文件。
-                    </p>
-                  </Show>
                   <div class="channel-config__dbc-list" role="group" aria-label="当前通道 DBC 绑定">
                     <Show
                       when={selectedBindings().length > 0}
@@ -226,7 +215,7 @@ const ChannelConfigDialog: Component<ChannelConfigDialogProps> = (props) => {
                             class="channel-config__dbc-action"
                             onClick={() => setResourcePickerOpen(!resourcePickerOpen())}
                             disabled={busy() || availableDbcs().length === 0}
-                            title={availableDbcs().length === 0 ? '请先在数据库管理器中导入 DBC' : '绑定 DBC'}
+                            aria-label="绑定 DBC"
                           >
                             绑定
                           </button>
@@ -247,7 +236,7 @@ const ChannelConfigDialog: Component<ChannelConfigDialogProps> = (props) => {
                               class="channel-config__dbc-action"
                               onClick={() => setResourcePickerOpen(!resourcePickerOpen())}
                               disabled={busy() || availableDbcs().length === 0}
-                              title={availableDbcs().length === 0 ? '请先在数据库管理器中导入 DBC' : '更换 DBC'}
+                              aria-label="更换 DBC"
                             >
                               更换
                             </button>
@@ -269,11 +258,6 @@ const ChannelConfigDialog: Component<ChannelConfigDialogProps> = (props) => {
                       </For>
                     </Show>
                   </div>
-                  <Show when={availableDbcs().length === 0}>
-                    <p class="channel-config__database-empty">
-                      请先在数据库管理器中导入 DBC 文件，然后才能绑定。
-                    </p>
-                  </Show>
                   <Show when={resourcePickerOpen() && availableDbcs().length > 0}>
                     <div class="channel-config__resource-picker" role="group" aria-label="选择 DBC 资源">
                       <div class="channel-config__resource-picker-heading">选择已导入的 DBC</div>
