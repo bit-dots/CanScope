@@ -248,7 +248,7 @@ const AddSignalDialog: Component<AddSignalDialogProps> = (props) => {
                             classList={{ 'add-signal-dialog__channel-arrow--open': open() }}
                           />
                           <span class="add-signal-dialog__channel-name">
-                            CAN {busId}
+                            CAN {busId + 1}
                           </span>
                           <span class="add-signal-dialog__channel-count">
                             {bindings.length} DBC

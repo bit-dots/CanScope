@@ -206,6 +206,7 @@ export interface PanelLayoutJson {
 }
 
 export interface DbcBinding {
+  /** Zero-based internal bus index; display labels use busId + 1. */
   busId: number;
   path: string;
 }

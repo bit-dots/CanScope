@@ -7,6 +7,7 @@ export interface DatabaseEntry {
   name: string;
   path: string;
   type: 'dbc' | 'ldf';
+  // Zero-based internal bus indexes; the UI displays each index plus one.
   busIds: number[];
 }
 
@@ -426,11 +427,11 @@ const DatabaseManagerDialog: Component<DatabaseManagerProps> = (props) => {
         if (typeof path !== 'string') continue;
         const existing = existingMap.get(path);
         if (existing) {
-          if (!existing.busIds.includes(1)) {
+          if (!existing.busIds.includes(0)) {
             setEntries((prev) =>
               prev.map((e) =>
                 e.path === path
-                  ? { ...e, busIds: [...e.busIds, 1].sort((a, b) => a - b) }
+                  ? { ...e, busIds: [...e.busIds, 0].sort((a, b) => a - b) }
                   : e
               )
             );
@@ -441,7 +442,7 @@ const DatabaseManagerDialog: Component<DatabaseManagerProps> = (props) => {
             name: getFileName(path),
             path,
             type: getFileType(path),
-            busIds: [1],
+            busIds: [0],
           });
         }
       }
@@ -804,7 +805,7 @@ const DatabaseManagerDialog: Component<DatabaseManagerProps> = (props) => {
                           checked={isChannelChecked(entry.id, busId)}
                           onChange={() => toggleChannel(entry.id, busId)}
                         />
-                        <span>CAN {busId}</span>
+                        <span>CAN {busId + 1}</span>
                       </label>
                     )}
                   </For>
@@ -837,7 +838,7 @@ const DatabaseManagerDialog: Component<DatabaseManagerProps> = (props) => {
                     <div class="dm-sidebar__channels">
                       <For each={entry().busIds}>
                         {(busId) => (
-                          <span class="dm-sidebar__channel">CAN {busId}</span>
+                          <span class="dm-sidebar__channel">CAN {busId + 1}</span>
                         )}
                       </For>
                     </div>
