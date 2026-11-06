@@ -19,9 +19,11 @@ pub enum PlaybackState {
 pub struct PlaybackFrame {
     pub timestamp: f64,
     pub source_index: Option<usize>,
+    pub source_bus_id: u8,
     pub bus_id: u8,
     pub can_id: u32,
     pub is_extended: bool,
+    pub is_remote: bool,
     pub is_fd: bool,
     pub is_brs: bool,
     pub is_error: bool,
@@ -37,9 +39,11 @@ impl From<CanFrame> for PlaybackFrame {
         Self {
             timestamp: f.timestamp,
             source_index: None,
+            source_bus_id: f.bus_id,
             bus_id: f.bus_id,
             can_id: f.can_id,
             is_extended: f.is_extended,
+            is_remote: f.is_remote,
             is_fd: f.is_fd,
             is_brs: f.is_brs,
             is_error: f.is_error,
@@ -55,6 +59,7 @@ impl From<CanFrame> for PlaybackFrame {
 pub struct PlaybackEngine<S> {
     stream: S,
     dbcs: HashMap<u8, Dbc>,
+    channel_mapping: HashMap<u8, u8>,
     state: PlaybackState,
     speed: f64,
     loop_enabled: bool,
@@ -68,6 +73,7 @@ impl<S: CanFrameStream> PlaybackEngine<S> {
         Self {
             stream,
             dbcs: HashMap::new(),
+            channel_mapping: HashMap::new(),
             state: PlaybackState::Stopped,
             speed: 1.0,
             loop_enabled: false,
@@ -79,6 +85,32 @@ impl<S: CanFrameStream> PlaybackEngine<S> {
 
     pub fn set_dbcs(&mut self, dbcs: HashMap<u8, Dbc>) {
         self.dbcs = dbcs;
+    }
+
+    pub fn set_channel_mapping(&mut self, mapping: HashMap<u8, u8>) {
+        self.channel_mapping = mapping;
+    }
+
+    pub fn remap_playback_frame(&self, frame: &mut PlaybackFrame, logical_bus_id: u8) {
+        frame.bus_id = logical_bus_id;
+        let can_frame = CanFrame {
+            timestamp: frame.timestamp,
+            bus_id: logical_bus_id,
+            can_id: frame.can_id,
+            is_extended: frame.is_extended,
+            is_remote: frame.is_remote,
+            is_fd: frame.is_fd,
+            is_brs: frame.is_brs,
+            is_error: frame.is_error,
+            is_tx: frame.is_tx,
+            dlc: frame.dlc,
+            data: *frame.data,
+        };
+        let dbc = self.dbcs.get(&logical_bus_id).filter(|_| !frame.is_error);
+        frame.signals = dbc.and_then(|dbc| dbc.decode_frame(&can_frame).ok());
+        frame.message_name = dbc
+            .and_then(|dbc| dbc.get_message(frame.can_id))
+            .map(|message| message.name.clone());
     }
 
     pub fn state(&self) -> PlaybackState {
@@ -171,7 +203,7 @@ impl<S: CanFrameStream> PlaybackEngine<S> {
             SeekError::IoError(_) => PlaybackError::SeekError(e.to_string()),
         })?;
 
-        let frame = match self
+        let mut frame = match self
             .stream
             .next()
             .map_err(|e| PlaybackError::SeekError(e.to_string()))?
@@ -179,6 +211,12 @@ impl<S: CanFrameStream> PlaybackEngine<S> {
             Some(f) => f,
             None => return Ok(None),
         };
+        let source_bus_id = frame.bus_id;
+        frame.bus_id = self
+            .channel_mapping
+            .get(&source_bus_id)
+            .copied()
+            .unwrap_or(source_bus_id);
 
         self.current_time = Some(frame.timestamp);
         self.frame_count = self.frame_count.saturating_sub(1);
@@ -192,9 +230,11 @@ impl<S: CanFrameStream> PlaybackEngine<S> {
         Ok(Some(PlaybackFrame {
             timestamp: frame.timestamp,
             source_index: None,
+            source_bus_id,
             bus_id: frame.bus_id,
             can_id: frame.can_id,
             is_extended: frame.is_extended,
+            is_remote: frame.is_remote,
             is_fd: frame.is_fd,
             is_brs: frame.is_brs,
             is_error: frame.is_error,
@@ -218,7 +258,13 @@ impl<S: CanFrameStream> PlaybackEngine<S> {
                 .next()
                 .map_err(|e| PlaybackError::SeekError(e.to_string()))?
             {
-                Some(frame) => {
+                Some(mut frame) => {
+                    let source_bus_id = frame.bus_id;
+                    frame.bus_id = self
+                        .channel_mapping
+                        .get(&source_bus_id)
+                        .copied()
+                        .unwrap_or(source_bus_id);
                     let ts = frame.timestamp;
 
                     if self.recent_timestamps.len() >= STEP_BACK_BUFFER {
@@ -238,9 +284,11 @@ impl<S: CanFrameStream> PlaybackEngine<S> {
                     batch.push(PlaybackFrame {
                         timestamp: ts,
                         source_index: None,
+                        source_bus_id,
                         bus_id: frame.bus_id,
                         can_id: frame.can_id,
                         is_extended: frame.is_extended,
+                        is_remote: frame.is_remote,
                         is_fd: frame.is_fd,
                         is_brs: frame.is_brs,
                         is_error: frame.is_error,

@@ -1,9 +1,10 @@
 import { Component, createSignal, createEffect, onCleanup, onMount, For, Show } from 'solid-js';
 import { Portal } from 'solid-js/web';
 import { invoke } from '@tauri-apps/api/core';
-import { Play, Pause, Square, StepBack, StepForward, Gauge, Repeat, FilePlusCorner, FolderPlus, FileXCorner, Trash2, Settings, ChevronDown, ChevronUp, Check } from 'lucide-solid';
-import type { LoopScope, PlaybackMode, PlaylistInfo, PlaybackState } from '../types';
+import { Play, Pause, Square, StepBack, StepForward, Gauge, Repeat, FilePlusCorner, FolderPlus, FileXCorner, Trash2, Settings, ChevronDown, ChevronUp, Check, Network } from 'lucide-solid';
+import type { LoopScope, PlaybackMode, PlaylistFileInfo, PlaylistInfo, PlaybackState, SourceChannelMapping } from '../types';
 import PanelSettingsWindow from './PanelSettingsWindow';
+import ChannelMappingDialog from './ChannelMappingDialog';
 import './PlaybackPanel.css';
 
 interface PlaybackPanelProps {
@@ -23,6 +24,7 @@ interface PlaybackPanelProps {
   onSeek: (timestamp: number) => Promise<void> | void;
   onClearPlaylist: () => Promise<boolean>;
   onRefreshPlaylist: () => Promise<void> | void;
+  onSetFileChannelMapping: (filePath: string, mappings: SourceChannelMapping[]) => Promise<void>;
 }
 
 function formatDuration(seconds: number | null): string {
@@ -78,6 +80,7 @@ function formatFrameCount(count: number | null): string {
 const PlaybackPanel: Component<PlaybackPanelProps> = (props) => {
   const [currentTime, setCurrentTime] = createSignal<number>(0);
   const [isDragging, setIsDragging] = createSignal(false);
+  const [mappingFile, setMappingFile] = createSignal<PlaylistFileInfo | null>(null);
   let timelineRef!: HTMLDivElement;
 
   // 倍速下拉菜单
@@ -333,6 +336,18 @@ const PlaybackPanel: Component<PlaybackPanelProps> = (props) => {
     setCurrentTime(0);
     setSelectedFiles(new Set<number>());
     setSelectedFileAnchor(null);
+  };
+
+  const handleApplyChannelMapping = async (mappings: SourceChannelMapping[]) => {
+    const file = mappingFile();
+    if (!file) return;
+    try {
+      await props.onSetFileChannelMapping(file.filePath, mappings);
+      setMappingFile(null);
+    } catch (error) {
+      console.error('Failed to set channel mapping:', error);
+      alert(`保存通道映射失败：${String(error)}`);
+    }
   };
 
   const handleSelectAll = async () => {
@@ -941,7 +956,21 @@ const PlaybackPanel: Component<PlaybackPanelProps> = (props) => {
                       </label>
                     </td>
                     <td class="playback-panel__td playback-panel__td--name">
-                      <span class="playback-panel__file-name">{file.fileName}</span>
+                      <div class="playback-panel__file-name-row">
+                        <span class="playback-panel__file-name">{file.fileName}</span>
+                        <button
+                          type="button"
+                          class="playback-panel__channel-mapping-btn"
+                          title="配置来源通道到逻辑通道的映射"
+                          aria-label={`配置 ${file.fileName} 的通道映射`}
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            setMappingFile(file);
+                          }}
+                        >
+                          <Network size={13} />
+                        </button>
+                      </div>
                       <span class="playback-panel__file-meta">
                         {formatDuration(file.duration)} · {formatFrameCount(file.totalFrames)} 帧
                         {' · '}
@@ -1249,6 +1278,15 @@ const PlaybackPanel: Component<PlaybackPanelProps> = (props) => {
             </button>
           </div>
         </PanelSettingsWindow>
+      </Show>
+      <Show when={mappingFile()}>
+        {(file) => (
+          <ChannelMappingDialog
+            file={file()}
+            onApply={handleApplyChannelMapping}
+            onClose={() => setMappingFile(null)}
+          />
+        )}
       </Show>
     </div>
   );

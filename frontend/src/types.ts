@@ -21,6 +21,7 @@ export interface PlaylistFileInfo {
   playEndOffset: number | null;
   busCount: number;
   busType: string;
+  channelMapping: SourceChannelMapping[];
 }
 
 export interface PlaylistInfo {
@@ -211,10 +212,21 @@ export interface DbcBinding {
   path: string;
 }
 
+export interface SourceChannelMapping {
+  sourceBusId: number;
+  logicalBusId: number;
+}
+
+export interface FileChannelMapping {
+  filePath: string;
+  mappings: SourceChannelMapping[];
+}
+
 export interface ProjectInfo {
   name: string;
   canLogPath: string | null;
   dbcBindings: DbcBinding[];
+  channelMappings: FileChannelMapping[];
   lastPosition: number;
   filters: FilterConfigJson;
   chartSignals: ChartSignalJson[];

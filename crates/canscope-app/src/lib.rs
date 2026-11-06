@@ -84,10 +84,26 @@ struct DbcBinding {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct SourceChannelMapping {
+    source_bus_id: u8,
+    logical_bus_id: u8,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FileChannelMapping {
+    file_path: String,
+    mappings: Vec<SourceChannelMapping>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct ProjectConfig {
     name: String,
     can_log_path: Option<String>,
     dbc_bindings: Vec<DbcBinding>,
+    #[serde(default)]
+    channel_mappings: Vec<FileChannelMapping>,
     last_position: f64,
     filters: FilterConfigJson,
     chart_signals: Vec<ChartSignalJson>,
@@ -334,6 +350,7 @@ struct PlaylistFileInfo {
     play_end_offset: Option<f64>,
     bus_count: u8,
     bus_type: String,
+    channel_mapping: Vec<SourceChannelMapping>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -409,9 +426,24 @@ struct FrameSource {
     local_start: f64,
     local_end: Option<f64>,
     start_time_of_day_ms: Option<u64>,
+    channel_mapping: HashMap<u8, u8>,
+}
+
+fn logical_bus_id(channel_mapping: &HashMap<u8, u8>, source_bus_id: u8) -> u8 {
+    channel_mapping
+        .get(&source_bus_id)
+        .copied()
+        .unwrap_or(source_bus_id)
 }
 
 fn frame_sources(state: &AppState) -> Result<Vec<FrameSource>, String> {
+    let channel_mappings = state
+        .project
+        .lock()
+        .map_err(|e| e.to_string())?
+        .as_ref()
+        .map(|project| project.channel_mappings.clone())
+        .unwrap_or_default();
     let engine = state.engine.lock().map_err(|e| e.to_string())?;
     let Some(playlist) = engine.as_ref() else {
         return Ok(Vec::new());
@@ -440,6 +472,7 @@ fn frame_sources(state: &AppState) -> Result<Vec<FrameSource>, String> {
                     .start_time
                     .as_deref()
                     .and_then(parse_start_time_of_day_ms),
+                channel_mapping: channel_mapping_for_file(&channel_mappings, &entry.file_path),
             }
         })
         .collect())
@@ -562,6 +595,18 @@ fn build_playlist_info(playlist: &PlaylistEngine<AscReader>) -> PlaylistInfo {
             play_end_offset: e.play_end_offset,
             bus_count: e.engine.metadata().bus_count,
             bus_type: format!("{:?}", e.engine.metadata().bus_type),
+            channel_mapping: {
+                let mapping = playlist.file_channel_mapping(&e.file_path);
+                let mut channels: Vec<_> = mapping
+                    .into_iter()
+                    .map(|(source_bus_id, logical_bus_id)| SourceChannelMapping {
+                        source_bus_id,
+                        logical_bus_id,
+                    })
+                    .collect();
+                channels.sort_by_key(|item| item.source_bus_id);
+                channels
+            },
         })
         .collect();
 
@@ -574,6 +619,20 @@ fn build_playlist_info(playlist: &PlaylistEngine<AscReader>) -> PlaylistInfo {
         total_duration: playlist.total_duration(),
         total_frames: playlist.total_frames(),
     }
+}
+
+fn channel_mapping_for_file(mappings: &[FileChannelMapping], file_path: &str) -> HashMap<u8, u8> {
+    mappings
+        .iter()
+        .find(|mapping| mapping.file_path == file_path)
+        .map(|mapping| {
+            mapping
+                .mappings
+                .iter()
+                .map(|item| (item.source_bus_id, item.logical_bus_id))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 fn build_playlist_info_from_state(
@@ -884,6 +943,8 @@ fn get_frame_page(
                 source_offset += page.len() as u64;
 
                 for mut frame in page {
+                    let source_bus_id = frame.bus_id;
+                    frame.bus_id = logical_bus_id(&source.channel_mapping, frame.bus_id);
                     let timestamp = frame.timestamp + source.global_offset;
                     let origin = *time_origin.get_or_insert(timestamp);
                     let previous = previous_timestamp;
@@ -927,9 +988,11 @@ fn get_frame_page(
                         let playback_frame = PlaybackFrame {
                             timestamp,
                             source_index: Some(source.index),
+                            source_bus_id,
                             bus_id: frame.bus_id,
                             can_id: frame.can_id,
                             is_extended: frame.is_extended,
+                            is_remote: frame.is_remote,
                             is_fd: frame.is_fd,
                             is_brs: frame.is_brs,
                             is_error: frame.is_error,
@@ -1020,13 +1083,15 @@ fn get_frame_page(
             continue;
         }
         let page_size = (limit - frames.len()).min((source_count - skip) as usize);
-        let (_, mut page) = reader
+        let (_, page) = reader
             .query_page(skip, page_size, can_id, Some(local_start), local_end)
             .map_err(|e| e.to_string())?;
-        for frame in &mut page {
+        for mut frame in page {
+            let source_bus_id = frame.bus_id;
             frame.timestamp += source.global_offset;
+            frame.bus_id = logical_bus_id(&source.channel_mapping, frame.bus_id);
+            frames.push((frame, source.index, source_bus_id));
         }
-        frames.extend(page.into_iter().map(|frame| (frame, source.index)));
         skip = 0;
     }
 
@@ -1034,7 +1099,7 @@ fn get_frame_page(
     let mut previous_timestamp = preceding_timestamp;
     let frames = frames
         .iter()
-        .map(|(frame, source_index)| {
+        .map(|(frame, source_index, source_bus_id)| {
             let dbc = dbc_map.get(&frame.bus_id);
             let decoded = dbc
                 .filter(|_| !frame.is_error)
@@ -1046,9 +1111,11 @@ fn get_frame_page(
             let playback_frame = PlaybackFrame {
                 timestamp: frame.timestamp,
                 source_index: Some(*source_index),
+                source_bus_id: *source_bus_id,
                 bus_id: frame.bus_id,
                 can_id: frame.can_id,
                 is_extended: frame.is_extended,
+                is_remote: frame.is_remote,
                 is_fd: frame.is_fd,
                 is_brs: frame.is_brs,
                 is_error: frame.is_error,
@@ -1121,6 +1188,7 @@ fn get_chart_data(
         reader
             .for_each_frame(local_start, local_end, |mut frame| {
                 frame.timestamp += source.global_offset;
+                frame.bus_id = logical_bus_id(&source.channel_mapping, frame.bus_id);
                 let Some(signal_indexes) = signals_by_can_id.get(&frame.can_id) else {
                     return Ok(());
                 };
@@ -1432,6 +1500,18 @@ fn playlist_add(
         .unwrap_or_default();
 
     let engine = PlaybackEngine::new(reader);
+    let saved_channel_mapping = {
+        let project = state.project.lock().map_err(|e| e.to_string())?;
+        project
+            .as_ref()
+            .map(|project| {
+                channel_mapping_for_file(
+                    &project.channel_mappings,
+                    &canonical_path.to_string_lossy(),
+                )
+            })
+            .unwrap_or_default()
+    };
 
     let entry = PlaylistEntry {
         engine,
@@ -1455,6 +1535,10 @@ fn playlist_add(
             return Err(format!("文件已存在：{}", path));
         }
         let was_playing = playlist.state() == PlaybackState::Playing;
+        playlist.set_file_channel_mapping(
+            &canonical_path.to_string_lossy(),
+            saved_channel_mapping.clone(),
+        );
         playlist.add_entry(entry);
         if was_playing {
             playlist.play().map_err(|e| e.to_string())?;
@@ -1462,6 +1546,7 @@ fn playlist_add(
         Ok(build_playlist_info(playlist))
     } else {
         let mut playlist = PlaylistEngine::new();
+        playlist.set_file_channel_mapping(&canonical_path.to_string_lossy(), saved_channel_mapping);
         playlist.add_entry(entry);
         let info = build_playlist_info(&playlist);
 
@@ -1510,12 +1595,80 @@ fn find_asc_files(folder: &Path) -> Vec<PathBuf> {
     result
 }
 
+#[tauri::command]
+fn playlist_set_channel_mapping(
+    file_path: String,
+    mappings: Vec<SourceChannelMapping>,
+    state: State<AppState>,
+) -> Result<PlaylistInfo, String> {
+    let path = PathBuf::from(&file_path);
+    let canonical_path = std::fs::canonicalize(&path)
+        .map_err(|error| format!("Failed to resolve playback file path: {}", error))?;
+    let canonical_path = canonical_path.to_string_lossy().to_string();
+
+    let mut mapping_by_source = HashMap::new();
+    let mut normalized = mappings;
+    normalized.sort_by_key(|mapping| mapping.source_bus_id);
+    for mapping in &normalized {
+        if mapping.logical_bus_id >= 16 {
+            return Err(format!(
+                "Logical channel index must be between 0 and 15, got {}",
+                mapping.logical_bus_id
+            ));
+        }
+        if mapping_by_source
+            .insert(mapping.source_bus_id, mapping.logical_bus_id)
+            .is_some()
+        {
+            return Err(format!(
+                "Source channel {} is mapped more than once",
+                mapping.source_bus_id
+            ));
+        }
+    }
+
+    let mut engine_guard = state.engine.lock().map_err(|e| e.to_string())?;
+    let playlist = engine_guard
+        .as_mut()
+        .ok_or_else(|| "No playback files are loaded".to_string())?;
+    let file = playlist
+        .entries()
+        .iter()
+        .find(|entry| entry.file_path == canonical_path)
+        .ok_or_else(|| "Playback file is no longer in the playlist".to_string())?;
+    if normalized
+        .iter()
+        .any(|mapping| mapping.source_bus_id >= file.engine.metadata().bus_count)
+    {
+        return Err("Source channel is not present in the selected file".into());
+    }
+
+    playlist.set_file_channel_mapping(&canonical_path, mapping_by_source);
+    let info = build_playlist_info(playlist);
+    drop(engine_guard);
+
+    if let Some(project) = state.project.lock().map_err(|e| e.to_string())?.as_mut() {
+        project
+            .channel_mappings
+            .retain(|mapping| mapping.file_path != canonical_path);
+        project.channel_mappings.push(FileChannelMapping {
+            file_path: canonical_path,
+            mappings: normalized,
+        });
+        project.modified_at = now_iso();
+        *state.dirty.lock().map_err(|e| e.to_string())? = true;
+    }
+
+    Ok(info)
+}
+
 fn build_entry_from_path(
     path: &PathBuf,
     app: &tauri::AppHandle,
 ) -> Result<PlaylistEntry<AscReader>, String> {
-    let reader = open_indexed_asc(app, path)?;
-    let file_name = path
+    let canonical_path = std::fs::canonicalize(path).unwrap_or_else(|_| path.clone());
+    let reader = open_indexed_asc(app, &canonical_path)?;
+    let file_name = canonical_path
         .file_name()
         .map(|n| n.to_string_lossy().to_string())
         .unwrap_or_default();
@@ -1523,7 +1676,7 @@ fn build_entry_from_path(
     Ok(PlaylistEntry {
         engine,
         file_name,
-        file_path: path.to_string_lossy().to_string(),
+        file_path: canonical_path.to_string_lossy().to_string(),
         enabled: true,
         global_start_offset: 0.0,
         global_end_offset: None,
@@ -1548,6 +1701,13 @@ fn playlist_add_folder(
         return Err(format!("文件夹中未找到 .asc 文件: {}", folder_path));
     }
 
+    let saved_channel_mappings = state
+        .project
+        .lock()
+        .map_err(|e| e.to_string())?
+        .as_ref()
+        .map(|project| project.channel_mappings.clone())
+        .unwrap_or_default();
     let mut engine_guard = state.engine.lock().map_err(|e| e.to_string())?;
 
     if let Some(ref mut playlist) = *engine_guard {
@@ -1558,6 +1718,9 @@ fn playlist_add_folder(
         for path in &asc_paths {
             match build_entry_from_path(path, &app) {
                 Ok(entry) => {
+                    let mapping =
+                        channel_mapping_for_file(&saved_channel_mappings, &entry.file_path);
+                    playlist.set_file_channel_mapping(&entry.file_path, mapping);
                     playlist.add_entry(entry);
                     added += 1;
                 }
@@ -1584,8 +1747,11 @@ fn playlist_add_folder(
         for path in &asc_paths {
             match build_entry_from_path(path, &app) {
                 Ok(entry) => {
+                    let mapping =
+                        channel_mapping_for_file(&saved_channel_mappings, &entry.file_path);
+                    playlist.set_file_channel_mapping(&entry.file_path, mapping);
                     if first_added.is_none() {
-                        first_added = Some(path.clone());
+                        first_added = Some(PathBuf::from(&entry.file_path));
                     }
                     playlist.add_entry(entry);
                     added += 1;
@@ -1837,6 +2003,7 @@ struct ProjectInfo {
     name: String,
     can_log_path: Option<String>,
     dbc_bindings: Vec<DbcBinding>,
+    channel_mappings: Vec<FileChannelMapping>,
     last_position: f64,
     filters: FilterConfigJson,
     chart_signals: Vec<ChartSignalJson>,
@@ -1875,6 +2042,7 @@ fn create_project(
         name,
         can_log_path: None,
         dbc_bindings: Vec::new(),
+        channel_mappings: Vec::new(),
         last_position: 0.0,
         filters: FilterConfigJson::default(),
         chart_signals: Vec::new(),
@@ -1907,6 +2075,7 @@ fn create_project(
         name: project.name,
         can_log_path: project.can_log_path,
         dbc_bindings: project.dbc_bindings,
+        channel_mappings: project.channel_mappings,
         last_position: project.last_position,
         filters: project.filters,
         chart_signals: project.chart_signals,
@@ -1930,6 +2099,7 @@ fn create_project_as(
         name,
         can_log_path: None,
         dbc_bindings: Vec::new(),
+        channel_mappings: Vec::new(),
         last_position: 0.0,
         filters: FilterConfigJson::default(),
         chart_signals: Vec::new(),
@@ -1996,6 +2166,7 @@ fn create_project_as(
         name: project.name,
         can_log_path: project.can_log_path,
         dbc_bindings: project.dbc_bindings,
+        channel_mappings: project.channel_mappings,
         last_position: project.last_position,
         filters: project.filters,
         chart_signals: project.chart_signals,
@@ -2091,7 +2262,9 @@ fn open_project(
             ));
         }
 
-        let reader = open_indexed_asc(&app, &log_path)?;
+        let canonical_log_path = std::fs::canonicalize(&log_path)
+            .map_err(|error| format!("Failed to resolve CAN log path: {}", error))?;
+        let reader = open_indexed_asc(&app, &canonical_log_path)?;
 
         let entry = PlaylistEntry {
             engine: PlaybackEngine::new(reader),
@@ -2099,7 +2272,7 @@ fn open_project(
                 .file_name()
                 .map(|n| n.to_string_lossy().to_string())
                 .unwrap_or_default(),
-            file_path: can_log_path.clone(),
+            file_path: canonical_log_path.to_string_lossy().to_string(),
             enabled: true,
             global_start_offset: 0.0,
             global_end_offset: None,
@@ -2108,13 +2281,23 @@ fn open_project(
         };
 
         let mut playlist = PlaylistEngine::new();
+        for mapping in &project.channel_mappings {
+            playlist.set_file_channel_mapping(
+                &mapping.file_path,
+                mapping
+                    .mappings
+                    .iter()
+                    .map(|item| (item.source_bus_id, item.logical_bus_id))
+                    .collect(),
+            );
+        }
         playlist.add_entry(entry);
         if project.last_position > 0.0 {
             let _ = playlist.seek_to(project.last_position);
         }
 
         next_engine = Some(playlist);
-        next_file_path = Some(log_path);
+        next_file_path = Some(canonical_log_path);
     }
 
     let mut next_dbc_map = HashMap::new();
@@ -2157,6 +2340,7 @@ fn open_project(
         name: project_clone.name,
         can_log_path: project_clone.can_log_path,
         dbc_bindings: project_clone.dbc_bindings,
+        channel_mappings: project_clone.channel_mappings,
         last_position: project_clone.last_position,
         filters: project_clone.filters,
         chart_signals: project_clone.chart_signals,
@@ -2374,6 +2558,7 @@ pub fn run() {
             step_back,
             playlist_add,
             playlist_add_folder,
+            playlist_set_channel_mapping,
             playlist_remove,
             playlist_clear,
             playlist_toggle,
@@ -2404,10 +2589,12 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::{
-        format_frame_time, get_available_memory_bytes, matches_frame_table_filter,
-        parse_start_time_of_day_ms, validate_asc_path, FrameTableFilter, UiLayoutJson,
+        format_frame_time, get_available_memory_bytes, logical_bus_id, matches_frame_table_filter,
+        parse_start_time_of_day_ms, validate_asc_path, FileChannelMapping, FrameTableFilter,
+        ProjectConfig, SourceChannelMapping, UiLayoutJson,
     };
     use canscope_core::CanFrame;
+    use std::collections::HashMap;
     use std::path::Path;
 
     #[test]
@@ -2424,6 +2611,44 @@ mod tests {
         assert!(validate_asc_path(Path::new("capture.blf"))
             .unwrap_err()
             .contains("仅支持 ASC"));
+    }
+
+    #[test]
+    fn source_channels_map_to_logical_channels_and_default_to_identity() {
+        let mapping = HashMap::from([(0, 2), (1, 0)]);
+        assert_eq!(logical_bus_id(&mapping, 0), 2);
+        assert_eq!(logical_bus_id(&mapping, 1), 0);
+        assert_eq!(logical_bus_id(&mapping, 3), 3);
+    }
+
+    #[test]
+    fn project_channel_mappings_serialize_and_legacy_projects_default_empty() {
+        let mapping = FileChannelMapping {
+            file_path: "/tmp/capture.asc".into(),
+            mappings: vec![SourceChannelMapping {
+                source_bus_id: 0,
+                logical_bus_id: 2,
+            }],
+        };
+        let serialized = serde_json::to_value(&mapping).unwrap();
+        assert_eq!(serialized["filePath"], "/tmp/capture.asc");
+        assert_eq!(serialized["mappings"][0]["sourceBusId"], 0);
+        assert_eq!(serialized["mappings"][0]["logicalBusId"], 2);
+
+        let legacy_project: ProjectConfig = serde_json::from_str(
+            r#"{
+                "name":"legacy",
+                "canLogPath":null,
+                "dbcBindings":[],
+                "lastPosition":0,
+                "filters":{"canId":"","timeStart":"","timeEnd":""},
+                "chartSignals":[],
+                "createdAt":"2026-01-01",
+                "modifiedAt":"2026-01-01"
+            }"#,
+        )
+        .unwrap();
+        assert!(legacy_project.channel_mappings.is_empty());
     }
 
     #[test]

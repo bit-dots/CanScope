@@ -47,6 +47,8 @@ import type {
   NewProjectTemplate,
   FramePage,
   FrameTableFilter,
+  SourceChannelMapping,
+  FileChannelMapping,
 } from './types';
 import { parseCanId, parseTime } from './types';
 import './App.css';
@@ -1032,6 +1034,25 @@ function App() {
     }
   };
 
+  const handleSetFileChannelMapping = async (
+    filePath: string,
+    mappings: SourceChannelMapping[],
+  ) => {
+    const info: PlaylistInfo = await invoke('playlist_set_channel_mapping', {
+      filePath,
+      mappings,
+    });
+    setMetadata(info);
+    setProject((previous) => {
+      if (!previous) return previous;
+      const channelMappings: FileChannelMapping[] = [
+        ...previous.channelMappings.filter((mapping) => mapping.filePath !== filePath),
+        { filePath, mappings },
+      ];
+      return { ...previous, channelMappings };
+    });
+  };
+
   const handleSeek = async (timestamp: number) => {
     try {
       const stateBeforeSeek = playbackState();
@@ -1612,6 +1633,7 @@ function App() {
                         onSeek={handleSeek}
                         onClearPlaylist={handleClearPlaylist}
                         onRefreshPlaylist={handleRefreshPlaylist}
+                        onSetFileChannelMapping={handleSetFileChannelMapping}
                       />
                     );
                   default:

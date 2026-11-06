@@ -50,6 +50,7 @@ pub struct PlaylistEngine<S: CanFrameStream> {
     playback_mode: PlaybackMode,
     loop_scope: LoopScope,
     dbcs: HashMap<u8, Dbc>,
+    channel_mappings: HashMap<String, HashMap<u8, u8>>,
     current_entry_index: usize,
     global_time: Option<f64>,
     global_frame_count: u64,
@@ -68,6 +69,7 @@ impl<S: CanFrameStream> PlaylistEngine<S> {
             playback_mode: PlaybackMode::Continuous,
             loop_scope: LoopScope::All,
             dbcs: HashMap::new(),
+            channel_mappings: HashMap::new(),
             current_entry_index: 0,
             global_time: None,
             global_frame_count: 0,
@@ -120,6 +122,41 @@ impl<S: CanFrameStream> PlaylistEngine<S> {
 
     pub fn set_dbcs(&mut self, dbcs: HashMap<u8, Dbc>) {
         self.dbcs = dbcs;
+    }
+
+    pub fn set_file_channel_mapping(&mut self, file_path: &str, mapping: HashMap<u8, u8>) {
+        self.channel_mappings
+            .insert(file_path.to_string(), mapping.clone());
+        let pending_index = self.pending_frame.as_ref().and_then(|frame| {
+            frame.source_index.filter(|&index| {
+                self.entries
+                    .get(index)
+                    .is_some_and(|entry| entry.file_path == file_path)
+            })
+        });
+        for entry in &mut self.entries {
+            if entry.file_path == file_path {
+                entry.engine.set_channel_mapping(mapping.clone());
+            }
+        }
+        if let Some(index) = pending_index {
+            if let Some(frame) = self.pending_frame.as_mut() {
+                let logical_bus_id = mapping
+                    .get(&frame.source_bus_id)
+                    .copied()
+                    .unwrap_or(frame.source_bus_id);
+                self.entries[index]
+                    .engine
+                    .remap_playback_frame(frame, logical_bus_id);
+            }
+        }
+    }
+
+    pub fn file_channel_mapping(&self, file_path: &str) -> HashMap<u8, u8> {
+        self.channel_mappings
+            .get(file_path)
+            .cloned()
+            .unwrap_or_default()
     }
 
     pub fn global_time(&self) -> Option<f64> {
@@ -379,12 +416,18 @@ impl<S: CanFrameStream> PlaylistEngine<S> {
 
     fn activate_entry(&mut self, index: usize) -> Result<(), PlaybackError> {
         let dbcs = self.dbcs.clone();
+        let channel_mapping = self
+            .channel_mappings
+            .get(&self.entries[index].file_path)
+            .cloned()
+            .unwrap_or_default();
         let entry = &mut self.entries[index];
         entry
             .engine
             .seek_to(entry.engine.stream().timestamp_origin() + entry.play_start_offset)?;
         entry.engine.play();
         entry.engine.set_dbcs(dbcs);
+        entry.engine.set_channel_mapping(channel_mapping);
         self.current_entry_index = index;
         Ok(())
     }
@@ -413,11 +456,7 @@ impl<S: CanFrameStream> PlaylistEngine<S> {
                 }
             }
         }
-        if all_known {
-            Some(sum)
-        } else {
-            None
-        }
+        if all_known { Some(sum) } else { None }
     }
 
     pub fn play(&mut self) -> Result<(), PlaybackError> {
@@ -571,6 +610,12 @@ impl<S: CanFrameStream> PlaylistEngine<S> {
                     entry.engine.play();
                     entry.engine.set_dbcs(self.dbcs.clone());
                 }
+                entry.engine.set_channel_mapping(
+                    self.channel_mappings
+                        .get(&entry.file_path)
+                        .cloned()
+                        .unwrap_or_default(),
+                );
                 let inner_batch = entry.engine.next_batch(remaining)?;
                 (
                     inner_batch,
@@ -798,6 +843,12 @@ impl<S: CanFrameStream> PlaylistEngine<S> {
         }
 
         let entry = &mut self.entries[self.current_entry_index];
+        entry.engine.set_channel_mapping(
+            self.channel_mappings
+                .get(&entry.file_path)
+                .cloned()
+                .unwrap_or_default(),
+        );
 
         match entry.engine.step_back() {
             Ok(Some(mut frame)) => {
@@ -829,6 +880,12 @@ impl<S: CanFrameStream> PlaylistEngine<S> {
                 let seek_ts = (end - 0.001).max(origin + prev_entry.play_start_offset);
                 prev_entry.engine.seek_to(seek_ts)?;
                 prev_entry.engine.play();
+                prev_entry.engine.set_channel_mapping(
+                    self.channel_mappings
+                        .get(&prev_entry.file_path)
+                        .cloned()
+                        .unwrap_or_default(),
+                );
                 self.current_entry_index = prev_idx;
                 if let Some(mut frame) = prev_entry.engine.next_batch(1)?.into_iter().next() {
                     if frame.timestamp <= end
@@ -1431,6 +1488,39 @@ mod tests {
 
         assert!(batch.is_empty());
         assert_eq!(engine.state(), PlaybackState::Stopped);
+    }
+
+    #[test]
+    fn file_channel_mapping_is_applied_to_playback_frames() {
+        let mut engine = PlaylistEngine::new();
+        engine.add_entry(make_entry("capture.asc", "2026-01-01T10:00:00", 0x100, 2));
+        engine.set_file_channel_mapping("capture.asc", HashMap::from([(0, 2)]));
+        engine.play().unwrap();
+
+        let batch = engine.next_batch(2).unwrap();
+
+        assert_eq!(batch[0].bus_id, 2);
+        assert_eq!(engine.step_back().unwrap().unwrap().bus_id, 2);
+    }
+
+    #[test]
+    fn changing_mapping_remaps_a_buffered_playback_frame() {
+        let mut engine = PlaylistEngine::new();
+        engine.add_entry(make_entry("capture.asc", "2026-01-01T10:00:00", 0x100, 2));
+        engine.set_file_channel_mapping("capture.asc", HashMap::from([(0, 1)]));
+        engine.play().unwrap();
+        let now = Instant::now();
+
+        assert_eq!(engine.next_batch_timed(1, now).unwrap()[0].bus_id, 1);
+        assert!(engine.next_batch_timed(1, now).unwrap().is_empty());
+
+        engine.set_file_channel_mapping("capture.asc", HashMap::from([(0, 2)]));
+
+        let batch = engine
+            .next_batch_timed(1, now + Duration::from_secs(2))
+            .unwrap();
+        assert_eq!(batch[0].timestamp, 1.0);
+        assert_eq!(batch[0].bus_id, 2);
     }
 
     #[test]
