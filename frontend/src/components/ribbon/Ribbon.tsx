@@ -1,6 +1,6 @@
 import { Component, createSignal, For } from 'solid-js';
 import { Portal } from 'solid-js/web';
-import { Database, FilePlay, FolderOpen, ChartLine } from 'lucide-solid';
+import { ChartLine, Database, FilePlay, FolderOpen, Network } from 'lucide-solid';
 import RibbonGroup from './RibbonGroup';
 import RibbonButton from './RibbonButton';
 import Backstage from './Backstage';
@@ -29,17 +29,6 @@ const IconOnline: Component = () => (
     <line x1="12" y1="18" x2="12" y2="22" />
     <line x1="2" y1="12" x2="6" y2="12" />
     <line x1="18" y1="12" x2="22" y2="12" />
-  </svg>
-);
-
-const IconChannel: Component = () => (
-  <svg viewBox="0 0 24 24">
-    <line x1="4" y1="8" x2="10" y2="8" />
-    <circle cx="14" cy="8" r="3" />
-    <line x1="18" y1="8" x2="20" y2="8" />
-    <line x1="4" y1="16" x2="8" y2="16" />
-    <circle cx="12" cy="16" r="3" />
-    <line x1="16" y1="16" x2="20" y2="16" />
   </svg>
 );
 
@@ -175,8 +164,8 @@ const Ribbon: Component<RibbonProps> = (props) => {
           <div class="ribbon__groups" onScroll={handleGroupsScroll} ref={groupsRef}>
             <RibbonGroup label="项目资源">
               <RibbonButton icon={<FolderOpen size={16} />} label="资源管理器" onClick={props.onOpenResourceManager} />
+              <RibbonButton icon={<Network size={16} />} label="通道" onClick={props.onOpenChannelConfig} />
               <RibbonButton icon={<Database size={16} />} label="数据库" onClick={props.onOpenDatabaseManager} />
-              <RibbonButton icon={<IconChannel />} label="通道" onClick={props.onOpenChannelConfig} dropdown />
             </RibbonGroup>
           </div>
         )}
