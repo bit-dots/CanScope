@@ -1,5 +1,5 @@
 import { Component, createMemo, createSignal, For, Show } from 'solid-js';
-import { ChevronDown, ChevronRight, FileText, Network, Plus, Radio, Trash2 } from 'lucide-solid';
+import { ChevronDown, ChevronRight, FileText, Network, Plus, Radio, Trash2, Unlink } from 'lucide-solid';
 import PanelSettingsWindow from './PanelSettingsWindow';
 import './ChannelConfigDialog.css';
 
@@ -89,6 +89,11 @@ const ChannelConfigDialog: Component<ChannelConfigDialogProps> = (props) => {
     ));
     setResourcePickerOpen(false);
     setError('');
+  };
+
+  const toggleResourcePicker = () => {
+    if (busy() || availableDbcs().length === 0) return;
+    setResourcePickerOpen(!resourcePickerOpen());
   };
 
   const apply = async (closeAfterApply: boolean) => {
@@ -233,23 +238,27 @@ const ChannelConfigDialog: Component<ChannelConfigDialogProps> = (props) => {
                         <Show
                           when={selectedBindings().length > 0}
                           fallback={
-                          <div class="channel-config__dbc-row">
-                            <button
-                              type="button"
-                              class="channel-config__dbc-action"
-                              onClick={() => setResourcePickerOpen(!resourcePickerOpen())}
-                              disabled={busy() || availableDbcs().length === 0}
-                              aria-label="绑定 DBC"
-                            >
-                              绑定
-                            </button>
-                            <span class="channel-config__dbc-file channel-config__dbc-file--empty">
-                              DBC 文件
-                            </span>
-                            <button type="button" class="channel-config__dbc-remove" disabled>
-                              解除
-                            </button>
-                          </div>
+                            <div class="channel-config__dbc-row">
+                              <div
+                                class="channel-config__dbc-file channel-config__dbc-file--empty"
+                                classList={{
+                                  'channel-config__dbc-file--disabled': busy() || availableDbcs().length === 0,
+                                }}
+                                role="button"
+                                tabIndex={!busy() && availableDbcs().length > 0 ? 0 : -1}
+                                aria-disabled={busy() || availableDbcs().length === 0}
+                                title="双击选择绑定"
+                                onDblClick={toggleResourcePicker}
+                                onKeyDown={(event) => {
+                                  if (event.key === 'Enter' || event.key === ' ') {
+                                    event.preventDefault();
+                                    toggleResourcePicker();
+                                  }
+                                }}
+                              >
+                                双击选择绑定
+                              </div>
+                            </div>
                           }
                         >
                           <For each={selectedBindings()}>
@@ -258,13 +267,17 @@ const ChannelConfigDialog: Component<ChannelConfigDialogProps> = (props) => {
                                 <button
                                   type="button"
                                   class="channel-config__dbc-action"
-                                  onClick={() => setResourcePickerOpen(!resourcePickerOpen())}
+                                  onClick={toggleResourcePicker}
                                   disabled={busy() || availableDbcs().length === 0}
                                   aria-label="更换 DBC"
                                 >
                                   更换
                                 </button>
-                                <span class="channel-config__dbc-file" title={binding.path}>
+                                <span
+                                  class="channel-config__dbc-file"
+                                  title={binding.path}
+                                  onDblClick={toggleResourcePicker}
+                                >
                                   <FileText size={15} />
                                   <span>{fileName(binding.path)}</span>
                                 </span>
@@ -274,8 +287,9 @@ const ChannelConfigDialog: Component<ChannelConfigDialogProps> = (props) => {
                                   onClick={() => removeDbc(binding)}
                                   disabled={busy()}
                                   aria-label={`解除 ${fileName(binding.path)} 绑定`}
+                                  title="解除绑定"
                                 >
-                                  解除
+                                  <Unlink size={14} />
                                 </button>
                               </div>
                             )}
