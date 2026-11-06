@@ -200,11 +200,15 @@
   cursor: pointer;
 }
 
-.channel-config__tree-toggle:hover,
+.channel-config__tree-toggle:not(.channel-config__tree-toggle--static):hover,
 .channel-config__tree-add:hover:not(:disabled),
 .channel-config__tree-remove:hover:not(:disabled) {
   background: var(--bg-tertiary);
   color: var(--text-primary);
+}
+
+.channel-config__tree-toggle--static {
+  cursor: default;
 }
 
 .channel-config__tree-label {

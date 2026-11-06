@@ -194,7 +194,9 @@ const ChannelConfigDialog: Component<ChannelConfigDialogProps> = (props) => {
                 <div class="channel-config__tree-node channel-config__tree-node--disabled"
                   role="treeitem" aria-disabled="true">
                   <span class="channel-config__tree-indent" />
-                  <ChevronRight size={14} />
+                  <span class="channel-config__tree-toggle channel-config__tree-toggle--static" aria-hidden="true">
+                    <ChevronRight size={14} />
+                  </span>
                   <Network size={15} />
                   <span class="channel-config__tree-label">硬件映射</span>
                   <span class="channel-config__tree-badge">暂未支持</span>
