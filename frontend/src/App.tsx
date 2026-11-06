@@ -1006,20 +1006,15 @@ function App() {
     setShowDatabaseManager(true);
   };
 
-  const handleUpdateProjectChannels = async (channelIds: number[]) => {
-    await invoke('update_project_state', { channelIds });
-    setProject((previous) => previous ? { ...previous, channelIds } : previous);
-  };
-
-  const handleRemoveDbcBinding = async (busId: number, path: string) => {
-    const bindings = project()?.dbcBindings.filter(
-      (binding) => binding.busId !== busId || binding.path !== path,
-    ) ?? [];
-    await invoke('reload_all_dbc', { bindings });
+  const handleApplyChannelConfig = async (
+    channelIds: number[],
+    dbcBindings: { busId: number; path: string }[],
+  ) => {
+    await invoke('reload_all_dbc', { bindings: dbcBindings });
     const tree: DbcTreeInfo | null = await invoke('get_dbc_info');
-    await invoke('update_project_state', { dbcBindings: bindings });
+    await invoke('update_project_state', { channelIds, dbcBindings });
     setDbcTree(tree);
-    setProject((previous) => previous ? { ...previous, dbcBindings: bindings } : previous);
+    setProject((previous) => previous ? { ...previous, channelIds, dbcBindings } : previous);
   };
 
   const handleDatabaseManagerConfirm = async (entries: Array<{ id: string; name: string; path: string; type: string; busIds: number[] }>) => {
@@ -1028,10 +1023,15 @@ function App() {
     // 将多通道条目展开为扁平的 {busId, path} 列表
     const bindings: { busId: number; path: string }[] = [];
     for (const entry of entries) {
-      for (const busId of entry.busIds) {
-        bindings.push({ busId, path: entry.path });
+      if (entry.type === 'dbc') {
+        for (const busId of entry.busIds) {
+          bindings.push({ busId, path: entry.path });
+        }
       }
     }
+    const dbcResources = [...new Set(
+      entries.filter((entry) => entry.type === 'dbc').map((entry) => entry.path),
+    )];
     try {
       await invoke('reload_all_dbc', { bindings });
       const tree: DbcTreeInfo | null = await invoke('get_dbc_info');
@@ -1040,8 +1040,8 @@ function App() {
         ...(project()?.channelIds ?? []),
         ...bindings.map(({ busId }) => busId),
       ])].sort((a, b) => a - b);
-      await invoke('update_project_state', { dbcBindings: bindings, channelIds });
-      setProject((prev) => prev ? { ...prev, dbcBindings: bindings, channelIds } : null);
+      await invoke('update_project_state', { dbcBindings: bindings, dbcResources, channelIds });
+      setProject((prev) => prev ? { ...prev, dbcBindings: bindings, dbcResources, channelIds } : null);
     } catch (e) {
       console.error('Failed to reload DBCs:', e);
       setError(String(e));
@@ -1793,15 +1793,15 @@ function App() {
         <ChannelConfigDialog
           channelIds={project()!.channelIds}
           dbcBindings={project()!.dbcBindings}
-          onChannelsChange={handleUpdateProjectChannels}
-          onRemoveDbc={handleRemoveDbcBinding}
-          onOpenDatabaseManager={(busId) => handleOpenDatabaseManager(busId)}
+          dbcResources={project()!.dbcResources}
+          onApply={handleApplyChannelConfig}
           onClose={() => setShowChannelConfig(false)}
         />
       )}
       {showDatabaseManager() && (
         <DatabaseManagerDialog
           initialBindings={project()?.dbcBindings ?? []}
+          initialResources={project()?.dbcResources ?? []}
           defaultBusId={databaseManagerDefaultBusId()}
           onConfirm={handleDatabaseManagerConfirm}
         />

@@ -5,6 +5,7 @@ import './PanelSettingsWindow.css';
 
 interface PanelSettingsWindowProps {
   title: string;
+  titleIcon?: JSX.Element;
   defaultWidth: number;
   defaultHeight: number;
   minWidth: number;
@@ -160,7 +161,12 @@ const PanelSettingsWindow: Component<PanelSettingsWindowProps> = (props) => {
           aria-modal="true"
           aria-label={props.title}
         >
-          <header class="panel-settings-window__titlebar" onMouseDown={startDrag}>
+          <header
+            class="panel-settings-window__titlebar"
+            classList={{ 'panel-settings-window__titlebar--with-icon': !!props.titleIcon }}
+            onMouseDown={startDrag}
+          >
+            {props.titleIcon}
             <h2 class="panel-settings-window__title">{props.title}</h2>
             <button
               class="panel-settings-window__close"

@@ -46,6 +46,7 @@ interface DbcDetail {
 interface DatabaseManagerProps {
   mode?: 'dialog' | 'panel';
   initialBindings: { busId: number; path: string }[];
+  initialResources: string[];
   defaultBusId?: number;
   onConfirm: (entries: DatabaseEntry[]) => void;
 }
@@ -108,6 +109,12 @@ const DatabaseManagerDialog: Component<DatabaseManagerProps> = (props) => {
     const ids = groupedBindings.get(b.path)!;
     if (!ids.includes(b.busId)) {
       ids.push(b.busId);
+    }
+  }
+
+  for (const path of props.initialResources) {
+    if (!groupedBindings.has(path)) {
+      groupedBindings.set(path, []);
     }
   }
 

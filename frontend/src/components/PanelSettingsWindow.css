@@ -33,6 +33,14 @@
   flex-shrink: 0;
 }
 
+.panel-settings-window__titlebar--with-icon {
+  justify-content: flex-start;
+}
+
+.panel-settings-window__titlebar--with-icon .panel-settings-window__title {
+  flex: 1;
+}
+
 .panel-settings-window > .npd-body {
   box-sizing: border-box;
   min-height: 0;

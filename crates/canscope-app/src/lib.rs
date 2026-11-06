@@ -103,6 +103,8 @@ struct ProjectConfig {
     can_log_path: Option<String>,
     dbc_bindings: Vec<DbcBinding>,
     #[serde(default)]
+    dbc_resources: Vec<String>,
+    #[serde(default)]
     channel_ids: Vec<u8>,
     #[serde(default)]
     channel_mappings: Vec<FileChannelMapping>,
@@ -2008,6 +2010,7 @@ struct ProjectInfo {
     name: String,
     can_log_path: Option<String>,
     dbc_bindings: Vec<DbcBinding>,
+    dbc_resources: Vec<String>,
     channel_ids: Vec<u8>,
     channel_mappings: Vec<FileChannelMapping>,
     last_position: f64,
@@ -2048,6 +2051,7 @@ fn create_project(
         name,
         can_log_path: None,
         dbc_bindings: Vec::new(),
+        dbc_resources: Vec::new(),
         channel_ids: Vec::new(),
         channel_mappings: Vec::new(),
         last_position: 0.0,
@@ -2082,6 +2086,7 @@ fn create_project(
         name: project.name,
         can_log_path: project.can_log_path,
         dbc_bindings: project.dbc_bindings,
+        dbc_resources: project.dbc_resources,
         channel_ids: project.channel_ids,
         channel_mappings: project.channel_mappings,
         last_position: project.last_position,
@@ -2107,6 +2112,7 @@ fn create_project_as(
         name,
         can_log_path: None,
         dbc_bindings: Vec::new(),
+        dbc_resources: Vec::new(),
         channel_ids: Vec::new(),
         channel_mappings: Vec::new(),
         last_position: 0.0,
@@ -2175,6 +2181,7 @@ fn create_project_as(
         name: project.name,
         can_log_path: project.can_log_path,
         dbc_bindings: project.dbc_bindings,
+        dbc_resources: project.dbc_resources,
         channel_ids: project.channel_ids,
         channel_mappings: project.channel_mappings,
         last_position: project.last_position,
@@ -2197,6 +2204,18 @@ fn normalize_project_channels(project: &mut ProjectConfig) {
     }
     project.channel_ids.sort_unstable();
     project.channel_ids.dedup();
+}
+
+fn normalize_project_dbc_resources(project: &mut ProjectConfig) {
+    if project.dbc_resources.is_empty() {
+        project.dbc_resources = project
+            .dbc_bindings
+            .iter()
+            .map(|binding| binding.path.clone())
+            .collect();
+        project.dbc_resources.sort();
+        project.dbc_resources.dedup();
+    }
 }
 
 #[tauri::command]
@@ -2272,6 +2291,7 @@ fn open_project(
     let mut project: ProjectConfig =
         serde_json::from_str(&json).map_err(|e| format!("Invalid project file: {}", e))?;
     normalize_project_channels(&mut project);
+    normalize_project_dbc_resources(&mut project);
 
     let mut next_engine = None;
     let mut next_file_path = None;
@@ -2363,6 +2383,7 @@ fn open_project(
         name: project_clone.name,
         can_log_path: project_clone.can_log_path,
         dbc_bindings: project_clone.dbc_bindings,
+        dbc_resources: project_clone.dbc_resources,
         channel_ids: project_clone.channel_ids,
         channel_mappings: project_clone.channel_mappings,
         last_position: project_clone.last_position,
@@ -2404,6 +2425,7 @@ fn update_project_state(
     last_position: Option<f64>,
     channel_ids: Option<Vec<u8>>,
     dbc_bindings: Option<Vec<DbcBinding>>,
+    dbc_resources: Option<Vec<String>>,
 ) -> Result<(), String> {
     if channel_ids
         .as_ref()
@@ -2436,6 +2458,11 @@ fn update_project_state(
         }
         if let Some(bindings) = dbc_bindings {
             project.dbc_bindings = bindings;
+        }
+        if let Some(mut resources) = dbc_resources {
+            resources.sort();
+            resources.dedup();
+            project.dbc_resources = resources;
         }
         project.modified_at = now_iso();
     }
@@ -2633,10 +2660,10 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::{
+        FileChannelMapping, FrameTableFilter, ProjectConfig, SourceChannelMapping, UiLayoutJson,
         channel_mapping_for_file, format_frame_time, get_available_memory_bytes, logical_bus_id,
-        matches_frame_table_filter, normalize_project_channels, parse_start_time_of_day_ms,
-        validate_asc_path, FileChannelMapping, FrameTableFilter, ProjectConfig,
-        SourceChannelMapping, UiLayoutJson,
+        matches_frame_table_filter, normalize_project_channels, normalize_project_dbc_resources,
+        parse_start_time_of_day_ms, validate_asc_path,
     };
     use canscope_core::CanFrame;
     use std::collections::HashMap;
@@ -2740,8 +2767,13 @@ mod tests {
         .unwrap();
 
         normalize_project_channels(&mut project);
+        normalize_project_dbc_resources(&mut project);
 
         assert_eq!(project.channel_ids, vec![0, 2]);
+        assert_eq!(
+            project.dbc_resources,
+            vec!["body.dbc", "extra.dbc", "powertrain.dbc"]
+        );
     }
 
     #[test]
