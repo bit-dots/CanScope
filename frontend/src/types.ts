@@ -226,6 +226,7 @@ export interface ProjectInfo {
   name: string;
   canLogPath: string | null;
   dbcBindings: DbcBinding[];
+  channelIds: number[];
   channelMappings: FileChannelMapping[];
   lastPosition: number;
   filters: FilterConfigJson;

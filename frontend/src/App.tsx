@@ -20,6 +20,7 @@ import { useWindowManager } from './components/windowing/useWindowManager';
 import ResourceManager from './components/ResourceManager';
 import PlaybackPanel from './components/PlaybackPanel';
 import DatabaseManagerDialog from './components/DatabaseManagerDialog';
+import ChannelConfigDialog from './components/ChannelConfigDialog';
 import type { AppNotification, EventLevel, RuntimeLogEntry } from './runtimeEvents';
 import {
   loadRuntimeLogSettings,
@@ -127,6 +128,8 @@ function App() {
   const [newProjectTemplate, setNewProjectTemplate] = createSignal<NewProjectTemplate>('can-analysis');
   const [showUnsavedDialog, setShowUnsavedDialog] = createSignal(false);
   const [showDatabaseManager, setShowDatabaseManager] = createSignal(false);
+  const [databaseManagerDefaultBusId, setDatabaseManagerDefaultBusId] = createSignal(0);
+  const [showChannelConfig, setShowChannelConfig] = createSignal(false);
   let isWindowClosing = false;
   let nextRuntimeEventId = 1;
   let lastRuntimeLogWriteError: string | null = null;
@@ -998,8 +1001,25 @@ function App() {
     setFilter({ canId: '', timeStart: '', timeEnd: '' });
   };
 
-  const handleOpenDatabaseManager = () => {
+  const handleOpenDatabaseManager = (busId = 0) => {
+    setDatabaseManagerDefaultBusId(busId);
     setShowDatabaseManager(true);
+  };
+
+  const handleUpdateProjectChannels = async (channelIds: number[]) => {
+    await invoke('update_project_state', { channelIds });
+    setProject((previous) => previous ? { ...previous, channelIds } : previous);
+  };
+
+  const handleRemoveDbcBinding = async (busId: number, path: string) => {
+    const bindings = project()?.dbcBindings.filter(
+      (binding) => binding.busId !== busId || binding.path !== path,
+    ) ?? [];
+    await invoke('reload_all_dbc', { bindings });
+    const tree: DbcTreeInfo | null = await invoke('get_dbc_info');
+    await invoke('update_project_state', { dbcBindings: bindings });
+    setDbcTree(tree);
+    setProject((previous) => previous ? { ...previous, dbcBindings: bindings } : previous);
   };
 
   const handleDatabaseManagerConfirm = async (entries: Array<{ id: string; name: string; path: string; type: string; busIds: number[] }>) => {
@@ -1016,13 +1036,16 @@ function App() {
       await invoke('reload_all_dbc', { bindings });
       const tree: DbcTreeInfo | null = await invoke('get_dbc_info');
       setDbcTree(tree);
+      const channelIds = [...new Set([
+        ...(project()?.channelIds ?? []),
+        ...bindings.map(({ busId }) => busId),
+      ])].sort((a, b) => a - b);
+      await invoke('update_project_state', { dbcBindings: bindings, channelIds });
+      setProject((prev) => prev ? { ...prev, dbcBindings: bindings, channelIds } : null);
     } catch (e) {
       console.error('Failed to reload DBCs:', e);
       setError(String(e));
     }
-
-    // 同步更新工程状态中的 DBC 绑定列表
-    setProject((prev) => prev ? { ...prev, dbcBindings: bindings } : null);
 
     // LDF import — not yet implemented on backend, skip for now
     const ldfPaths = entries
@@ -1434,7 +1457,7 @@ function App() {
           onToggleOnline={() => {}}
           onStart={() => void handlePlaybackControl('play')}
           onStop={() => void handlePlaybackControl('stop')}
-          onOpenChannelConfig={() => {}}
+          onOpenChannelConfig={() => setShowChannelConfig(true)}
           onOpenDatabaseManager={handleOpenDatabaseManager}
           onOpenResourceManager={() => windowManager.togglePanel('resource-manager')}
           onOpenSendPanel={() => windowManager.togglePanel('message-send')}
@@ -1766,9 +1789,20 @@ function App() {
           ]}
         />
       )}
+      {showChannelConfig() && project() && (
+        <ChannelConfigDialog
+          channelIds={project()!.channelIds}
+          dbcBindings={project()!.dbcBindings}
+          onChannelsChange={handleUpdateProjectChannels}
+          onRemoveDbc={handleRemoveDbcBinding}
+          onOpenDatabaseManager={(busId) => handleOpenDatabaseManager(busId)}
+          onClose={() => setShowChannelConfig(false)}
+        />
+      )}
       {showDatabaseManager() && (
         <DatabaseManagerDialog
           initialBindings={project()?.dbcBindings ?? []}
+          defaultBusId={databaseManagerDefaultBusId()}
           onConfirm={handleDatabaseManagerConfirm}
         />
       )}

@@ -46,6 +46,7 @@ interface DbcDetail {
 interface DatabaseManagerProps {
   mode?: 'dialog' | 'panel';
   initialBindings: { busId: number; path: string }[];
+  defaultBusId?: number;
   onConfirm: (entries: DatabaseEntry[]) => void;
 }
 
@@ -334,7 +335,7 @@ const DatabaseManagerDialog: Component<DatabaseManagerProps> = (props) => {
         const next = has
           ? e.busIds.filter((id) => id !== busId)
           : [...e.busIds, busId].sort((a, b) => a - b);
-        return { ...e, busIds: next.length > 0 ? next : [0] };
+        return { ...e, busIds: next };
       })
     );
   };
@@ -427,11 +428,12 @@ const DatabaseManagerDialog: Component<DatabaseManagerProps> = (props) => {
         if (typeof path !== 'string') continue;
         const existing = existingMap.get(path);
         if (existing) {
-          if (!existing.busIds.includes(0)) {
+          const defaultBusId = props.defaultBusId ?? 0;
+          if (!existing.busIds.includes(defaultBusId)) {
             setEntries((prev) =>
               prev.map((e) =>
                 e.path === path
-                  ? { ...e, busIds: [...e.busIds, 0].sort((a, b) => a - b) }
+                  ? { ...e, busIds: [...e.busIds, defaultBusId].sort((a, b) => a - b) }
                   : e
               )
             );
@@ -442,7 +444,7 @@ const DatabaseManagerDialog: Component<DatabaseManagerProps> = (props) => {
             name: getFileName(path),
             path,
             type: getFileType(path),
-            busIds: [0],
+            busIds: [props.defaultBusId ?? 0],
           });
         }
       }

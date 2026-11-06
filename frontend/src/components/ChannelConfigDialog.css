@@ -1,0 +1,257 @@
+.channel-config {
+  display: grid;
+  grid-template-columns: 200px minmax(0, 1fr);
+  flex: 1;
+  min-height: 0;
+  color: var(--text-primary);
+}
+
+.channel-config__sidebar {
+  display: flex;
+  min-height: 0;
+  flex-direction: column;
+  border-right: 1px solid var(--border);
+  background: var(--bg-primary);
+}
+
+.channel-config__sidebar-heading {
+  display: flex;
+  min-height: 48px;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 14px;
+  border-bottom: 1px solid var(--border);
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.channel-config__add,
+.channel-config__remove-channel {
+  display: inline-flex;
+  width: 28px;
+  height: 28px;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.channel-config__add:hover,
+.channel-config__remove-channel:hover {
+  border-color: var(--border);
+  background: var(--bg-tertiary);
+  color: var(--text-primary);
+}
+
+.channel-config__add:disabled {
+  cursor: not-allowed;
+  opacity: 0.4;
+}
+
+.channel-config__channels {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px;
+  overflow: auto;
+}
+
+.channel-config__channel {
+  padding: 8px 10px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.channel-config__channel:hover {
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+}
+
+.channel-config__channel--selected {
+  border-color: color-mix(in srgb, var(--accent) 35%, var(--border));
+  background: color-mix(in srgb, var(--accent) 12%, var(--bg-secondary));
+  color: var(--text-primary);
+}
+
+.channel-config__content {
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  flex-direction: column;
+  padding: 0 20px 18px;
+  overflow: auto;
+}
+
+.channel-config__header {
+  display: flex;
+  min-height: 58px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  border-bottom: 1px solid var(--border);
+}
+
+.channel-config__header h3 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.channel-config__actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.channel-config__manage,
+.channel-config__empty-list button,
+.channel-config__empty-detail button,
+.channel-config__empty-dbcs button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--bg-tertiary);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.channel-config__manage:hover,
+.channel-config__empty-list button:hover,
+.channel-config__empty-detail button:hover,
+.channel-config__empty-dbcs button:hover {
+  border-color: var(--accent);
+}
+
+.channel-config__section-title {
+  padding: 18px 0 10px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.channel-config__dbc-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.channel-config__dbc-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  min-height: 42px;
+  align-items: center;
+  gap: 14px;
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+}
+
+.channel-config__dbc-file {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 9px;
+}
+
+.channel-config__dbc-file svg {
+  flex: 0 0 auto;
+  color: var(--text-secondary);
+}
+
+.channel-config__dbc-file span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.channel-config__dbc-status {
+  color: var(--text-secondary);
+}
+
+.channel-config__remove-dbc {
+  padding: 4px 7px;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  cursor: pointer;
+}
+
+.channel-config__remove-dbc:hover {
+  background: color-mix(in srgb, var(--error) 14%, var(--bg-secondary));
+  color: var(--error);
+}
+
+.channel-config__empty-list,
+.channel-config__empty-detail,
+.channel-config__empty-dbcs {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 28px 16px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  text-align: center;
+}
+
+.channel-config__empty-list {
+  flex: 1;
+}
+
+.channel-config__empty-detail {
+  flex: 1;
+}
+
+.channel-config__empty-list p,
+.channel-config__empty-detail p,
+.channel-config__empty-dbcs p {
+  margin: 0;
+}
+
+.channel-config__error {
+  margin: auto 0 0;
+  padding: 8px 10px;
+  border: 1px solid color-mix(in srgb, var(--error) 35%, var(--border));
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--error) 10%, var(--bg-primary));
+  color: var(--error);
+  font-size: 12px;
+}
+
+@media (max-width: 640px) {
+  .channel-config {
+    grid-template-columns: 150px minmax(0, 1fr);
+  }
+
+  .channel-config__content {
+    padding-right: 12px;
+    padding-left: 12px;
+  }
+
+  .channel-config__dbc-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 6px;
+  }
+
+  .channel-config__dbc-status {
+    display: none;
+  }
+}
