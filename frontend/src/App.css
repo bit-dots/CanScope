@@ -3654,15 +3654,6 @@ select:focus-visible,
 /* ============================================
    报文监控设置弹窗
    ============================================ */
-.frame-settings-dialog {
-  width: 480px;
-}
-
-.frame-settings-body {
-  max-height: 55vh;
-  overflow-y: auto;
-}
-
 .frame-settings-section {
   margin-bottom: 2px;
 }

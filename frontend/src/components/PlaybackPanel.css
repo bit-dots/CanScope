@@ -611,11 +611,6 @@
   color: var(--text-muted);
 }
 
-/* ─── 回放设置模态框 ─── */
-.playback-settings-dialog {
-  max-width: 460px;
-}
-
 .playback-settings-body {
   display: flex;
   flex-direction: column;

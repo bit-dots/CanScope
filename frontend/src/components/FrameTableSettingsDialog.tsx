@@ -1,7 +1,7 @@
 import { Component, createSignal, onMount } from 'solid-js';
-import { X } from 'lucide-solid';
 import type { FrameTableSettings } from './FrameTableSettings';
 import { getDefaultSettings } from './FrameTableSettings';
+import PanelSettingsWindow from './PanelSettingsWindow';
 
 const COLUMN_META: { key: string; label: string; needsDbc?: boolean }[] = [
   { key: 'time', label: '时间' },
@@ -54,12 +54,6 @@ const FrameTableSettingsDialog: Component<FrameTableSettingsDialogProps> = (prop
     setDraft(getDefaultSettings());
   };
 
-  const handleKeyDown = (e: KeyboardEvent) => {
-    if (e.key === 'Escape') {
-      props.onClose();
-    }
-  };
-
   onMount(() => {
     const first = (document.querySelector(
       '.frame-settings__input, .frame-settings__radio, .frame-settings__checkbox',
@@ -68,16 +62,15 @@ const FrameTableSettingsDialog: Component<FrameTableSettingsDialogProps> = (prop
   });
 
   return (
-    <div class="npd-overlay" onClick={props.onClose}>
-      <div class="npd-dialog frame-settings-dialog" onClick={(e) => e.stopPropagation()} onKeyDown={handleKeyDown}>
-        <div class="npd-header">
-          <h2 class="npd-title">报文监控设置</h2>
-          <button class="npd-close" onClick={props.onClose} title="关闭">
-            <X size={16} />
-          </button>
-        </div>
-
-        <div class="npd-body frame-settings-body">
+    <PanelSettingsWindow
+      title="报文监控设置"
+      defaultWidth={560}
+      defaultHeight={620}
+      minWidth={420}
+      minHeight={360}
+      onClose={props.onClose}
+    >
+      <div class="npd-body">
           {/* 列显示 */}
           <div class="frame-settings-section">
             <div class="frame-settings-section-title">列显示</div>
@@ -214,9 +207,9 @@ const FrameTableSettingsDialog: Component<FrameTableSettingsDialogProps> = (prop
             </div>
 
           </div>
-        </div>
+      </div>
 
-        <div class="npd-footer">
+      <div class="npd-footer">
           <button class="npd-btn npd-btn-cancel" onClick={handleReset}>
             恢复默认
           </button>
@@ -227,9 +220,8 @@ const FrameTableSettingsDialog: Component<FrameTableSettingsDialogProps> = (prop
           <button class="npd-btn npd-btn-create" onClick={handleApply}>
             确定
           </button>
-        </div>
       </div>
-    </div>
+    </PanelSettingsWindow>
   );
 };
 

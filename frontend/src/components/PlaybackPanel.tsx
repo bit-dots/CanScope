@@ -3,6 +3,7 @@ import { Portal } from 'solid-js/web';
 import { invoke } from '@tauri-apps/api/core';
 import { Play, Pause, Square, StepBack, StepForward, Gauge, Repeat, FilePlusCorner, FolderPlus, FileXCorner, Trash2, Settings, ChevronDown, ChevronUp, Check } from 'lucide-solid';
 import type { LoopScope, PlaybackMode, PlaylistInfo, PlaybackState } from '../types';
+import PanelSettingsWindow from './PanelSettingsWindow';
 import './PlaybackPanel.css';
 
 interface PlaybackPanelProps {
@@ -1136,19 +1137,15 @@ const PlaybackPanel: Component<PlaybackPanelProps> = (props) => {
 
       {/* 回放设置模态框 */}
       <Show when={showSettings()}>
-        <div class="npd-overlay" onClick={handleSettingsCancel}>
-          <div
-            class="npd-dialog npd-dialog-sm playback-settings-dialog"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div class="npd-header">
-              <h2 class="npd-title">回放设置</h2>
-              <button class="npd-close" onClick={handleSettingsCancel}
-                aria-label="关闭" title="关闭"
-              >&#x2715;</button>
-            </div>
-
-            <div class="npd-body playback-settings-body">
+        <PanelSettingsWindow
+          title="回放设置"
+          defaultWidth={460}
+          defaultHeight={480}
+          minWidth={380}
+          minHeight={360}
+          onClose={handleSettingsCancel}
+        >
+          <div class="npd-body playback-settings-body">
               {/* 播放模式 */}
               <div class="playback-settings-section">
                 <div class="playback-settings-section-title">播放模式</div>
@@ -1225,22 +1222,21 @@ const PlaybackPanel: Component<PlaybackPanelProps> = (props) => {
                 </div>
                 <span class="playback-settings-radio-desc">开启工具栏循环播放后，此范围优先于播放模式。</span>
               </div>
-            </div>
-
-            <div class="npd-footer">
-              <button class="npd-btn npd-btn-cancel" onClick={handleSettingsReset}>
-                恢复默认
-              </button>
-              <div style="flex: 1" />
-              <button class="npd-btn npd-btn-cancel" onClick={handleSettingsCancel}>
-                取消
-              </button>
-              <button class="npd-btn npd-btn-create" onClick={handleSettingsApply}>
-                确定
-              </button>
-            </div>
           </div>
-        </div>
+
+          <div class="npd-footer">
+            <button class="npd-btn npd-btn-cancel" onClick={handleSettingsReset}>
+              恢复默认
+            </button>
+            <div style="flex: 1" />
+            <button class="npd-btn npd-btn-cancel" onClick={handleSettingsCancel}>
+              取消
+            </button>
+            <button class="npd-btn npd-btn-create" onClick={handleSettingsApply}>
+              确定
+            </button>
+          </div>
+        </PanelSettingsWindow>
       </Show>
     </div>
   );
