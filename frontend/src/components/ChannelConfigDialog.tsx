@@ -1,5 +1,5 @@
 import { Component, createMemo, createSignal, For, Show } from 'solid-js';
-import { ChevronDown, ChevronRight, Database, Network, Plus, Radio, Trash2 } from 'lucide-solid';
+import { Database, FileText, Network, Plus, Radio, Trash2, X } from 'lucide-solid';
 import PanelSettingsWindow from './PanelSettingsWindow';
 import './ChannelConfigDialog.css';
 
@@ -24,7 +24,6 @@ const ChannelConfigDialog: Component<ChannelConfigDialogProps> = (props) => {
   const [selectedChannel, setSelectedChannel] = createSignal<number | null>(
     props.channelIds[0] ?? null,
   );
-  const [databaseExpanded, setDatabaseExpanded] = createSignal(true);
   const [pickerOpen, setPickerOpen] = createSignal(false);
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal('');
@@ -34,11 +33,9 @@ const ChannelConfigDialog: Component<ChannelConfigDialogProps> = (props) => {
     bindings().filter((binding) => binding.busId === selectedChannel()),
   );
   const availableDbcs = createMemo(() => {
-    const attachedPaths = new Set(selectedBindings().map((binding) => binding.path));
     return [...new Set(
       props.dbcResources.filter((path) => path.toLowerCase().endsWith('.dbc')),
     )]
-      .filter((path) => !attachedPaths.has(path))
       .sort((a, b) => fileName(a).localeCompare(fileName(b)));
   });
   const changed = createMemo(() =>
@@ -62,7 +59,7 @@ const ChannelConfigDialog: Component<ChannelConfigDialogProps> = (props) => {
   const removeChannel = (channelId: number) => {
     if (bindings().some((binding) => binding.busId === channelId)) {
       setSelectedChannel(channelId);
-      setError('该通道仍关联数据库，请先在右侧树中移除 DBC。');
+      setError('该通道仍绑定 DBC，请先在右侧数据库区域解除绑定。');
       return;
     }
     setChannels(sortedChannels().filter((id) => id !== channelId));
@@ -74,10 +71,16 @@ const ChannelConfigDialog: Component<ChannelConfigDialogProps> = (props) => {
 
   const attachDbc = (path: string) => {
     const busId = selectedChannel();
-    if (busId === null || selectedBindings().some((binding) => binding.path === path)) return;
-    setBindings([...bindings(), { busId, path }]);
+    if (busId === null) return;
+    if (selectedBindings().length === 1 && selectedBindings()[0].path === path) {
+      setPickerOpen(false);
+      return;
+    }
+    setBindings([
+      ...bindings().filter((binding) => binding.busId !== busId),
+      { busId, path },
+    ]);
     setPickerOpen(false);
-    setDatabaseExpanded(true);
     setError('');
   };
 
@@ -112,6 +115,10 @@ const ChannelConfigDialog: Component<ChannelConfigDialogProps> = (props) => {
       minWidth={580}
       minHeight={380}
       onClose={cancel}
+      onEscape={() => {
+        if (pickerOpen()) setPickerOpen(false);
+        else cancel();
+      }}
     >
       <div class="channel-config">
         <div class="channel-config__toolbar" role="toolbar" aria-label="通道管理工具栏">
@@ -185,119 +192,89 @@ const ChannelConfigDialog: Component<ChannelConfigDialogProps> = (props) => {
                 </div>
               }
             >
-              <div class="channel-config__tree" role="tree" aria-label={`CAN ${selectedChannel()! + 1} 配置`}>
-                <div class="channel-config__tree-root" role="treeitem" aria-expanded="true">
-                  <Radio size={16} />
-                  <span>CAN {selectedChannel()! + 1}</span>
-                </div>
+              <div class="channel-config__detail">
+                <header class="channel-config__detail-heading">
+                  <Radio size={17} />
+                  <h3>CAN {selectedChannel()! + 1}</h3>
+                </header>
 
-                <div class="channel-config__tree-node channel-config__tree-node--disabled"
-                  role="treeitem" aria-disabled="true">
-                  <span class="channel-config__tree-indent" />
-                  <span class="channel-config__tree-toggle channel-config__tree-toggle--static" aria-hidden="true">
-                    <ChevronRight size={14} />
-                  </span>
-                  <Network size={15} />
-                  <span class="channel-config__tree-label">硬件映射</span>
-                  <span class="channel-config__tree-badge">暂未支持</span>
-                </div>
-
-                <div class="channel-config__database-group">
-                  <div class="channel-config__tree-node" role="treeitem" aria-expanded={databaseExpanded()}>
-                    <span class="channel-config__tree-indent" />
-                    <button
-                      type="button"
-                      class="channel-config__tree-toggle"
-                      onClick={() => setDatabaseExpanded(!databaseExpanded())}
-                      aria-label={databaseExpanded() ? '折叠数据库' : '展开数据库'}
-                    >
-                      {databaseExpanded() ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-                    </button>
-                    <Database size={15} />
-                    <button
-                      type="button"
-                      class="channel-config__tree-label channel-config__database-label"
-                      onClick={() => setDatabaseExpanded(!databaseExpanded())}
-                    >
-                      数据库
-                    </button>
-                    <button
-                      type="button"
-                      class="channel-config__tree-add"
-                      onClick={() => {
-                        setPickerOpen(!pickerOpen());
-                        setError('');
-                      }}
-                      disabled={busy()}
-                      title="从已导入的 DBC 中添加"
-                      aria-label="从已导入的 DBC 中添加"
-                    >
-                      <Plus size={15} />
-                    </button>
+                <section class="channel-config__section channel-config__section--disabled" aria-labelledby="channel-hardware-heading">
+                  <div class="channel-config__section-heading">
+                    <Network size={16} />
+                    <h4 id="channel-hardware-heading">硬件映射</h4>
+                    <span class="channel-config__section-status">暂未支持</span>
                   </div>
+                  <p class="channel-config__section-description">
+                    硬件通道映射暂不可配置。
+                  </p>
+                </section>
 
-                  <Show when={databaseExpanded()}>
-                    <Show
-                      when={selectedBindings().length > 0}
-                      fallback={
-                        <div class="channel-config__tree-empty" role="treeitem">
-                          尚未关联 DBC
-                        </div>
-                      }
-                    >
+                <section class="channel-config__section" aria-labelledby="channel-database-heading">
+                  <div class="channel-config__section-heading">
+                    <Database size={16} />
+                    <h4 id="channel-database-heading">数据库</h4>
+                  </div>
+                  <p class="channel-config__section-description">
+                    选择用于解码此逻辑通道报文的 DBC 文件。
+                  </p>
+
+                  <Show
+                    when={selectedBindings().length > 0}
+                    fallback={
+                      <div class="channel-config__database-empty">
+                        <span>尚未绑定 DBC</span>
+                        <button
+                          type="button"
+                          class="channel-config__action-button channel-config__action-button--primary"
+                          onClick={() => setPickerOpen(true)}
+                          disabled={busy()}
+                        >
+                          <Plus size={14} />
+                          绑定 DBC
+                        </button>
+                      </div>
+                    }
+                  >
+                    <Show when={selectedBindings().length > 1}>
+                      <p class="channel-config__binding-warning" role="status">
+                        当前通道存在多个 DBC 绑定，但解码目前只使用其中一份。更换后将只保留一个绑定。
+                      </p>
+                    </Show>
+                    <div class="channel-config__binding-list">
                       <For each={selectedBindings()}>
                         {(binding) => (
-                          <div class="channel-config__tree-node channel-config__tree-leaf" role="treeitem">
-                            <span class="channel-config__tree-indent channel-config__tree-indent--deep" />
-                            <span class="channel-config__tree-spacer" />
-                            <Database size={14} />
-                            <span class="channel-config__tree-label" title={binding.path}>
-                              {fileName(binding.path)}
-                            </span>
+                          <div class="channel-config__binding-row">
+                            <FileText size={16} />
+                            <div class="channel-config__binding-file">
+                              <span title={binding.path}>{fileName(binding.path)}</span>
+                              <small title={binding.path}>{binding.path}</small>
+                            </div>
                             <button
                               type="button"
-                              class="channel-config__tree-remove"
+                              class="channel-config__icon-button"
                               onClick={() => removeDbc(binding)}
                               disabled={busy()}
-                              title="移除 DBC 绑定"
-                              aria-label={`移除 ${fileName(binding.path)} 绑定`}
+                              title="解除绑定"
+                              aria-label={`解除 ${fileName(binding.path)} 绑定`}
                             >
-                              <Trash2 size={13} />
+                              <Trash2 size={14} />
                             </button>
                           </div>
                         )}
                       </For>
-                    </Show>
-                  </Show>
-
-                  <Show when={pickerOpen()}>
-                    <div class="channel-config__picker" role="listbox" aria-label="选择已导入 DBC">
-                      <div class="channel-config__picker-heading">选择已导入的 DBC</div>
-                      <Show
-                        when={availableDbcs().length > 0}
-                        fallback={
-                          <p class="channel-config__picker-empty">
-                            没有可添加的 DBC。请先在项目数据库管理器中导入文件。
-                          </p>
-                        }
+                    </div>
+                    <div class="channel-config__database-actions">
+                      <button
+                        type="button"
+                        class="channel-config__action-button"
+                        onClick={() => setPickerOpen(true)}
+                        disabled={busy()}
                       >
-                        <For each={availableDbcs()}>
-                          {(path) => (
-                            <button
-                              type="button"
-                              class="channel-config__picker-option"
-                              role="option"
-                              onClick={() => attachDbc(path)}
-                            >
-                              <Database size={14} />
-                              <span title={path}>{fileName(path)}</span>
-                            </button>
-                          )}
-                        </For>
-                      </Show>
+                        更换 DBC
+                      </button>
                     </div>
                   </Show>
-                </div>
+                </section>
               </div>
             </Show>
             <Show when={error()}>
@@ -305,6 +282,79 @@ const ChannelConfigDialog: Component<ChannelConfigDialogProps> = (props) => {
             </Show>
           </main>
         </div>
+
+        <Show when={pickerOpen()}>
+          <div
+            class="channel-config__picker-overlay"
+            onMouseDown={(event) => {
+              if (event.target === event.currentTarget) setPickerOpen(false);
+            }}
+          >
+            <section
+              class="channel-config__picker"
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="channel-config-picker-title"
+            >
+              <header class="channel-config__picker-header">
+                <div>
+                  <h3 id="channel-config-picker-title">
+                    {selectedBindings().length > 0 ? '更换 DBC' : '绑定 DBC'}
+                  </h3>
+                  <p>为 CAN {selectedChannel()! + 1} 选择一个已导入的 DBC。</p>
+                </div>
+                <button
+                  type="button"
+                  class="channel-config__icon-button"
+                  onClick={() => setPickerOpen(false)}
+                  aria-label="关闭 DBC 选择器"
+                  title="关闭"
+                >
+                  <X size={16} />
+                </button>
+              </header>
+              <div class="channel-config__picker-options">
+                <Show
+                  when={availableDbcs().length > 0}
+                  fallback={
+                    <p class="channel-config__picker-empty">
+                      工程中没有可用的 DBC 资源。请先在数据库管理器中导入文件。
+                    </p>
+                  }
+                >
+                  <For each={availableDbcs()}>
+                    {(path) => (
+                      <button
+                        type="button"
+                        class="channel-config__picker-option"
+                        onClick={() => attachDbc(path)}
+                        disabled={busy()}
+                      >
+                        <Database size={16} />
+                        <span>
+                          <strong>{fileName(path)}</strong>
+                          <small title={path}>{path}</small>
+                        </span>
+                        <Show when={selectedBindings().some((binding) => binding.path === path)}>
+                          <span class="channel-config__picker-current">当前绑定</span>
+                        </Show>
+                      </button>
+                    )}
+                  </For>
+                </Show>
+              </div>
+              <footer class="channel-config__picker-footer">
+                <button
+                  type="button"
+                  class="channel-config__action-button"
+                  onClick={() => setPickerOpen(false)}
+                >
+                  取消
+                </button>
+              </footer>
+            </section>
+          </div>
+        </Show>
 
         <footer class="npd-footer channel-config__footer">
           <button type="button" class="npd-btn npd-btn-cancel" onClick={cancel} disabled={busy()}>
