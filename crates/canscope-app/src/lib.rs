@@ -629,6 +629,7 @@ fn channel_mapping_for_file(mappings: &[FileChannelMapping], file_path: &str) ->
             mapping
                 .mappings
                 .iter()
+                .filter(|item| item.source_bus_id != item.logical_bus_id)
                 .map(|item| (item.source_bus_id, item.logical_bus_id))
                 .collect()
         })
@@ -1606,9 +1607,9 @@ fn playlist_set_channel_mapping(
         .map_err(|error| format!("Failed to resolve playback file path: {}", error))?;
     let canonical_path = canonical_path.to_string_lossy().to_string();
 
-    let mut mapping_by_source = HashMap::new();
     let mut normalized = mappings;
     normalized.sort_by_key(|mapping| mapping.source_bus_id);
+    let mut mapping_by_source = HashMap::new();
     for mapping in &normalized {
         if mapping.logical_bus_id >= 16 {
             return Err(format!(
@@ -1626,7 +1627,6 @@ fn playlist_set_channel_mapping(
             ));
         }
     }
-
     let mut engine_guard = state.engine.lock().map_err(|e| e.to_string())?;
     let playlist = engine_guard
         .as_mut()
@@ -1642,6 +1642,7 @@ fn playlist_set_channel_mapping(
     {
         return Err("Source channel is not present in the selected file".into());
     }
+    normalized.retain(|mapping| mapping.source_bus_id != mapping.logical_bus_id);
 
     playlist.set_file_channel_mapping(&canonical_path, mapping_by_source);
     let info = build_playlist_info(playlist);
@@ -1651,10 +1652,12 @@ fn playlist_set_channel_mapping(
         project
             .channel_mappings
             .retain(|mapping| mapping.file_path != canonical_path);
-        project.channel_mappings.push(FileChannelMapping {
-            file_path: canonical_path,
-            mappings: normalized,
-        });
+        if !normalized.is_empty() {
+            project.channel_mappings.push(FileChannelMapping {
+                file_path: canonical_path,
+                mappings: normalized,
+            });
+        }
         project.modified_at = now_iso();
         *state.dirty.lock().map_err(|e| e.to_string())? = true;
     }
@@ -2589,9 +2592,9 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::{
-        format_frame_time, get_available_memory_bytes, logical_bus_id, matches_frame_table_filter,
-        parse_start_time_of_day_ms, validate_asc_path, FileChannelMapping, FrameTableFilter,
-        ProjectConfig, SourceChannelMapping, UiLayoutJson,
+        channel_mapping_for_file, format_frame_time, get_available_memory_bytes, logical_bus_id,
+        matches_frame_table_filter, parse_start_time_of_day_ms, validate_asc_path,
+        FileChannelMapping, FrameTableFilter, ProjectConfig, SourceChannelMapping, UiLayoutJson,
     };
     use canscope_core::CanFrame;
     use std::collections::HashMap;
@@ -2619,6 +2622,28 @@ mod tests {
         assert_eq!(logical_bus_id(&mapping, 0), 2);
         assert_eq!(logical_bus_id(&mapping, 1), 0);
         assert_eq!(logical_bus_id(&mapping, 3), 3);
+    }
+
+    #[test]
+    fn identity_mappings_are_ignored_when_loading_project_configuration() {
+        let project_mappings = vec![FileChannelMapping {
+            file_path: "/tmp/capture.asc".into(),
+            mappings: vec![
+                SourceChannelMapping {
+                    source_bus_id: 0,
+                    logical_bus_id: 0,
+                },
+                SourceChannelMapping {
+                    source_bus_id: 1,
+                    logical_bus_id: 3,
+                },
+            ],
+        }];
+
+        assert_eq!(
+            channel_mapping_for_file(&project_mappings, "/tmp/capture.asc"),
+            HashMap::from([(1, 3)])
+        );
     }
 
     #[test]

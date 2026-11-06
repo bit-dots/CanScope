@@ -15,6 +15,13 @@
   white-space: nowrap;
 }
 
+.channel-mapping-dialog__help {
+  margin: 0 0 4px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
 .channel-mapping-dialog__row {
   display: grid;
   grid-template-columns: minmax(120px, 1fr) minmax(170px, 1fr);

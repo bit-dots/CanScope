@@ -1038,16 +1038,19 @@ function App() {
     filePath: string,
     mappings: SourceChannelMapping[],
   ) => {
+    const activeMappings = mappings.filter(
+      ({ sourceBusId, logicalBusId }) => sourceBusId !== logicalBusId,
+    );
     const info: PlaylistInfo = await invoke('playlist_set_channel_mapping', {
       filePath,
-      mappings,
+      mappings: activeMappings,
     });
     setMetadata(info);
     setProject((previous) => {
       if (!previous) return previous;
       const channelMappings: FileChannelMapping[] = [
         ...previous.channelMappings.filter((mapping) => mapping.filePath !== filePath),
-        { filePath, mappings },
+        ...(activeMappings.length > 0 ? [{ filePath, mappings: activeMappings }] : []),
       ];
       return { ...previous, channelMappings };
     });

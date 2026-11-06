@@ -124,7 +124,8 @@ impl<S: CanFrameStream> PlaylistEngine<S> {
         self.dbcs = dbcs;
     }
 
-    pub fn set_file_channel_mapping(&mut self, file_path: &str, mapping: HashMap<u8, u8>) {
+    pub fn set_file_channel_mapping(&mut self, file_path: &str, mut mapping: HashMap<u8, u8>) {
+        mapping.retain(|source_bus_id, logical_bus_id| source_bus_id != logical_bus_id);
         self.channel_mappings
             .insert(file_path.to_string(), mapping.clone());
         let pending_index = self.pending_frame.as_ref().and_then(|frame| {
@@ -1501,6 +1502,17 @@ mod tests {
 
         assert_eq!(batch[0].bus_id, 2);
         assert_eq!(engine.step_back().unwrap().unwrap().bus_id, 2);
+    }
+
+    #[test]
+    fn identity_mapping_is_not_saved_and_preserves_source_channel() {
+        let mut engine = PlaylistEngine::new();
+        engine.add_entry(make_entry("capture.asc", "2026-01-01T10:00:00", 0x100, 0));
+        engine.set_file_channel_mapping("capture.asc", HashMap::from([(0, 0)]));
+        engine.play().unwrap();
+
+        assert!(engine.file_channel_mapping("capture.asc").is_empty());
+        assert_eq!(engine.next_batch(1).unwrap()[0].bus_id, 0);
     }
 
     #[test]

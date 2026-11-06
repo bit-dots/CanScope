@@ -28,10 +28,12 @@ const ChannelMappingDialog: Component<ChannelMappingDialogProps> = (props) => {
   };
 
   const apply = () => {
-    props.onApply(sourceChannels.map((sourceBusId) => ({
-      sourceBusId,
-      logicalBusId: mapping()[sourceBusId],
-    })));
+    props.onApply(sourceChannels
+      .map((sourceBusId) => ({
+        sourceBusId,
+        logicalBusId: mapping()[sourceBusId],
+      }))
+      .filter(({ sourceBusId, logicalBusId }) => sourceBusId !== logicalBusId));
   };
 
   return (
@@ -45,10 +47,13 @@ const ChannelMappingDialog: Component<ChannelMappingDialogProps> = (props) => {
     >
       <div class="npd-body channel-mapping-dialog__body">
         <p class="channel-mapping-dialog__file" title={props.file.filePath}>{props.file.fileName}</p>
+        <p class="channel-mapping-dialog__help">
+          默认不使用映射，报文监控会显示文件中的所有通道。需要调整通道归属时，再为对应通道选择目标逻辑通道。
+        </p>
         <For each={sourceChannels}>
           {(sourceBusId) => (
             <label class="channel-mapping-dialog__row">
-              <span>来源通道 CAN {sourceBusId + 1}</span>
+              <span>文件中的 CAN {sourceBusId + 1}</span>
               <select
                 value={mapping()[sourceBusId]}
                 onChange={(event) => setMapping((current) => ({
@@ -56,8 +61,9 @@ const ChannelMappingDialog: Component<ChannelMappingDialogProps> = (props) => {
                   [sourceBusId]: Number(event.currentTarget.value),
                 }))}
               >
+                <option value={sourceBusId}>不使用映射，保留 CAN {sourceBusId + 1}</option>
                 <For each={Array.from({ length: LOGICAL_CHANNEL_COUNT }, (_, index) => index)}>
-                  {(logicalBusId) => (
+                  {(logicalBusId) => logicalBusId !== sourceBusId && (
                     <option value={logicalBusId}>逻辑通道 CAN {logicalBusId + 1}</option>
                   )}
                 </For>
@@ -70,7 +76,7 @@ const ChannelMappingDialog: Component<ChannelMappingDialogProps> = (props) => {
         )}
       </div>
       <footer class="npd-footer">
-        <button type="button" class="npd-btn npd-btn-cancel" onClick={reset}>恢复同编号映射</button>
+        <button type="button" class="npd-btn npd-btn-cancel" onClick={reset}>全部设为不使用映射</button>
         <span class="channel-mapping-dialog__spacer" />
         <button type="button" class="npd-btn npd-btn-cancel" onClick={props.onClose}>取消</button>
         <button type="button" class="npd-btn npd-btn-create" onClick={apply}>应用</button>
