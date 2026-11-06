@@ -11,6 +11,7 @@ interface PanelSettingsWindowProps {
   minWidth: number;
   minHeight: number;
   onClose: () => void;
+  onEscape?: () => void;
   children: JSX.Element;
 }
 
@@ -49,7 +50,7 @@ const PanelSettingsWindow: Component<PanelSettingsWindowProps> = (props) => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         event.preventDefault();
-        props.onClose();
+        (props.onEscape ?? props.onClose)();
       }
     };
     const onWindowResize = () => setRect(clampRect(rect()));

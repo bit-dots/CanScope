@@ -24,6 +24,7 @@ const ChannelConfigDialog: Component<ChannelConfigDialogProps> = (props) => {
   const [selectedChannel, setSelectedChannel] = createSignal<number | null>(
     props.channelIds[0] ?? null,
   );
+  const [resourcePickerOpen, setResourcePickerOpen] = createSignal(false);
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal('');
 
@@ -33,14 +34,10 @@ const ChannelConfigDialog: Component<ChannelConfigDialogProps> = (props) => {
   );
   const availableDbcs = createMemo(() => {
     return [...new Set(
-      [
-        ...props.dbcResources,
-        ...selectedBindings().map((binding) => binding.path),
-      ].filter((path) => path.toLowerCase().endsWith('.dbc')),
+      props.dbcResources.filter((path) => path.toLowerCase().endsWith('.dbc')),
     )]
       .sort((a, b) => fileName(a).localeCompare(fileName(b)));
   });
-  const selectedDbcPaths = createMemo(() => new Set(selectedBindings().map((binding) => binding.path)));
   const changed = createMemo(() =>
     JSON.stringify(sortedChannels()) !== JSON.stringify([...props.channelIds].sort((a, b) => a - b))
     || JSON.stringify(bindings()) !== JSON.stringify(props.dbcBindings),
@@ -56,6 +53,7 @@ const ChannelConfigDialog: Component<ChannelConfigDialogProps> = (props) => {
     if (nextChannel === undefined) return;
     setChannels([...sortedChannels(), nextChannel]);
     setSelectedChannel(nextChannel);
+    setResourcePickerOpen(false);
     setError('');
   };
 
@@ -69,6 +67,7 @@ const ChannelConfigDialog: Component<ChannelConfigDialogProps> = (props) => {
     if (selectedChannel() === channelId) {
       setSelectedChannel(sortedChannels().find((id) => id !== channelId) ?? null);
     }
+    setResourcePickerOpen(false);
     setError('');
   };
 
@@ -79,13 +78,15 @@ const ChannelConfigDialog: Component<ChannelConfigDialogProps> = (props) => {
       ...bindings().filter((binding) => binding.busId !== busId),
       ...(path ? [{ busId, path }] : []),
     ]);
+    setResourcePickerOpen(false);
     setError('');
   };
 
-  const removeDbc = () => {
-    const busId = selectedChannel();
-    if (busId === null) return;
-    setBindings(bindings().filter((binding) => binding.busId !== busId));
+  const removeDbc = (target: ChannelBinding) => {
+    setBindings(bindings().filter((binding) =>
+      binding.busId !== target.busId || binding.path !== target.path,
+    ));
+    setResourcePickerOpen(false);
     setError('');
   };
 
@@ -113,6 +114,10 @@ const ChannelConfigDialog: Component<ChannelConfigDialogProps> = (props) => {
       minWidth={580}
       minHeight={380}
       onClose={cancel}
+      onEscape={() => {
+        if (resourcePickerOpen()) setResourcePickerOpen(false);
+        else cancel();
+      }}
     >
       <div class="channel-config">
         <div class="channel-config__toolbar" role="toolbar" aria-label="通道管理工具栏">
@@ -153,6 +158,7 @@ const ChannelConfigDialog: Component<ChannelConfigDialogProps> = (props) => {
                         aria-current={selectedChannel() === channelId ? 'true' : undefined}
                         onClick={() => {
                           setSelectedChannel(channelId);
+                          setResourcePickerOpen(false);
                           setError('');
                         }}
                       >
@@ -201,61 +207,94 @@ const ChannelConfigDialog: Component<ChannelConfigDialogProps> = (props) => {
                   <div class="channel-config__section-heading">
                     <Database size={16} />
                     <h4 id="channel-database-heading">数据库</h4>
-                    <Show when={selectedBindings().length > 0}>
-                      <button
-                        type="button"
-                        class="channel-config__section-action"
-                        onClick={removeDbc}
-                        disabled={busy()}
-                      >
-                        解除绑定
-                      </button>
-                    </Show>
                   </div>
                   <p class="channel-config__section-description">
-                    选择用于解码此逻辑通道报文的 DBC 文件。
+                    绑定用于解码此逻辑通道报文的 DBC 文件。
                   </p>
                   <Show when={selectedBindings().length > 1}>
                     <p class="channel-config__binding-warning" role="status">
-                      此通道目前有多个 DBC 绑定；当前解码仅使用其中一份。选择一行后将只保留该 DBC。
+                      此通道已有多个 DBC 绑定。当前解码只使用其中一份；解除多余绑定后再选择单个文件。
                     </p>
                   </Show>
-                  <Show
-                    when={availableDbcs().length > 0}
-                    fallback={
-                      <p class="channel-config__database-empty">
-                        尚无已导入的 DBC。请先在数据库管理器中导入文件。
-                      </p>
-                    }
-                  >
-                    <ul class="channel-config__dbc-list" aria-label="已导入的 DBC">
-                      <For each={availableDbcs()}>
-                        {(path) => {
-                          const isBound = () => selectedDbcPaths().has(path);
-                          return (
+                  <div class="channel-config__dbc-list" role="group" aria-label="当前通道 DBC 绑定">
+                    <Show
+                      when={selectedBindings().length > 0}
+                      fallback={
+                        <div class="channel-config__dbc-row">
+                          <button
+                            type="button"
+                            class="channel-config__dbc-action"
+                            onClick={() => setResourcePickerOpen(!resourcePickerOpen())}
+                            disabled={busy() || availableDbcs().length === 0}
+                            title={availableDbcs().length === 0 ? '请先在数据库管理器中导入 DBC' : '绑定 DBC'}
+                          >
+                            绑定
+                          </button>
+                          <span class="channel-config__dbc-file channel-config__dbc-file--empty">
+                            未绑定 DBC
+                          </span>
+                          <button type="button" class="channel-config__dbc-remove" disabled>
+                            解除
+                          </button>
+                        </div>
+                      }
+                    >
+                      <For each={selectedBindings()}>
+                        {(binding) => (
+                          <div class="channel-config__dbc-row">
+                            <button
+                              type="button"
+                              class="channel-config__dbc-action"
+                              onClick={() => setResourcePickerOpen(!resourcePickerOpen())}
+                              disabled={busy() || availableDbcs().length === 0}
+                              title={availableDbcs().length === 0 ? '请先在数据库管理器中导入 DBC' : '更换 DBC'}
+                            >
+                              更换
+                            </button>
+                            <span class="channel-config__dbc-file" title={binding.path}>
+                              <FileText size={15} />
+                              <span>{fileName(binding.path)}</span>
+                            </span>
+                            <button
+                              type="button"
+                              class="channel-config__dbc-remove"
+                              onClick={() => removeDbc(binding)}
+                              disabled={busy()}
+                              aria-label={`解除 ${fileName(binding.path)} 绑定`}
+                            >
+                              解除
+                            </button>
+                          </div>
+                        )}
+                      </For>
+                    </Show>
+                  </div>
+                  <Show when={availableDbcs().length === 0}>
+                    <p class="channel-config__database-empty">
+                      请先在数据库管理器中导入 DBC 文件，然后才能绑定。
+                    </p>
+                  </Show>
+                  <Show when={resourcePickerOpen() && availableDbcs().length > 0}>
+                    <div class="channel-config__resource-picker" role="group" aria-label="选择 DBC 资源">
+                      <div class="channel-config__resource-picker-heading">选择已导入的 DBC</div>
+                      <ul>
+                        <For each={availableDbcs()}>
+                          {(path) => (
                             <li>
                               <button
                                 type="button"
-                                class="channel-config__dbc-row"
-                                classList={{ 'channel-config__dbc-row--bound': isBound() }}
-                                aria-pressed={isBound()}
+                                class="channel-config__resource-option"
                                 onClick={() => attachDbc(path)}
                                 disabled={busy()}
                               >
-                                <FileText size={16} />
-                                <span class="channel-config__dbc-file">
-                                  <strong title={fileName(path)}>{fileName(path)}</strong>
-                                  <small title={path}>{path}</small>
-                                </span>
-                                <span class="channel-config__dbc-status">
-                                  {isBound() ? '已绑定' : '绑定'}
-                                </span>
+                                <FileText size={14} />
+                                <span title={path}>{fileName(path)}</span>
                               </button>
                             </li>
-                          );
-                        }}
-                      </For>
-                    </ul>
+                          )}
+                        </For>
+                      </ul>
+                    </div>
                   </Show>
                 </section>
               </div>
