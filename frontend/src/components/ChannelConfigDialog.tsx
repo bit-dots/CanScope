@@ -193,11 +193,6 @@ const ChannelConfigDialog: Component<ChannelConfigDialogProps> = (props) => {
               }
             >
               <div class="channel-config__detail">
-                <header class="channel-config__detail-heading">
-                  <Radio size={17} />
-                  <h3>CAN {selectedChannel()! + 1}</h3>
-                </header>
-
                 <section class="channel-config__section channel-config__section--disabled" aria-labelledby="channel-hardware-heading">
                   <div class="channel-config__section-heading">
                     <Network size={16} />
