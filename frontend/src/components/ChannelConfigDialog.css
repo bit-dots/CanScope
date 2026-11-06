@@ -240,10 +240,10 @@
 .channel-config__dbc-row {
   display: flex;
   min-width: 0;
-  min-height: 54px;
+  min-height: 40px;
   align-items: center;
-  gap: 12px;
-  padding: 8px 10px;
+  gap: 8px;
+  padding: 6px 10px;
 }
 
 .channel-config__dbc-action,
