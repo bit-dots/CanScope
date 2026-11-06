@@ -70,10 +70,10 @@ const FrameTableSettingsDialog: Component<FrameTableSettingsDialogProps> = (prop
       minHeight={360}
       onClose={props.onClose}
     >
-      <div class="npd-body">
+      <div class="npd-body panel-settings-content">
           {/* 列显示 */}
-          <div class="frame-settings-section">
-            <div class="frame-settings-section-title">列显示</div>
+          <section class="panel-settings-category">
+            <h3 class="panel-settings-category__title">显示列</h3>
             <div class="frame-settings-column-grid">
               {COLUMN_META.map((col) => {
                 const disabled = !!col.needsDbc && !props.hasDbc;
@@ -94,64 +94,62 @@ const FrameTableSettingsDialog: Component<FrameTableSettingsDialogProps> = (prop
                 );
               })}
             </div>
-          </div>
-
-          <div class="frame-settings-divider" />
+          </section>
 
           {/* 时间格式 */}
-          <div class="frame-settings-section">
-            <div class="frame-settings-section-title">时间格式</div>
-            <div class="frame-settings-radio-group">
+          <section class="panel-settings-category">
+            <h3 class="panel-settings-category__title">时间显示</h3>
+            <div class="panel-settings-radio-list">
               {([
                 ['absolute', '绝对时间 (时:分:秒.毫秒)'],
                 ['relative-to-start', '相对于测量起始时间 (秒)'],
                 ['relative-to-prev', '相对于上一帧的时间 (秒)'],
               ] as const).map(([val, label]) => (
-                <label class="frame-settings-radio-label">
+                <label
+                  class="panel-settings-radio-option"
+                  classList={{ 'panel-settings-radio-option--selected': draft().timeFormat === val }}
+                >
                   <input
-                    class="frame-settings-radio"
                     type="radio"
                     name="timeFormat"
                     value={val}
                     checked={draft().timeFormat === val}
                     onChange={() => setField('timeFormat', val)}
                   />
-                  <span class="frame-settings-radio-text">{label}</span>
+                  <span class="panel-settings-radio-option__label">{label}</span>
                 </label>
               ))}
             </div>
-          </div>
-
-          <div class="frame-settings-divider" />
+          </section>
 
           {/* CAN ID 格式 */}
-          <div class="frame-settings-section">
-            <div class="frame-settings-section-title">CAN ID 格式</div>
-            <div class="frame-settings-radio-group">
+          <section class="panel-settings-category">
+            <h3 class="panel-settings-category__title">CAN ID 显示</h3>
+            <div class="panel-settings-radio-list">
               {([
                 ['no-prefix', '无前缀 (7E8)'],
                 ['0x-prefix', '0x 前缀 (0x7E8)'],
               ] as const).map(([val, label]) => (
-                <label class="frame-settings-radio-label">
+                <label
+                  class="panel-settings-radio-option"
+                  classList={{ 'panel-settings-radio-option--selected': draft().canIdFormat === val }}
+                >
                   <input
-                    class="frame-settings-radio"
                     type="radio"
                     name="canIdFormat"
                     value={val}
                     checked={draft().canIdFormat === val}
                     onChange={() => setField('canIdFormat', val)}
                   />
-                  <span class="frame-settings-radio-text">{label}</span>
+                  <span class="panel-settings-radio-option__label">{label}</span>
                 </label>
               ))}
             </div>
-          </div>
-
-          <div class="frame-settings-divider" />
+          </section>
 
           {/* 行为设置 */}
-          <div class="frame-settings-section">
-            <div class="frame-settings-section-title">行为</div>
+          <section class="panel-settings-category">
+            <h3 class="panel-settings-category__title">行为</h3>
 
             <div class="frame-settings-row">
               <label class="frame-settings-toggle-label">
@@ -206,7 +204,7 @@ const FrameTableSettingsDialog: Component<FrameTableSettingsDialogProps> = (prop
               />
             </div>
 
-          </div>
+          </section>
       </div>
 
       <div class="npd-footer">

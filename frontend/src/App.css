@@ -3651,29 +3651,7 @@ select:focus-visible,
   user-select: none;
 }
 
-/* ============================================
-   报文监控设置弹窗
-   ============================================ */
-.frame-settings-section {
-  margin-bottom: 2px;
-}
-
-.frame-settings-section-title {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--text-secondary);
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  margin-bottom: 10px;
-}
-
-.frame-settings-divider {
-  height: 1px;
-  background: var(--border);
-  margin: 14px 0;
-}
-
-/* 列显示 – 2 列 grid */
+/* 报文监控设置 */
 .frame-settings-column-grid {
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -3710,40 +3688,6 @@ select:focus-visible,
 }
 
 .frame-settings-checkbox-text {
-  font-size: 13px;
-  color: var(--text-primary);
-  user-select: none;
-}
-
-/* 单选组 */
-.frame-settings-radio-group {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.frame-settings-radio-label {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  padding: 5px 6px;
-  border-radius: 5px;
-  cursor: pointer;
-  transition: background 0.15s;
-}
-.frame-settings-radio-label:hover {
-  background: var(--bg-tertiary);
-}
-
-.frame-settings-radio {
-  width: 14px;
-  height: 14px;
-  accent-color: var(--accent);
-  margin: 0;
-  cursor: pointer;
-}
-
-.frame-settings-radio-text {
   font-size: 13px;
   color: var(--text-primary);
   user-select: none;

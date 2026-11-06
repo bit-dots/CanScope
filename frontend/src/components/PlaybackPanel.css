@@ -611,71 +611,8 @@
   color: var(--text-muted);
 }
 
-.playback-settings-body {
-  display: flex;
-  flex-direction: column;
-  gap: 0;
-}
-
-.playback-settings-section {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.playback-settings-section-title {
-  font-size: 11px;
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.5px;
-  color: var(--text-muted);
-  margin-bottom: 2px;
-}
-
-.playback-settings-divider {
-  height: 1px;
-  background: var(--border);
-  margin: 12px 0;
-}
-
-/* 单选项组 */
-.playback-settings-radio-group {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.playback-settings-radio-label {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding: 8px 10px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  cursor: pointer;
-  transition: border-color 0.15s, background 0.15s;
-}
-
-.playback-settings-radio-label:hover {
-  border-color: var(--text-muted);
-}
-
-.playback-settings-radio-label--selected {
-  border-color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 8%, transparent);
-}
-
-.playback-settings-radio {
-  display: none;
-}
-
-.playback-settings-radio-text {
-  font-size: 13px;
-  font-weight: 500;
-  color: var(--text-primary);
-}
-
 .playback-settings-radio-desc {
+  margin: 0;
   font-size: 11px;
   color: var(--text-muted);
   line-height: 1.4;

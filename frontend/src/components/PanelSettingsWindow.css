@@ -34,10 +34,87 @@
 
 .panel-settings-window > .npd-body {
   box-sizing: border-box;
+  padding: 18px 22px;
+}
+
+.panel-settings-content {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  overflow: auto;
+}
+
+.panel-settings-category {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.panel-settings-category + .panel-settings-category {
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+}
+
+.panel-settings-category__title {
+  margin: 0 0 2px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.panel-settings-radio-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.panel-settings-radio-option {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr);
+  align-items: start;
+  column-gap: 9px;
+  padding: 7px 9px;
+  border-left: 2px solid transparent;
+  border-radius: 4px;
+  cursor: pointer;
+  transition: background 0.15s, border-color 0.15s;
+}
+
+.panel-settings-radio-option:hover {
+  background: var(--bg-tertiary);
+}
+
+.panel-settings-radio-option--selected {
+  background: color-mix(in srgb, var(--accent) 7%, var(--bg-secondary));
+  border-left-color: var(--accent);
+}
+
+.panel-settings-radio-option input[type="radio"] {
+  width: 14px;
+  height: 14px;
+  grid-row: 1 / span 2;
+  margin: 2px 0 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.panel-settings-radio-option__label {
+  color: var(--text-primary);
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+.panel-settings-radio-option__description {
+  color: var(--text-muted);
+  font-size: 11px;
+  line-height: 1.4;
 }
 
 .panel-settings-window > .npd-footer {
   flex-shrink: 0;
+  padding: 12px 22px;
 }
 
 .panel-settings-window__titlebar:active {
@@ -153,4 +230,14 @@
   border-right: 1px solid var(--text-muted);
   border-bottom: 1px solid var(--text-muted);
   content: "";
+}
+
+@media (max-width: 520px) {
+  .panel-settings-window > .npd-body {
+    padding: 14px 16px;
+  }
+
+  .panel-settings-window > .npd-footer {
+    padding: 10px 16px;
+  }
 }

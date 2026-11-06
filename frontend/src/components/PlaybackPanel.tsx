@@ -1145,83 +1145,77 @@ const PlaybackPanel: Component<PlaybackPanelProps> = (props) => {
           minHeight={360}
           onClose={handleSettingsCancel}
         >
-          <div class="npd-body playback-settings-body">
+          <div class="npd-body panel-settings-content playback-settings-body">
               {/* 播放模式 */}
-              <div class="playback-settings-section">
-                <div class="playback-settings-section-title">播放模式</div>
-                <div class="playback-settings-radio-group">
+              <section class="panel-settings-category">
+                <h3 class="panel-settings-category__title">播放模式</h3>
+                <div class="panel-settings-radio-list">
                   <label
-                    class="playback-settings-radio-label"
-                    classList={{ 'playback-settings-radio-label--selected': settingsDraft().playbackMode === 'continuous' }}
+                    class="panel-settings-radio-option"
+                    classList={{ 'panel-settings-radio-option--selected': settingsDraft().playbackMode === 'continuous' }}
                   >
                     <input
-                      class="playback-settings-radio"
                       type="radio"
                       name="playbackMode"
                       value="continuous"
                       checked={settingsDraft().playbackMode === 'continuous'}
                       onChange={() => setSettingsDraft({ ...settingsDraft(), playbackMode: 'continuous' })}
                     />
-                    <span class="playback-settings-radio-text">连续播放</span>
-                    <span class="playback-settings-radio-desc">当前文件播完后自动播放下一个启用文件</span>
+                    <span class="panel-settings-radio-option__label">连续播放</span>
+                    <span class="panel-settings-radio-option__description">当前文件结束后继续播放下一个启用文件</span>
                   </label>
                   <label
-                    class="playback-settings-radio-label"
-                    classList={{ 'playback-settings-radio-label--selected': settingsDraft().playbackMode === 'single' }}
+                    class="panel-settings-radio-option"
+                    classList={{ 'panel-settings-radio-option--selected': settingsDraft().playbackMode === 'single' }}
                   >
                     <input
-                      class="playback-settings-radio"
                       type="radio"
                       name="playbackMode"
                       value="single"
                       checked={settingsDraft().playbackMode === 'single'}
                       onChange={() => setSettingsDraft({ ...settingsDraft(), playbackMode: 'single' })}
                     />
-                    <span class="playback-settings-radio-text">单文件播放</span>
-                    <span class="playback-settings-radio-desc">播完当前文件后停止</span>
+                    <span class="panel-settings-radio-option__label">单文件播放</span>
+                    <span class="panel-settings-radio-option__description">当前文件结束后停止</span>
                   </label>
                 </div>
-              </div>
-
-              <div class="playback-settings-divider" />
+              </section>
 
               {/* 循环范围 */}
-              <div class="playback-settings-section">
-                <div class="playback-settings-section-title">循环范围</div>
-                <div class="playback-settings-radio-group">
+              <section class="panel-settings-category">
+                <h3 class="panel-settings-category__title">循环范围</h3>
+                <div class="panel-settings-radio-list">
                   <label
-                    class="playback-settings-radio-label"
-                    classList={{ 'playback-settings-radio-label--selected': settingsDraft().loopScope === 'all' }}
+                    class="panel-settings-radio-option"
+                    classList={{ 'panel-settings-radio-option--selected': settingsDraft().loopScope === 'all' }}
                   >
                     <input
-                      class="playback-settings-radio"
                       type="radio"
                       name="loopScope"
                       value="all"
                       checked={settingsDraft().loopScope === 'all'}
                       onChange={() => setSettingsDraft({ ...settingsDraft(), loopScope: 'all' })}
                     />
-                    <span class="playback-settings-radio-text">全部循环</span>
-                    <span class="playback-settings-radio-desc">播完所有文件后重新开始</span>
+                    <span class="panel-settings-radio-option__label">全部循环</span>
+                    <span class="panel-settings-radio-option__description">播放列表结束后从头开始</span>
                   </label>
                   <label
-                    class="playback-settings-radio-label"
-                    classList={{ 'playback-settings-radio-label--selected': settingsDraft().loopScope === 'single' }}
+                    class="panel-settings-radio-option"
+                    classList={{ 'panel-settings-radio-option--selected': settingsDraft().loopScope === 'single' }}
                   >
                     <input
-                      class="playback-settings-radio"
                       type="radio"
                       name="loopScope"
                       value="single"
                       checked={settingsDraft().loopScope === 'single'}
                       onChange={() => setSettingsDraft({ ...settingsDraft(), loopScope: 'single' })}
                     />
-                    <span class="playback-settings-radio-text">单文件循环</span>
-                    <span class="playback-settings-radio-desc">当前文件播完后从头再播</span>
+                    <span class="panel-settings-radio-option__label">单文件循环</span>
+                    <span class="panel-settings-radio-option__description">当前文件结束后从头重播</span>
                   </label>
                 </div>
-                <span class="playback-settings-radio-desc">开启工具栏循环播放后，此范围优先于播放模式。</span>
-              </div>
+                <p class="playback-settings-radio-desc">开启工具栏循环播放后，此范围优先于播放模式。</p>
+              </section>
           </div>
 
           <div class="npd-footer">
