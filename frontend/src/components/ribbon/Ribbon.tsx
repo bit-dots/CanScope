@@ -176,6 +176,7 @@ const Ribbon: Component<RibbonProps> = (props) => {
             <RibbonGroup label="项目资源">
               <RibbonButton icon={<FolderOpen size={16} />} label="资源管理器" onClick={props.onOpenResourceManager} />
               <RibbonButton icon={<Database size={16} />} label="数据库" onClick={props.onOpenDatabaseManager} />
+              <RibbonButton icon={<IconChannel />} label="通道" onClick={props.onOpenChannelConfig} dropdown />
             </RibbonGroup>
           </div>
         )}
@@ -187,7 +188,6 @@ const Ribbon: Component<RibbonProps> = (props) => {
               <RibbonButton icon={<IconOnline />} label="在线" active={props.online} onClick={props.onToggleOnline} />
               <RibbonButton icon={<IconPlay />} label="启动" onClick={props.onStart} disabled={!props.sourceLoaded || props.playbackState === 'playing'} />
               <RibbonButton icon={<IconStop />} label="停止" onClick={props.onStop} disabled={props.playbackState === 'stopped'} />
-              <RibbonButton icon={<IconChannel />} label="通道" onClick={props.onOpenChannelConfig} dropdown />
             </RibbonGroup>
 
             <RibbonGroup label="报文">
