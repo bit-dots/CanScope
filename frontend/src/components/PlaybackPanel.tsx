@@ -96,6 +96,7 @@ const PlaybackPanel: Component<PlaybackPanelProps> = (props) => {
 
   // 回放设置模态框
   const [showSettings, setShowSettings] = createSignal(false);
+  const [settingsCategory, setSettingsCategory] = createSignal<'playbackMode' | 'loopScope'>('playbackMode');
   const [settingsDraft, setSettingsDraft] = createSignal<{
     playbackMode: PlaybackMode;
     loopScope: LoopScope;
@@ -651,6 +652,7 @@ const PlaybackPanel: Component<PlaybackPanelProps> = (props) => {
   };
 
   const handleSettings = () => {
+    setSettingsCategory('playbackMode');
     setSettingsDraft({
       playbackMode: props.playbackMode,
       loopScope: props.loopScope,
@@ -1139,16 +1141,33 @@ const PlaybackPanel: Component<PlaybackPanelProps> = (props) => {
       <Show when={showSettings()}>
         <PanelSettingsWindow
           title="回放设置"
-          defaultWidth={460}
-          defaultHeight={480}
-          minWidth={380}
+          defaultWidth={680}
+          defaultHeight={500}
+          minWidth={520}
           minHeight={360}
           onClose={handleSettingsCancel}
         >
-          <div class="npd-body panel-settings-content playback-settings-body">
-              {/* 播放模式 */}
-              <section class="panel-settings-category">
-                <h3 class="panel-settings-category__title">播放模式</h3>
+          <div class="npd-body panel-settings-layout">
+            <nav class="panel-settings-nav" aria-label="回放设置类别">
+              <button
+                type="button"
+                class="panel-settings-nav__item"
+                classList={{ 'panel-settings-nav__item--active': settingsCategory() === 'playbackMode' }}
+                aria-pressed={settingsCategory() === 'playbackMode'}
+                onClick={() => setSettingsCategory('playbackMode')}
+              >播放模式</button>
+              <button
+                type="button"
+                class="panel-settings-nav__item"
+                classList={{ 'panel-settings-nav__item--active': settingsCategory() === 'loopScope' }}
+                aria-pressed={settingsCategory() === 'loopScope'}
+                onClick={() => setSettingsCategory('loopScope')}
+              >循环范围</button>
+            </nav>
+
+            <div class="panel-settings-content">
+              <Show when={settingsCategory() === 'playbackMode'}>
+                <h3 class="panel-settings-content__title">播放模式</h3>
                 <div class="panel-settings-radio-list">
                   <label
                     class="panel-settings-radio-option"
@@ -1179,11 +1198,9 @@ const PlaybackPanel: Component<PlaybackPanelProps> = (props) => {
                     <span class="panel-settings-radio-option__description">当前文件结束后停止</span>
                   </label>
                 </div>
-              </section>
-
-              {/* 循环范围 */}
-              <section class="panel-settings-category">
-                <h3 class="panel-settings-category__title">循环范围</h3>
+              </Show>
+              <Show when={settingsCategory() === 'loopScope'}>
+                <h3 class="panel-settings-content__title">循环范围</h3>
                 <div class="panel-settings-radio-list">
                   <label
                     class="panel-settings-radio-option"
@@ -1215,7 +1232,8 @@ const PlaybackPanel: Component<PlaybackPanelProps> = (props) => {
                   </label>
                 </div>
                 <p class="playback-settings-radio-desc">开启工具栏循环播放后，此范围优先于播放模式。</p>
-              </section>
+              </Show>
+            </div>
           </div>
 
           <div class="npd-footer">

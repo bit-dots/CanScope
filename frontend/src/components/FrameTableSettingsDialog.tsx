@@ -1,4 +1,4 @@
-import { Component, createSignal, onMount } from 'solid-js';
+import { Component, createSignal, onMount, Show } from 'solid-js';
 import type { FrameTableSettings } from './FrameTableSettings';
 import { getDefaultSettings } from './FrameTableSettings';
 import PanelSettingsWindow from './PanelSettingsWindow';
@@ -23,6 +23,7 @@ interface FrameTableSettingsDialogProps {
 
 const FrameTableSettingsDialog: Component<FrameTableSettingsDialogProps> = (props) => {
   const [draft, setDraft] = createSignal<FrameTableSettings>({ ...props.settings });
+  const [activeCategory, setActiveCategory] = createSignal<'columns' | 'time' | 'canId' | 'behavior'>('columns');
 
   const toggleColumn = (key: string) => {
     setDraft((prev) => {
@@ -56,7 +57,7 @@ const FrameTableSettingsDialog: Component<FrameTableSettingsDialogProps> = (prop
 
   onMount(() => {
     const first = (document.querySelector(
-      '.frame-settings__input, .frame-settings__radio, .frame-settings__checkbox',
+      '.panel-settings-content input:not(:disabled)',
     ) as HTMLElement | null);
     first?.focus();
   });
@@ -64,16 +65,47 @@ const FrameTableSettingsDialog: Component<FrameTableSettingsDialogProps> = (prop
   return (
     <PanelSettingsWindow
       title="报文监控设置"
-      defaultWidth={560}
-      defaultHeight={620}
-      minWidth={420}
-      minHeight={360}
+      defaultWidth={820}
+      defaultHeight={640}
+      minWidth={560}
+      minHeight={380}
       onClose={props.onClose}
     >
-      <div class="npd-body panel-settings-content">
-          {/* 列显示 */}
-          <section class="panel-settings-category">
-            <h3 class="panel-settings-category__title">显示列</h3>
+      <div class="npd-body panel-settings-layout">
+        <nav class="panel-settings-nav" aria-label="报文监控设置类别">
+          <button
+            type="button"
+            class="panel-settings-nav__item"
+            classList={{ 'panel-settings-nav__item--active': activeCategory() === 'columns' }}
+            aria-pressed={activeCategory() === 'columns'}
+            onClick={() => setActiveCategory('columns')}
+          >显示列</button>
+          <button
+            type="button"
+            class="panel-settings-nav__item"
+            classList={{ 'panel-settings-nav__item--active': activeCategory() === 'time' }}
+            aria-pressed={activeCategory() === 'time'}
+            onClick={() => setActiveCategory('time')}
+          >时间显示</button>
+          <button
+            type="button"
+            class="panel-settings-nav__item"
+            classList={{ 'panel-settings-nav__item--active': activeCategory() === 'canId' }}
+            aria-pressed={activeCategory() === 'canId'}
+            onClick={() => setActiveCategory('canId')}
+          >CAN ID 显示</button>
+          <button
+            type="button"
+            class="panel-settings-nav__item"
+            classList={{ 'panel-settings-nav__item--active': activeCategory() === 'behavior' }}
+            aria-pressed={activeCategory() === 'behavior'}
+            onClick={() => setActiveCategory('behavior')}
+          >行为</button>
+        </nav>
+
+        <div class="panel-settings-content">
+          <Show when={activeCategory() === 'columns'}>
+            <h3 class="panel-settings-content__title">显示列</h3>
             <div class="frame-settings-column-grid">
               {COLUMN_META.map((col) => {
                 const disabled = !!col.needsDbc && !props.hasDbc;
@@ -94,11 +126,10 @@ const FrameTableSettingsDialog: Component<FrameTableSettingsDialogProps> = (prop
                 );
               })}
             </div>
-          </section>
+          </Show>
 
-          {/* 时间格式 */}
-          <section class="panel-settings-category">
-            <h3 class="panel-settings-category__title">时间显示</h3>
+          <Show when={activeCategory() === 'time'}>
+            <h3 class="panel-settings-content__title">时间显示</h3>
             <div class="panel-settings-radio-list">
               {([
                 ['absolute', '绝对时间 (时:分:秒.毫秒)'],
@@ -120,11 +151,10 @@ const FrameTableSettingsDialog: Component<FrameTableSettingsDialogProps> = (prop
                 </label>
               ))}
             </div>
-          </section>
+          </Show>
 
-          {/* CAN ID 格式 */}
-          <section class="panel-settings-category">
-            <h3 class="panel-settings-category__title">CAN ID 显示</h3>
+          <Show when={activeCategory() === 'canId'}>
+            <h3 class="panel-settings-content__title">CAN ID 显示</h3>
             <div class="panel-settings-radio-list">
               {([
                 ['no-prefix', '无前缀 (7E8)'],
@@ -145,12 +175,10 @@ const FrameTableSettingsDialog: Component<FrameTableSettingsDialogProps> = (prop
                 </label>
               ))}
             </div>
-          </section>
+          </Show>
 
-          {/* 行为设置 */}
-          <section class="panel-settings-category">
-            <h3 class="panel-settings-category__title">行为</h3>
-
+          <Show when={activeCategory() === 'behavior'}>
+            <h3 class="panel-settings-content__title">行为</h3>
             <div class="frame-settings-row">
               <label class="frame-settings-toggle-label">
                 <span class="frame-settings-toggle-text">自动滚动</span>
@@ -203,8 +231,8 @@ const FrameTableSettingsDialog: Component<FrameTableSettingsDialogProps> = (prop
                 }}
               />
             </div>
-
-          </section>
+          </Show>
+        </div>
       </div>
 
       <div class="npd-footer">
