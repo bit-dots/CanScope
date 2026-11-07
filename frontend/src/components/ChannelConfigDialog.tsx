@@ -247,7 +247,7 @@ const ChannelConfigDialog: Component<ChannelConfigDialogProps> = (props) => {
                                 role="button"
                                 tabIndex={!busy() && availableDbcs().length > 0 ? 0 : -1}
                                 aria-disabled={busy() || availableDbcs().length === 0}
-                                title="双击选择绑定"
+                                title="双击选择 DBC"
                                 onDblClick={toggleResourcePicker}
                                 onKeyDown={(event) => {
                                   if (event.key === 'Enter' || event.key === ' ') {
