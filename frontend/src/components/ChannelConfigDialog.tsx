@@ -1,5 +1,5 @@
 import { Component, createMemo, createSignal, For, Show } from 'solid-js';
-import { ChevronDown, ChevronRight, FileText, GripVertical, Network, Plus, Radio, Settings, Trash2, Unlink } from 'lucide-solid';
+import { ChevronDown, ChevronRight, FileText, GripVertical, Network, Plus, Radio, Settings, Trash2 } from 'lucide-solid';
 import PanelSettingsWindow from './PanelSettingsWindow';
 import './ChannelConfigDialog.css';
 
@@ -37,6 +37,9 @@ const ChannelConfigDialog: Component<ChannelConfigDialogProps> = (props) => {
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal('');
   const [draggedPath, setDraggedPath] = createSignal<string | null>(null);
+  const [selectedDbcPath, setSelectedDbcPath] = createSignal<string | null>(null);
+  const dbcSlotRefs = new Map<string, HTMLButtonElement>();
+  let emptyDbcSlotRef: HTMLButtonElement | undefined;
 
   const sortedChannels = createMemo(() => [...new Set(channels())].sort((a, b) => a - b));
   const selectedBindings = createMemo(() =>
@@ -67,6 +70,7 @@ const ChannelConfigDialog: Component<ChannelConfigDialogProps> = (props) => {
     if (nextChannel === undefined) return;
     setChannels([...sortedChannels(), nextChannel]);
     setSelectedChannel(nextChannel);
+    setSelectedDbcPath(null);
     setResourcePickerOpen(false);
     setError('');
   };
@@ -74,12 +78,14 @@ const ChannelConfigDialog: Component<ChannelConfigDialogProps> = (props) => {
   const removeChannel = (channelId: number) => {
     if (bindings().some((binding) => binding.busId === channelId)) {
       setSelectedChannel(channelId);
+      setSelectedDbcPath(null);
       setError('该通道仍绑定 DBC，请先在右侧数据库区域解除绑定。');
       return;
     }
     setChannels(sortedChannels().filter((id) => id !== channelId));
     if (selectedChannel() === channelId) {
       setSelectedChannel(sortedChannels().find((id) => id !== channelId) ?? null);
+      setSelectedDbcPath(null);
     }
     setResourcePickerOpen(false);
     setError('');
@@ -92,8 +98,10 @@ const ChannelConfigDialog: Component<ChannelConfigDialogProps> = (props) => {
       ...bindings(),
       { busId, path },
     ]);
+    setSelectedDbcPath(path);
     setResourcePickerOpen(false);
     setError('');
+    requestAnimationFrame(() => dbcSlotRefs.get(path)?.focus());
   };
 
   const reorderDbc = (targetPath: string) => {
@@ -117,16 +125,23 @@ const ChannelConfigDialog: Component<ChannelConfigDialogProps> = (props) => {
   };
 
   const removeDbc = (target: ChannelBinding) => {
-    setBindings(bindings().filter((binding) =>
+    const remaining = bindings().filter((binding) =>
       binding.busId !== target.busId || binding.path !== target.path,
-    ));
+    );
+    const nextPath = remaining.find((binding) => binding.busId === target.busId)?.path ?? null;
+    setBindings(remaining);
+    setSelectedDbcPath(nextPath);
     setResourcePickerOpen(false);
     setError('');
+    requestAnimationFrame(() => {
+      if (nextPath) dbcSlotRefs.get(nextPath)?.focus();
+      else emptyDbcSlotRef?.focus();
+    });
   };
 
-  const toggleResourcePicker = () => {
+  const openResourcePicker = () => {
     if (busy() || availableDbcs().length === 0) return;
-    setResourcePickerOpen(!resourcePickerOpen());
+    setResourcePickerOpen(true);
   };
 
   const openSettings = () => {
@@ -223,6 +238,7 @@ const ChannelConfigDialog: Component<ChannelConfigDialogProps> = (props) => {
                         aria-current={selectedChannel() === channelId ? 'true' : undefined}
                         onClick={() => {
                           setSelectedChannel(channelId);
+                          setSelectedDbcPath(null);
                           setResourcePickerOpen(false);
                           setError('');
                         }}
@@ -296,10 +312,27 @@ const ChannelConfigDialog: Component<ChannelConfigDialogProps> = (props) => {
                       >
                         <For each={selectedBindings()}>
                           {(binding) => (
-                            <div
+                            <button
+                              type="button"
                               class="channel-config__dbc-row"
-                              classList={{ 'channel-config__dbc-row--dragging': draggedPath() === binding.path }}
+                              classList={{
+                                'channel-config__dbc-row--dragging': draggedPath() === binding.path,
+                                'channel-config__dbc-row--selected': selectedDbcPath() === binding.path,
+                              }}
+                              ref={(element) => dbcSlotRefs.set(binding.path, element)}
+                              aria-pressed={selectedDbcPath() === binding.path}
+                              aria-label={`${fileName(binding.path)}，已绑定。选中后按 Delete 解除绑定`}
+                              title="拖动调整优先级；选中后按 Delete 解除绑定"
                               draggable={!busy()}
+                              disabled={busy()}
+                              onClick={() => setSelectedDbcPath(binding.path)}
+                              onFocus={() => setSelectedDbcPath(binding.path)}
+                              onKeyDown={(event) => {
+                                if (event.key !== 'Delete' && event.key !== 'Backspace') return;
+                                event.preventDefault();
+                                event.stopPropagation();
+                                if (!busy()) removeDbc(binding);
+                              }}
                               onDragStart={(event) => {
                                 setDraggedPath(binding.path);
                                 if (event.dataTransfer) event.dataTransfer.effectAllowed = 'move';
@@ -311,43 +344,29 @@ const ChannelConfigDialog: Component<ChannelConfigDialogProps> = (props) => {
                                 reorderDbc(binding.path);
                               }}
                             >
-                              <span class="channel-config__dbc-drag" title="拖动调整优先级">
+                              <span class="channel-config__dbc-drag" aria-hidden="true">
                                 <GripVertical size={14} />
                               </span>
-                                <span
-                                  class="channel-config__dbc-file"
-                                  title={binding.path}
-                                >
-                                  <FileText size={15} />
-                                  <span>{fileName(binding.path)}</span>
-                                </span>
-                                <button
-                                  type="button"
-                                  class="channel-config__dbc-remove"
-                                  onClick={() => removeDbc(binding)}
-                                  disabled={busy()}
-                                  aria-label={`解除 ${fileName(binding.path)} 绑定`}
-                                  title="解除绑定"
-                                >
-                                  <Unlink size={14} />
-                                </button>
-                            </div>
+                              <span class="channel-config__dbc-file" title={binding.path}>
+                                <FileText size={15} />
+                                <span>{fileName(binding.path)}</span>
+                              </span>
+                            </button>
                           )}
                         </For>
-                        <div class="channel-config__dbc-add-row">
-                          <button
-                            type="button"
-                            class="channel-config__dbc-action"
-                            onClick={toggleResourcePicker}
-                            disabled={busy() || availableDbcs().length === 0}
-                          >
-                            添加 DBC
-                          </button>
-                          <span class="channel-config__dbc-priority">
-                            {conflictPolicy() === 'lastWins' ? '列表越靠后优先级越高' : '列表越靠前优先级越高'}
-                          </span>
-                        </div>
+                        <button
+                          type="button"
+                          class="channel-config__dbc-row channel-config__dbc-row--empty"
+                          ref={(element) => { emptyDbcSlotRef = element; }}
+                          onClick={openResourcePicker}
+                          disabled={busy() || availableDbcs().length === 0}
+                        >
+                          {availableDbcs().length > 0 ? '选择 DBC…' : '暂无可添加的 DBC'}
+                        </button>
                       </div>
+                      <p class="channel-config__dbc-priority">
+                        拖动槽位调整优先级；选中后按 Delete 解除绑定。{conflictPolicy() === 'lastWins' ? '列表越靠后优先级越高' : '列表越靠前优先级越高'}
+                      </p>
                       <Show when={resourcePickerOpen() && availableDbcs().length > 0}>
                         <div
                           class="channel-config__resource-picker"

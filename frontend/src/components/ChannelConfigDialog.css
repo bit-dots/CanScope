@@ -250,11 +250,52 @@
 
 .channel-config__dbc-row {
   display: flex;
+  width: 100%;
   min-width: 0;
   min-height: 32px;
   align-items: center;
   gap: 6px;
   padding: 3px 8px;
+  border: 0;
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.channel-config__dbc-row:hover:not(:disabled),
+.channel-config__dbc-row--selected {
+  background: color-mix(in srgb, var(--accent) 8%, var(--bg-primary));
+}
+
+.channel-config__dbc-row:focus-visible {
+  position: relative;
+  z-index: 1;
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.channel-config__dbc-row:disabled {
+  color: var(--text-muted);
+  cursor: not-allowed;
+}
+
+.channel-config__dbc-row.channel-config__dbc-row--empty {
+  min-height: 36px;
+  justify-content: center;
+  border-top: 1px dashed var(--border);
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.channel-config__dbc-row--empty:hover:not(:disabled) {
+  color: var(--text-primary);
+}
+
+.channel-config__dbc-row--empty:disabled {
+  opacity: 0.7;
 }
 
 .channel-config__dbc-row--dragging {
@@ -268,62 +309,11 @@
   cursor: grab;
 }
 
-.channel-config__dbc-add-row {
-  display: flex;
-  min-height: 36px;
-  align-items: center;
-  gap: 10px;
-  padding: 5px 8px;
-  border-top: 1px solid var(--border);
-}
-
 .channel-config__dbc-priority {
+  margin: 6px 2px 0;
   color: var(--text-muted);
   font-size: 11px;
-}
-
-.channel-config__dbc-action,
-.channel-config__dbc-remove {
-  display: inline-flex;
-  min-width: 54px;
-  min-height: 24px;
-  flex: 0 0 auto;
-  align-items: center;
-  justify-content: center;
-  padding: 0 8px;
-  border: 1px solid var(--border);
-  border-radius: 4px;
-  background: var(--bg-tertiary);
-  color: var(--text-primary);
-  font: inherit;
-  font-size: 11px;
-  cursor: pointer;
-  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
-}
-
-.channel-config__dbc-action:hover:not(:disabled) {
-  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
-  background: color-mix(in srgb, var(--accent) 10%, var(--bg-tertiary));
-}
-
-.channel-config__dbc-remove {
-  width: 28px;
-  min-width: 28px;
-  padding: 0;
-  border-color: transparent;
-  background: transparent;
-  color: var(--text-secondary);
-}
-
-.channel-config__dbc-remove:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--error) 14%, var(--bg-secondary));
-  color: var(--error);
-}
-
-.channel-config__dbc-action:disabled,
-.channel-config__dbc-remove:disabled {
-  cursor: not-allowed;
-  opacity: 0.4;
+  line-height: 1.4;
 }
 
 .channel-config__dbc-file {
@@ -349,24 +339,6 @@
   white-space: nowrap;
 }
 
-.channel-config__dbc-file--empty {
-  color: var(--text-muted);
-  cursor: pointer;
-  user-select: none;
-}
-
-.channel-config__dbc-file--empty:hover:not(.channel-config__dbc-file--disabled) {
-  color: var(--text-primary);
-}
-
-.channel-config__dbc-file--disabled {
-  cursor: not-allowed;
-  opacity: 0.6;
-}
-
-.channel-config__dbc-action:focus-visible,
-.channel-config__dbc-remove:focus-visible,
-.channel-config__dbc-file--empty:focus-visible,
 .channel-config__resource-option:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
@@ -496,12 +468,5 @@
     gap: 6px;
     padding-right: 6px;
     padding-left: 6px;
-  }
-
-  .channel-config__dbc-action,
-  .channel-config__dbc-remove {
-    min-width: 46px;
-    padding-right: 5px;
-    padding-left: 5px;
   }
 }
