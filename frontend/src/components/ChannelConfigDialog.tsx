@@ -1,5 +1,5 @@
 import { Component, createMemo, createSignal, For, Show } from 'solid-js';
-import { ChevronDown, ChevronRight, FileText, GripVertical, Network, Plus, Radio, Settings, Trash2 } from 'lucide-solid';
+import { ChevronDown, ChevronRight, FileText, Network, Plus, Radio, Settings, Trash2 } from 'lucide-solid';
 import PanelSettingsWindow from './PanelSettingsWindow';
 import './ChannelConfigDialog.css';
 
@@ -305,13 +305,16 @@ const ChannelConfigDialog: Component<ChannelConfigDialogProps> = (props) => {
 
                   <Show when={databaseExpanded()}>
                     <div class="channel-config__tree-children" role="group">
+                      <p class="channel-config__dbc-priority">
+                        {conflictPolicy() === 'lastWins' ? '后面的 DBC 优先级更高' : '前面的 DBC 优先级更高'} · 拖动槽位可调整顺序
+                      </p>
                       <div
                         class="channel-config__dbc-slot"
                         role="group"
                         aria-label="当前通道 DBC 绑定"
                       >
                         <For each={selectedBindings()}>
-                          {(binding) => (
+                          {(binding, index) => (
                             <button
                               type="button"
                               class="channel-config__dbc-row"
@@ -344,8 +347,8 @@ const ChannelConfigDialog: Component<ChannelConfigDialogProps> = (props) => {
                                 reorderDbc(binding.path);
                               }}
                             >
-                              <span class="channel-config__dbc-drag" aria-hidden="true">
-                                <GripVertical size={14} />
+                              <span class="channel-config__dbc-index" aria-hidden="true">
+                                {String(index() + 1).padStart(2, '0')}
                               </span>
                               <span class="channel-config__dbc-file" title={binding.path}>
                                 <FileText size={15} />
@@ -364,8 +367,8 @@ const ChannelConfigDialog: Component<ChannelConfigDialogProps> = (props) => {
                           {availableDbcs().length > 0 ? '选择 DBC…' : '暂无可添加的 DBC'}
                         </button>
                       </div>
-                      <p class="channel-config__dbc-priority">
-                        拖动槽位调整优先级；选中后按 Delete 解除绑定。{conflictPolicy() === 'lastWins' ? '列表越靠后优先级越高' : '列表越靠前优先级越高'}
+                      <p class="channel-config__dbc-shortcut">
+                        选中槽位后按 Delete 或 Backspace 解除绑定
                       </p>
                       <Show when={resourcePickerOpen() && availableDbcs().length > 0}>
                         <div
