@@ -3461,7 +3461,7 @@ select:focus-visible,
 
 /* ── Section Headers (Messages / Network Nodes) ── */
 .dm-tree-section {
-  margin-bottom: 8px;
+  margin-bottom: 3px;
 }
 
 .dm-tree-section:last-child {
@@ -3470,14 +3470,16 @@ select:focus-visible,
 
 .dm-tree-section__header {
   display: flex;
+  min-height: 30px;
   align-items: center;
   gap: 6px;
-  padding: 5px 20px 5px 20px;
+  padding: 3px 20px;
   font-size: 11px;
+  line-height: 1.4;
   font-weight: 600;
   letter-spacing: 0.02em;
   color: var(--text-secondary);
-  margin-bottom: 4px;
+  margin-bottom: 1px;
   cursor: pointer;
   transition: background 0.08s;
   user-select: none;
