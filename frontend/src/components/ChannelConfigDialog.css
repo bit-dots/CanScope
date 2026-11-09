@@ -258,8 +258,8 @@
   position: absolute;
   z-index: 5;
   top: calc(100% + 5px);
-  left: -8px;
-  width: 260px;
+  right: 0;
+  width: min(260px, calc(100vw - 32px));
   padding: 9px 11px;
   border: 1px solid var(--border);
   border-radius: 5px;
@@ -269,6 +269,7 @@
   font-size: 11px;
   font-weight: 400;
   line-height: 1.5;
+  overflow-wrap: anywhere;
 }
 
 .channel-config__tree-status {
