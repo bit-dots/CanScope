@@ -1,5 +1,5 @@
 import { Component, createMemo, createSignal, For, Show } from 'solid-js';
-import { ChevronDown, ChevronRight, FileText, GripVertical, Network, Plus, Radio, Trash2, Unlink } from 'lucide-solid';
+import { ChevronDown, ChevronRight, FileText, GripVertical, Network, Plus, Radio, Settings, Trash2, Unlink } from 'lucide-solid';
 import PanelSettingsWindow from './PanelSettingsWindow';
 import './ChannelConfigDialog.css';
 
@@ -32,6 +32,8 @@ const ChannelConfigDialog: Component<ChannelConfigDialogProps> = (props) => {
   );
   const [databaseExpanded, setDatabaseExpanded] = createSignal(true);
   const [resourcePickerOpen, setResourcePickerOpen] = createSignal(false);
+  const [settingsOpen, setSettingsOpen] = createSignal(false);
+  const [settingsDraft, setSettingsDraft] = createSignal(props.dbcConflictPolicy);
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal('');
   const [draggedPath, setDraggedPath] = createSignal<string | null>(null);
@@ -127,6 +129,17 @@ const ChannelConfigDialog: Component<ChannelConfigDialogProps> = (props) => {
     setResourcePickerOpen(!resourcePickerOpen());
   };
 
+  const openSettings = () => {
+    setResourcePickerOpen(false);
+    setSettingsDraft(conflictPolicy());
+    setSettingsOpen(true);
+  };
+
+  const applySettings = () => {
+    setConflictPolicy(settingsDraft());
+    setSettingsOpen(false);
+  };
+
   const apply = async (closeAfterApply: boolean) => {
     setBusy(true);
     setError('');
@@ -153,6 +166,7 @@ const ChannelConfigDialog: Component<ChannelConfigDialogProps> = (props) => {
       onClose={cancel}
       onEscape={() => {
         if (resourcePickerOpen()) setResourcePickerOpen(false);
+        else if (settingsOpen()) setSettingsOpen(false);
         else cancel();
       }}
     >
@@ -167,6 +181,18 @@ const ChannelConfigDialog: Component<ChannelConfigDialogProps> = (props) => {
             aria-label="新增通道"
           >
             <Plus size={16} />
+          </button>
+          <button
+            type="button"
+            class="channel-config__toolbar-button channel-config__toolbar-button--settings"
+            onClick={openSettings}
+            disabled={busy()}
+            title="通道配置设置"
+            aria-label="通道配置设置"
+            aria-expanded={settingsOpen()}
+            aria-haspopup="dialog"
+          >
+            <Settings size={15} />
           </button>
         </div>
 
@@ -219,18 +245,6 @@ const ChannelConfigDialog: Component<ChannelConfigDialogProps> = (props) => {
           </aside>
 
           <main class="channel-config__content">
-            <label class="channel-config__conflict-policy">
-              <span>工程级重复 CAN ID 策略</span>
-              <select
-                value={conflictPolicy()}
-                onChange={(event) => setConflictPolicy(event.currentTarget.value as 'lastWins' | 'firstWins')}
-                disabled={busy()}
-              >
-                <option value="lastWins">后绑定的 DBC 覆盖先绑定的</option>
-                <option value="firstWins">先绑定的 DBC 优先</option>
-              </select>
-              <small>按通道、CAN ID 和帧格式分别判定；标准帧和扩展帧不会互相覆盖。</small>
-            </label>
             <Show
               when={selectedChannel() !== null}
               fallback={
@@ -392,6 +406,52 @@ const ChannelConfigDialog: Component<ChannelConfigDialogProps> = (props) => {
           </button>
         </footer>
       </div>
+      <Show when={settingsOpen()}>
+        <PanelSettingsWindow
+          title="通道配置设置"
+          titleIcon={<Settings class="channel-config__title-icon" size={16} />}
+          defaultWidth={440}
+          defaultHeight={300}
+          minWidth={360}
+          minHeight={260}
+          onClose={() => setSettingsOpen(false)}
+          onEscape={() => setSettingsOpen(false)}
+        >
+          <div class="channel-config__settings-body">
+            <label class="channel-config__conflict-policy">
+              <span>同一通道重复 CAN ID 的处理方式</span>
+              <select
+                value={settingsDraft()}
+                onChange={(event) => setSettingsDraft(event.currentTarget.value as 'lastWins' | 'firstWins')}
+              >
+                <option value="lastWins">后绑定的 DBC 覆盖先绑定的</option>
+                <option value="firstWins">先绑定的 DBC 优先</option>
+              </select>
+            </label>
+            <div class="channel-config__settings-help">
+              <p>设置作用于整个工程。标准帧与扩展帧分别处理，不会互相覆盖。</p>
+              <p>在通道的 DBC 列表中拖动项目可调整绑定顺序；覆盖优先级按列表顺序确定。</p>
+            </div>
+          </div>
+          <footer class="npd-footer">
+            <button
+              type="button"
+              class="npd-btn npd-btn-cancel"
+              onClick={() => setSettingsOpen(false)}
+            >
+              取消
+            </button>
+            <span class="channel-config__footer-spacer" />
+            <button
+              type="button"
+              class="npd-btn npd-btn-create"
+              onClick={applySettings}
+            >
+              完成
+            </button>
+          </footer>
+        </PanelSettingsWindow>
+      </Show>
     </PanelSettingsWindow>
   );
 };
