@@ -3160,12 +3160,23 @@ select:focus-visible,
 }
 
 .dm-files-cell--name {
-  vertical-align: top;
-  padding-top: 5px;
-  padding-bottom: 5px;
-  line-height: 1.5;
+  overflow: hidden;
   font-weight: 500;
-  overflow-wrap: break-word;
+}
+
+.dm-files-name-content {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  width: 100%;
+  white-space: nowrap;
+}
+
+.dm-files-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* row */
@@ -3190,6 +3201,7 @@ select:focus-visible,
 .dm-files-icon {
   display: inline-flex;
   align-items: center;
+  flex: 0 0 auto;
   color: var(--text-secondary);
   margin-right: 6px;
   vertical-align: text-bottom;
@@ -3304,6 +3316,7 @@ select:focus-visible,
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  flex: 0 0 20px;
   width: 20px;
   height: 20px;
   flex-shrink: 0;

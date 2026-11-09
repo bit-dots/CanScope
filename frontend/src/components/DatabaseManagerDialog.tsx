@@ -594,20 +594,22 @@ const DatabaseManagerDialog: Component<DatabaseManagerProps> = (props) => {
                         }}
                       >
                         <td class="dm-files-cell dm-files-cell--name">
-                          <button
-                            class="dm-tree-expand"
-                            classList={{ 'dm-tree-expand--invisible': entry.type !== 'dbc' }}
-                            onClick={(e) => { e.stopPropagation(); toggleExpand(entry); }}
-                            aria-label={isExpanded(entry.id) ? '折叠' : '展开'}
-                          >
-                            <Show when={entry.type === 'dbc'} fallback={<span class="dm-tree-expand--spacer" />}>
-                              {isExpanded(entry.id) ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-                            </Show>
-                          </button>
-                          <span class="dm-files-icon">
-                            <File size={14} />
-                          </span>
-                          {entry.name}
+                          <div class="dm-files-name-content">
+                            <button
+                              class="dm-tree-expand"
+                              classList={{ 'dm-tree-expand--invisible': entry.type !== 'dbc' }}
+                              onClick={(e) => { e.stopPropagation(); toggleExpand(entry); }}
+                              aria-label={isExpanded(entry.id) ? '折叠' : '展开'}
+                            >
+                              <Show when={entry.type === 'dbc'} fallback={<span class="dm-tree-expand--spacer" />}>
+                                {isExpanded(entry.id) ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                              </Show>
+                            </button>
+                            <span class="dm-files-icon">
+                              <File size={14} />
+                            </span>
+                            <span class="dm-files-name" title={entry.name}>{entry.name}</span>
+                          </div>
                         </td>
                         <td class="dm-files-cell dm-files-cell--type">
                           <span class={`dm-files-badge${entry.type === 'dbc' ? ' dm-files-badge--dbc' : ' dm-files-badge--ldf'}`}>
