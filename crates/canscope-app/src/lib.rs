@@ -39,6 +39,8 @@ impl Default for FilterConfigJson {
 #[serde(rename_all = "camelCase")]
 struct ChartSignalJson {
     can_id: u32,
+    #[serde(default)]
+    is_extended: bool,
     signal_name: String,
     unit: String,
 }
@@ -82,6 +84,14 @@ struct DbcBinding {
     path: String,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum DbcConflictPolicy {
+    #[default]
+    LastWins,
+    FirstWins,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SourceChannelMapping {
@@ -102,6 +112,8 @@ struct ProjectConfig {
     name: String,
     can_log_path: Option<String>,
     dbc_bindings: Vec<DbcBinding>,
+    #[serde(default)]
+    dbc_conflict_policy: DbcConflictPolicy,
     #[serde(default)]
     dbc_resources: Vec<String>,
     #[serde(default)]
@@ -186,6 +198,7 @@ impl From<&DbcSignal> for DbcSignalInfo {
 struct DbcMessageInfo {
     bus_id: u8,
     can_id: u32,
+    is_extended: bool,
     name: String,
     dlc: u8,
     sender: String,
@@ -198,6 +211,7 @@ impl DbcMessageInfo {
         Self {
             bus_id,
             can_id: m.can_id,
+            is_extended: m.is_extended,
             name: m.name.clone(),
             dlc: m.dlc,
             sender: m.sender.clone(),
@@ -246,6 +260,7 @@ struct DbcDetailInfo {
 #[serde(rename_all = "camelCase")]
 struct DbcMessageDetail {
     can_id: u32,
+    is_extended: bool,
     name: String,
     dlc: u8,
     sender: String,
@@ -273,6 +288,7 @@ fn get_dbc_detail(path: String) -> Result<DbcDetailInfo, String> {
         .iter()
         .map(|m| DbcMessageDetail {
             can_id: m.can_id,
+            is_extended: m.is_extended,
             name: m.name.clone(),
             dlc: m.dlc,
             sender: m.sender.clone(),
@@ -286,6 +302,7 @@ fn get_dbc_detail(path: String) -> Result<DbcDetailInfo, String> {
         let entry = node_messages.entry(m.sender.clone()).or_default();
         entry.push(DbcMessageDetail {
             can_id: m.can_id,
+            is_extended: m.is_extended,
             name: m.name.clone(),
             dlc: m.dlc,
             sender: m.sender.clone(),
@@ -403,6 +420,8 @@ struct FrameTableFilter {
 #[serde(rename_all = "camelCase")]
 struct ChartSignalQuery {
     can_id: u32,
+    #[serde(default)]
+    is_extended: bool,
     signal_name: String,
 }
 
@@ -670,7 +689,11 @@ fn frame_to_info(f: &PlaybackFrame) -> FrameInfo {
 }
 
 #[tauri::command]
-fn reload_all_dbc(bindings: Vec<DbcBinding>, state: State<AppState>) -> Result<String, String> {
+fn reload_all_dbc(
+    bindings: Vec<DbcBinding>,
+    conflict_policy: DbcConflictPolicy,
+    state: State<AppState>,
+) -> Result<String, String> {
     let mut new_map: HashMap<u8, Dbc> = HashMap::new();
     let mut loaded = 0usize;
     let mut failed = Vec::new();
@@ -678,7 +701,11 @@ fn reload_all_dbc(bindings: Vec<DbcBinding>, state: State<AppState>) -> Result<S
     for binding in &bindings {
         match canscope_dbc::parse_dbc(&PathBuf::from(&binding.path)) {
             Ok(dbc) => {
-                new_map.insert(binding.bus_id, dbc);
+                if let Some(existing) = new_map.get_mut(&binding.bus_id) {
+                    existing.merge_messages(&dbc, conflict_policy == DbcConflictPolicy::LastWins);
+                } else {
+                    new_map.insert(binding.bus_id, dbc);
+                }
                 loaded += 1;
             }
             Err(e) => {
@@ -970,7 +997,9 @@ fn get_frame_page(
                     let message_name = if frame.is_error {
                         None
                     } else {
-                        dbc.and_then(|dbc| dbc.get_message(frame.can_id))
+                        dbc.and_then(|dbc| {
+                            dbc.get_message_for_frame(frame.can_id, frame.is_extended)
+                        })
                             .map(|message| message.name.as_str())
                     };
                     if !matches_frame_table_filter(
@@ -1111,7 +1140,7 @@ fn get_frame_page(
                 .and_then(|dbc| dbc.decode_frame(frame).ok());
             let message_name = dbc
                 .filter(|_| !frame.is_error)
-                .and_then(|dbc| dbc.get_message(frame.can_id))
+                .and_then(|dbc| dbc.get_message_for_frame(frame.can_id, frame.is_extended))
                 .map(|message| message.name.clone());
             let playback_frame = PlaybackFrame {
                 timestamp: frame.timestamp,
@@ -1172,10 +1201,10 @@ fn get_chart_data(
     let dbc_map = state.dbc_map.lock().map_err(|e| e.to_string())?.clone();
     let span = (time_end - time_start).max(f64::EPSILON);
     let mut extrema = vec![vec![None::<(f64, f64)>; bucket_count]; signals.len()];
-    let mut signals_by_can_id: HashMap<u32, Vec<usize>> = HashMap::new();
+    let mut signals_by_can_id: HashMap<(u32, bool), Vec<usize>> = HashMap::new();
     for (index, signal) in signals.iter().enumerate() {
         signals_by_can_id
-            .entry(signal.can_id)
+            .entry((signal.can_id, signal.is_extended))
             .or_default()
             .push(index);
     }
@@ -1194,7 +1223,9 @@ fn get_chart_data(
             .for_each_frame(local_start, local_end, |mut frame| {
                 frame.timestamp += source.global_offset;
                 frame.bus_id = logical_bus_id(&source.channel_mapping, frame.bus_id);
-                let Some(signal_indexes) = signals_by_can_id.get(&frame.can_id) else {
+                let Some(signal_indexes) =
+                    signals_by_can_id.get(&(frame.can_id, frame.is_extended))
+                else {
                     return Ok(());
                 };
                 let Some(decoded_signals) = dbc_map
@@ -2010,6 +2041,7 @@ struct ProjectInfo {
     name: String,
     can_log_path: Option<String>,
     dbc_bindings: Vec<DbcBinding>,
+    dbc_conflict_policy: DbcConflictPolicy,
     dbc_resources: Vec<String>,
     channel_ids: Vec<u8>,
     channel_mappings: Vec<FileChannelMapping>,
@@ -2051,6 +2083,7 @@ fn create_project(
         name,
         can_log_path: None,
         dbc_bindings: Vec::new(),
+        dbc_conflict_policy: DbcConflictPolicy::default(),
         dbc_resources: Vec::new(),
         channel_ids: Vec::new(),
         channel_mappings: Vec::new(),
@@ -2086,6 +2119,7 @@ fn create_project(
         name: project.name,
         can_log_path: project.can_log_path,
         dbc_bindings: project.dbc_bindings,
+        dbc_conflict_policy: project.dbc_conflict_policy,
         dbc_resources: project.dbc_resources,
         channel_ids: project.channel_ids,
         channel_mappings: project.channel_mappings,
@@ -2112,6 +2146,7 @@ fn create_project_as(
         name,
         can_log_path: None,
         dbc_bindings: Vec::new(),
+        dbc_conflict_policy: DbcConflictPolicy::default(),
         dbc_resources: Vec::new(),
         channel_ids: Vec::new(),
         channel_mappings: Vec::new(),
@@ -2181,6 +2216,7 @@ fn create_project_as(
         name: project.name,
         can_log_path: project.can_log_path,
         dbc_bindings: project.dbc_bindings,
+        dbc_conflict_policy: project.dbc_conflict_policy,
         dbc_resources: project.dbc_resources,
         channel_ids: project.channel_ids,
         channel_mappings: project.channel_mappings,
@@ -2343,12 +2379,19 @@ fn open_project(
         next_file_path = Some(canonical_log_path);
     }
 
-    let mut next_dbc_map = HashMap::new();
+    let mut next_dbc_map: HashMap<u8, Dbc> = HashMap::new();
     for binding in &project.dbc_bindings {
         let dbc_path = PathBuf::from(&binding.path);
         if dbc_path.exists() {
             if let Ok(dbc) = canscope_dbc::parse_dbc(&dbc_path) {
-                next_dbc_map.insert(binding.bus_id, dbc);
+                if let Some(existing) = next_dbc_map.get_mut(&binding.bus_id) {
+                    existing.merge_messages(
+                        &dbc,
+                        project.dbc_conflict_policy == DbcConflictPolicy::LastWins,
+                    );
+                } else {
+                    next_dbc_map.insert(binding.bus_id, dbc);
+                }
             }
         }
     }
@@ -2383,6 +2426,7 @@ fn open_project(
         name: project_clone.name,
         can_log_path: project_clone.can_log_path,
         dbc_bindings: project_clone.dbc_bindings,
+        dbc_conflict_policy: project_clone.dbc_conflict_policy,
         dbc_resources: project_clone.dbc_resources,
         channel_ids: project_clone.channel_ids,
         channel_mappings: project_clone.channel_mappings,
@@ -2425,6 +2469,7 @@ fn update_project_state(
     last_position: Option<f64>,
     channel_ids: Option<Vec<u8>>,
     dbc_bindings: Option<Vec<DbcBinding>>,
+    dbc_conflict_policy: Option<DbcConflictPolicy>,
     dbc_resources: Option<Vec<String>>,
 ) -> Result<(), String> {
     if channel_ids
@@ -2458,6 +2503,9 @@ fn update_project_state(
         }
         if let Some(bindings) = dbc_bindings {
             project.dbc_bindings = bindings;
+        }
+        if let Some(policy) = dbc_conflict_policy {
+            project.dbc_conflict_policy = policy;
         }
         if let Some(mut resources) = dbc_resources {
             resources.sort();
@@ -2660,10 +2708,11 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::{
-        FileChannelMapping, FrameTableFilter, ProjectConfig, SourceChannelMapping, UiLayoutJson,
-        channel_mapping_for_file, format_frame_time, get_available_memory_bytes, logical_bus_id,
-        matches_frame_table_filter, normalize_project_channels, normalize_project_dbc_resources,
-        parse_start_time_of_day_ms, validate_asc_path,
+        DbcConflictPolicy, FileChannelMapping, FrameTableFilter, ProjectConfig,
+        SourceChannelMapping, UiLayoutJson, channel_mapping_for_file, format_frame_time,
+        get_available_memory_bytes, logical_bus_id, matches_frame_table_filter,
+        normalize_project_channels, normalize_project_dbc_resources, parse_start_time_of_day_ms,
+        validate_asc_path,
     };
     use canscope_core::CanFrame;
     use std::collections::HashMap;
@@ -2736,7 +2785,7 @@ mod tests {
                 "dbcBindings":[],
                 "lastPosition":0,
                 "filters":{"canId":"","timeStart":"","timeEnd":""},
-                "chartSignals":[],
+                "chartSignals":[{"canId":256,"signalName":"speed","unit":"km/h"}],
                 "createdAt":"2026-01-01",
                 "modifiedAt":"2026-01-01"
             }"#,
@@ -2744,6 +2793,11 @@ mod tests {
         .unwrap();
         assert!(legacy_project.channel_mappings.is_empty());
         assert!(legacy_project.channel_ids.is_empty());
+        assert_eq!(
+            legacy_project.dbc_conflict_policy,
+            DbcConflictPolicy::LastWins
+        );
+        assert!(!legacy_project.chart_signals[0].is_extended);
     }
 
     #[test]
