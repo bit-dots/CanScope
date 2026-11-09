@@ -543,6 +543,7 @@ const FrameTable: Component<FrameTableProps> = (props) => {
         });
       }, 200);
     },
+    { defer: true },
   ));
 
   createEffect(() => {
