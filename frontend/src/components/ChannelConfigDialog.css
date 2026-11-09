@@ -62,6 +62,7 @@
   grid-template-columns: 210px minmax(0, 1fr);
   flex: 1;
   min-height: 0;
+  background: var(--bg-secondary);
 }
 
 .channel-config__sidebar {
@@ -69,7 +70,7 @@
   min-height: 0;
   flex-direction: column;
   border-right: 1px solid var(--border);
-  background: var(--bg-primary);
+  background: var(--bg-secondary);
 }
 
 .channel-config__channels {
@@ -88,12 +89,12 @@
 }
 
 .channel-config__channel-row:hover {
-  background: var(--bg-secondary);
+  background: var(--bg-tertiary);
 }
 
 .channel-config__channel-row--selected {
   border-color: color-mix(in srgb, var(--accent) 35%, var(--border));
-  background: color-mix(in srgb, var(--accent) 12%, var(--bg-secondary));
+  background: color-mix(in srgb, var(--accent) 14%, var(--bg-tertiary));
 }
 
 .channel-config__channel {
@@ -155,6 +156,7 @@
   min-height: 0;
   flex-direction: column;
   overflow: auto;
+  background: var(--bg-secondary);
 }
 
 .channel-config__tree {
@@ -513,6 +515,10 @@
 
 .channel-config__footer-spacer {
   flex: 1;
+}
+
+.channel-config__footer {
+  background: var(--bg-secondary);
 }
 
 @media (max-width: 640px) {
