@@ -1,6 +1,4 @@
 use std::collections::BTreeMap;
-use std::fs::File;
-use std::io::{BufRead, BufReader};
 use std::path::Path;
 
 use crate::error::DbcError;
@@ -11,22 +9,29 @@ use crate::types::{
 
 pub fn parse_dbc(path: impl AsRef<Path>) -> Result<Dbc, DbcError> {
     let path = path.as_ref();
-    let file = File::open(path).map_err(|e| DbcError::FileRead {
+    let bytes = std::fs::read(path).map_err(|e| DbcError::FileRead {
         path: path.to_path_buf(),
         source: e,
     })?;
-    let reader = BufReader::new(file);
-    let lines: Vec<(usize, String)> = reader
+    let content = match String::from_utf8(bytes) {
+        Ok(content) => content,
+        Err(error) => {
+            let bytes = error.into_bytes();
+            let (content, _, had_errors) = encoding_rs::GB18030.decode(&bytes);
+            if had_errors {
+                return Err(DbcError::InvalidEncoding {
+                    path: path.to_path_buf(),
+                });
+            }
+            content.into_owned()
+        }
+    };
+    let content = content.strip_prefix('\u{feff}').unwrap_or(&content);
+    let lines: Vec<(usize, String)> = content
         .lines()
         .enumerate()
-        .map(|(i, l)| {
-            l.map_err(|e| DbcError::FileRead {
-                path: path.to_path_buf(),
-                source: e,
-            })
-            .map(|s| (i + 1, s))
-        })
-        .collect::<Result<Vec<_>, DbcError>>()?;
+        .map(|(i, line)| (i + 1, line.to_string()))
+        .collect();
     let lines: &[(usize, String)] = &lines;
 
     let mut dbc = Dbc {
@@ -86,6 +91,8 @@ pub fn parse_dbc(path: impl AsRef<Path>) -> Result<Dbc, DbcError> {
                 .entry(signal_name)
                 .or_default()
                 .insert(msg_key, entries);
+            idx += 1;
+        } else if trimmed.starts_with("CM_ \"") {
             idx += 1;
         } else if let Some(rest) = trimmed.strip_prefix("CM_ ") {
             let (target, text) = parse_cm(rest.trim(), line_num)?;
@@ -248,7 +255,7 @@ fn parse_sg(s: &str, line_num: usize) -> Result<DbcSignal, DbcError> {
     let (bit_part, rest) = right.split_once(' ').ok_or_else(err)?;
 
     let (start_bit_str, rest_part) = bit_part.split_once('|').ok_or_else(err)?;
-    let start_bit: u8 = start_bit_str.parse().map_err(|_| err())?;
+    let start_bit: u16 = start_bit_str.parse().map_err(|_| err())?;
 
     let (len_str, rest_part) = rest_part.split_once('@').ok_or_else(err)?;
     let bit_length: u8 = len_str.parse().map_err(|_| err())?;
@@ -537,6 +544,35 @@ BO_ 512 ABS_Data: 6 ABS
         let msg1 = &dbc.messages[1];
         assert_eq!(msg1.can_id, 512);
         assert_eq!(msg1.signals[0].factor, 0.1);
+    }
+
+    #[test]
+    fn parse_signal_start_bit_above_u8_range() {
+        let dbc_content = r#"VERSION ""
+
+BU_: ECU
+
+BO_ 1210 LargeMessage: 64 ECU
+ SG_ LargeSignal : 403|1@1+ (1,0) [0|1] "" ECU
+"#;
+
+        let path = write_temp_dbc("large_start_bit", dbc_content);
+        let dbc = parse_dbc(&path).unwrap();
+        assert_eq!(dbc.messages[0].signals[0].start_bit, 403);
+    }
+
+    #[test]
+    fn parse_gb18030_encoded_dbc() {
+        let dbc_content = "VERSION \"\"\n\nBU_: 节点甲\n\nBO_ 256 Msg: 8 节点甲\n SG_ Value : 0|8@1+ (1,0) [0|255] \"\" 节点甲\n\nCM_ \"由 Vehicle.DB 生成\";\n";
+        let (encoded, _, had_errors) = encoding_rs::GB18030.encode(dbc_content);
+        assert!(!had_errors);
+
+        let path =
+            std::env::temp_dir().join(format!("canscope_test_{}_gb18030.dbc", std::process::id()));
+        std::fs::write(&path, encoded.as_ref()).unwrap();
+
+        let dbc = parse_dbc(&path).unwrap();
+        assert_eq!(dbc.nodes, vec!["节点甲"]);
     }
 
     #[test]

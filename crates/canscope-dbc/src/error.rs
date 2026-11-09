@@ -9,6 +9,9 @@ pub enum DbcError {
         source: std::io::Error,
     },
 
+    #[error("file '{path}' is not valid UTF-8 or GB18030")]
+    InvalidEncoding { path: PathBuf },
+
     #[error("line {line}: invalid DBC syntax: '{text}'")]
     ParseError { line: usize, text: String },
 

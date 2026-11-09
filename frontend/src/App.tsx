@@ -999,8 +999,8 @@ function App() {
     setFilter({ canId: '', timeStart: '', timeEnd: '' });
   };
 
-  const handleOpenDatabaseManager = (busId = 0) => {
-    setDatabaseManagerDefaultBusId(busId);
+  const handleOpenDatabaseManager = () => {
+    setDatabaseManagerDefaultBusId(0);
     setShowDatabaseManager(true);
   };
 

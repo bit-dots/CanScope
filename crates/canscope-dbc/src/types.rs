@@ -29,7 +29,7 @@ pub struct DbcMessage {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DbcSignal {
     pub name: String,
-    pub start_bit: u8,
+    pub start_bit: u16,
     pub bit_length: u8,
     pub byte_order: ByteOrder,
     pub value_type: SigValueType,

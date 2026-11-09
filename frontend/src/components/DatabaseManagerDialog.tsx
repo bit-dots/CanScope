@@ -636,7 +636,7 @@ const DatabaseManagerDialog: Component<DatabaseManagerProps> = (props) => {
                           >
                             <span class="dm-channel-display">
                               {entry.busIds.length > 0
-                                ? entry.busIds.map((id) => `CAN ${id}`).join(', ')
+                                ? entry.busIds.map((id) => `CAN ${id + 1}`).join(', ')
                                 : '未绑定'}
                             </span>
                             <ChevronDown class="dm-channel-chevron" size={12} />

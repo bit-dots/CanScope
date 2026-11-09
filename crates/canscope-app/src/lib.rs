@@ -169,7 +169,7 @@ impl From<&DecodedSignal> for DecodedSignalInfo {
 #[serde(rename_all = "camelCase")]
 struct DbcSignalInfo {
     name: String,
-    start_bit: u8,
+    start_bit: u16,
     bit_length: u8,
     byte_order: String,
     unit: String,
@@ -714,20 +714,18 @@ fn reload_all_dbc(
         }
     }
 
-    let mut dbc_map = state.dbc_map.lock().map_err(|e| e.to_string())?;
-    *dbc_map = new_map;
-    drop(dbc_map);
-
-    if failed.is_empty() {
-        Ok(format!("Loaded {} DBC file(s)", loaded))
-    } else {
-        Ok(format!(
+    if !failed.is_empty() {
+        return Err(format!(
             "Loaded {} DBC file(s), {} failed: {}",
             loaded,
             failed.len(),
             failed.join("; ")
-        ))
+        ));
     }
+
+    let mut dbc_map = state.dbc_map.lock().map_err(|e| e.to_string())?;
+    *dbc_map = new_map;
+    Ok(format!("Loaded {} DBC file(s)", loaded))
 }
 
 #[tauri::command]

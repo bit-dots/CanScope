@@ -7,3 +7,4 @@ edition = "2024"
 canscope-core.workspace = true
 serde = { workspace = true }
 thiserror.workspace = true
+encoding_rs = "0.8"
