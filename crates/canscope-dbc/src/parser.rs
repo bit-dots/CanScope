@@ -60,8 +60,8 @@ pub fn parse_dbc(path: impl AsRef<Path>) -> Result<Dbc, DbcError> {
             idx += 1;
         } else if let Some(rest) = trimmed.strip_prefix("BO_ ") {
             let msg = parse_bo(rest.trim(), line_num)?;
-            let can_id = msg.can_id;
-            dbc.message_index.insert(can_id, dbc.messages.len());
+            let key = (msg.can_id, msg.is_extended);
+            dbc.message_index.insert(key, dbc.messages.len());
             dbc.messages.push(msg);
             current_msg = dbc.messages.last_mut();
             idx += 1;
@@ -81,22 +81,22 @@ pub fn parse_dbc(path: impl AsRef<Path>) -> Result<Dbc, DbcError> {
             dbc.value_tables.insert(name, entries);
             idx += 1;
         } else if let Some(rest) = trimmed.strip_prefix("VAL_ ") {
-            let (msg_id, signal_name, entries) = parse_val(rest.trim(), line_num)?;
+            let (msg_key, signal_name, entries) = parse_val(rest.trim(), line_num)?;
             dbc.signal_values
                 .entry(signal_name)
                 .or_default()
-                .insert(msg_id, entries);
+                .insert(msg_key, entries);
             idx += 1;
         } else if let Some(rest) = trimmed.strip_prefix("CM_ ") {
             let (target, text) = parse_cm(rest.trim(), line_num)?;
             dbc.comments.insert(target, text);
             idx += 1;
         } else if let Some(rest) = trimmed.strip_prefix("SIG_VALTYPE_ ") {
-            let (msg_id, signal_name, valtype) = parse_sig_valtype(rest.trim(), line_num)?;
+            let (msg_key, signal_name, valtype) = parse_sig_valtype(rest.trim(), line_num)?;
             dbc.sig_valtype
                 .entry(signal_name)
                 .or_default()
-                .insert(msg_id, valtype);
+                .insert(msg_key, valtype);
             idx += 1;
         } else if trimmed.starts_with("BA_DEF_ ")
             || trimmed.starts_with("BA_ ")
@@ -127,21 +127,22 @@ fn post_process(dbc: &mut Dbc) {
     for msg in &mut dbc.messages {
         if let Some(comment) = dbc
             .comments
-            .get(&DbcCommentTarget::Message(msg.can_id))
+            .get(&DbcCommentTarget::Message(msg.can_id, msg.is_extended))
         {
             msg.comment = Some(comment.clone());
         }
 
         for sig in &mut msg.signals {
-            if let Some(comment) = dbc
-                .comments
-                .get(&DbcCommentTarget::Signal(msg.can_id, sig.name.clone()))
-            {
+            if let Some(comment) = dbc.comments.get(&DbcCommentTarget::Signal(
+                msg.can_id,
+                msg.is_extended,
+                sig.name.clone(),
+            )) {
                 sig.comment = Some(comment.clone());
             }
 
             if let Some(values_by_msg) = dbc.signal_values.get(&sig.name) {
-                if let Some(entries) = values_by_msg.get(&msg.can_id) {
+                if let Some(entries) = values_by_msg.get(&(msg.can_id, msg.is_extended)) {
                     for entry in entries {
                         sig.value_descriptions
                             .insert(entry.value, entry.label.clone());
@@ -150,12 +151,22 @@ fn post_process(dbc: &mut Dbc) {
             }
 
             if let Some(vt_by_msg) = dbc.sig_valtype.get(&sig.name) {
-                if let Some(vt) = vt_by_msg.get(&msg.can_id) {
+                if let Some(vt) = vt_by_msg.get(&(msg.can_id, msg.is_extended)) {
                     sig.val_type = Some(*vt);
                 }
             }
         }
     }
+}
+
+fn normalize_can_id(raw_can_id: u32) -> (u32, bool) {
+    let is_extended = raw_can_id & 0x8000_0000 != 0;
+    let can_id = if is_extended {
+        raw_can_id & 0x1fff_ffff
+    } else {
+        raw_can_id
+    };
+    (can_id, is_extended)
 }
 
 fn unquote(s: &str) -> String {
@@ -175,7 +186,8 @@ fn parse_bo(s: &str, line_num: usize) -> Result<DbcMessage, DbcError> {
     let rest = s.strip_suffix(';').unwrap_or(s).trim();
 
     let (id_str, rest) = rest.split_once(' ').ok_or_else(err)?;
-    let can_id = u32::from_str_radix(id_str, 10).map_err(|_| err())?;
+    let raw_can_id = u32::from_str_radix(id_str, 10).map_err(|_| err())?;
+    let (can_id, is_extended) = normalize_can_id(raw_can_id);
 
     let (name, rest) = rest.split_once(':').ok_or_else(err)?;
     let name = name.trim().to_string();
@@ -190,6 +202,7 @@ fn parse_bo(s: &str, line_num: usize) -> Result<DbcMessage, DbcError> {
 
     Ok(DbcMessage {
         can_id,
+        is_extended,
         name,
         dlc,
         sender,
@@ -340,7 +353,7 @@ fn parse_val_table(s: &str, line_num: usize) -> Result<(String, Vec<DbcValueEntr
 fn parse_val(
     s: &str,
     line_num: usize,
-) -> Result<(u32, String, Vec<DbcValueEntry>), DbcError> {
+) -> Result<((u32, bool), String, Vec<DbcValueEntry>), DbcError> {
     let err = || DbcError::InvalidValueDesc {
         line: line_num,
         text: s.to_string(),
@@ -353,12 +366,13 @@ fn parse_val(
         return Err(err());
     }
 
-    let msg_id: u32 = parts[0].parse().map_err(|_| err())?;
+    let raw_can_id: u32 = parts[0].parse().map_err(|_| err())?;
+    let msg_key = normalize_can_id(raw_can_id);
     let signal_name = parts[1].to_string();
 
     let entries = parse_value_pairs(parts[2].trim(), line_num)?;
 
-    Ok((msg_id, signal_name, entries))
+    Ok((msg_key, signal_name, entries))
 }
 
 fn parse_value_pairs(s: &str, line_num: usize) -> Result<Vec<DbcValueEntry>, DbcError> {
@@ -412,12 +426,14 @@ fn parse_cm(s: &str, line_num: usize) -> Result<(DbcCommentTarget, String), DbcE
     let target = if target_str.eq_ignore_ascii_case("BU_") {
         DbcCommentTarget::Node(identifier.to_string())
     } else if target_str.eq_ignore_ascii_case("BO_") {
-        let msg_id: u32 = identifier.parse().map_err(|_| err())?;
-        DbcCommentTarget::Message(msg_id)
+        let raw_can_id: u32 = identifier.parse().map_err(|_| err())?;
+        let (can_id, is_extended) = normalize_can_id(raw_can_id);
+        DbcCommentTarget::Message(can_id, is_extended)
     } else if target_str.eq_ignore_ascii_case("SG_") {
         let (msg_id_str, sig_name) = identifier.split_once(' ').ok_or_else(err)?;
-        let msg_id: u32 = msg_id_str.parse().map_err(|_| err())?;
-        DbcCommentTarget::Signal(msg_id, sig_name.to_string())
+        let raw_can_id: u32 = msg_id_str.parse().map_err(|_| err())?;
+        let (can_id, is_extended) = normalize_can_id(raw_can_id);
+        DbcCommentTarget::Signal(can_id, is_extended, sig_name.to_string())
     } else if target_str.eq_ignore_ascii_case("EV_") {
         DbcCommentTarget::EnvVar(identifier.to_string())
     } else {
@@ -430,7 +446,7 @@ fn parse_cm(s: &str, line_num: usize) -> Result<(DbcCommentTarget, String), DbcE
 fn parse_sig_valtype(
     s: &str,
     line_num: usize,
-) -> Result<(u32, String, SigValType), DbcError> {
+) -> Result<((u32, bool), String, SigValType), DbcError> {
     let err = || DbcError::ParseError {
         line: line_num,
         text: s.to_string(),
@@ -442,7 +458,8 @@ fn parse_sig_valtype(
         return Err(err());
     }
 
-    let msg_id: u32 = parts[0].parse().map_err(|_| err())?;
+    let raw_can_id: u32 = parts[0].parse().map_err(|_| err())?;
+    let msg_key = normalize_can_id(raw_can_id);
     let signal_name = parts[1].to_string();
     let valtype_num: u32 = parts[2].parse().map_err(|_| err())?;
 
@@ -453,7 +470,7 @@ fn parse_sig_valtype(
         _ => return Err(err()),
     };
 
-    Ok((msg_id, signal_name, valtype))
+    Ok((msg_key, signal_name, valtype))
 }
 
 #[cfg(test)]

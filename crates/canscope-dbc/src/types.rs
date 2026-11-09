@@ -7,16 +7,18 @@ pub struct Dbc {
     pub nodes: Vec<String>,
     pub messages: Vec<DbcMessage>,
     pub value_tables: BTreeMap<String, Vec<DbcValueEntry>>,
-    pub signal_values: BTreeMap<String, BTreeMap<u32, Vec<DbcValueEntry>>>,
+    pub signal_values: BTreeMap<String, BTreeMap<(u32, bool), Vec<DbcValueEntry>>>,
     pub comments: BTreeMap<DbcCommentTarget, String>,
-    pub sig_valtype: BTreeMap<String, BTreeMap<u32, SigValType>>,
+    pub sig_valtype: BTreeMap<String, BTreeMap<(u32, bool), SigValType>>,
     #[serde(skip)]
-    pub(crate) message_index: BTreeMap<u32, usize>,
+    pub(crate) message_index: BTreeMap<(u32, bool), usize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DbcMessage {
     pub can_id: u32,
+    #[serde(default)]
+    pub is_extended: bool,
     pub name: String,
     pub dlc: u8,
     pub sender: String,
@@ -71,8 +73,8 @@ pub struct DbcValueEntry {
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum DbcCommentTarget {
     Node(String),
-    Message(u32),
-    Signal(u32, String),
+    Message(u32, bool),
+    Signal(u32, bool, String),
     EnvVar(String),
 }
 

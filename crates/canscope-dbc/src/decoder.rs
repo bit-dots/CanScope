@@ -5,7 +5,7 @@ use crate::types::{ByteOrder, Dbc, DbcMessage, DecodedSignal, SigValType, SigVal
 
 impl Dbc {
     pub fn decode_frame(&self, frame: &CanFrame) -> Result<Vec<DecodedSignal>, DbcError> {
-        let msg = match self.message_index.get(&frame.can_id) {
+        let msg = match self.message_index.get(&(frame.can_id, frame.is_extended)) {
             Some(&idx) => &self.messages[idx],
             None => return Ok(Vec::new()),
         };
@@ -14,7 +14,28 @@ impl Dbc {
     }
 
     pub fn get_message(&self, can_id: u32) -> Option<&DbcMessage> {
-        self.message_index.get(&can_id).map(|&idx| &self.messages[idx])
+        self.get_message_for_frame(can_id, false)
+            .or_else(|| self.get_message_for_frame(can_id, true))
+    }
+
+    pub fn get_message_for_frame(&self, can_id: u32, is_extended: bool) -> Option<&DbcMessage> {
+        self.message_index
+            .get(&(can_id, is_extended))
+            .map(|&idx| &self.messages[idx])
+    }
+
+    pub fn merge_messages(&mut self, other: &Self, override_existing: bool) {
+        for message in &other.messages {
+            let key = (message.can_id, message.is_extended);
+            if let Some(&index) = self.message_index.get(&key) {
+                if override_existing {
+                    self.messages[index] = message.clone();
+                }
+            } else {
+                self.message_index.insert(key, self.messages.len());
+                self.messages.push(message.clone());
+            }
+        }
     }
 }
 
@@ -250,6 +271,79 @@ BO_ 256 EngineData: 8 BCM
         assert_eq!(temp.raw_value, 0x64);
         assert!((temp.physical_value - 60.0).abs() < 0.01);
         assert_eq!(temp.unit, "degC");
+    }
+
+    #[test]
+    fn decodes_standard_and_extended_frames_with_same_id_separately() {
+        let dbc_content = r#"VERSION ""
+
+BU_: ECU
+
+BO_ 256 StandardMessage: 8 ECU
+ SG_ Signal : 0|8@1+ (1,0) [0|255] "" ECU
+BO_ 2147483904 ExtendedMessage: 8 ECU
+ SG_ Signal : 0|8@1+ (1,0) [0|255] "" ECU
+CM_ BO_ 256 "standard comment";
+CM_ BO_ 2147483904 "extended comment";
+CM_ SG_ 256 Signal "standard signal";
+CM_ SG_ 2147483904 Signal "extended signal";
+VAL_ 256 Signal 1 "standard";
+VAL_ 2147483904 Signal 2 "extended";
+
+"#;
+        let path = write_temp_dbc("frame_format", dbc_content);
+        let dbc = parse_dbc(&path).unwrap();
+
+        assert_eq!(dbc.messages.len(), 2);
+        assert!(!dbc.messages[0].is_extended);
+        assert!(dbc.messages[1].is_extended);
+        assert_eq!(dbc.messages[0].comment.as_deref(), Some("standard comment"));
+        assert_eq!(dbc.messages[1].comment.as_deref(), Some("extended comment"));
+
+        let standard = dbc.decode_frame(&make_frame(256, &[1])).unwrap();
+        let mut extended_frame = make_frame(256, &[2]);
+        extended_frame.is_extended = true;
+        let extended = dbc.decode_frame(&extended_frame).unwrap();
+
+        assert_eq!(standard[0].label.as_deref(), Some("standard"));
+        assert_eq!(extended[0].label.as_deref(), Some("extended"));
+    }
+
+    #[test]
+    fn merge_messages_applies_policy_only_to_matching_frame_format() {
+        let first = parse_dbc(&write_temp_dbc(
+            "merge_first",
+            "BO_ 256 First: 8 ECU\n SG_ FirstSignal : 0|8@1+ (1,0) [0|255] \"\" ECU\n",
+        ))
+        .unwrap();
+        let later = parse_dbc(&write_temp_dbc(
+            "merge_later",
+            "BO_ 256 Later: 8 ECU\n SG_ LaterSignal : 0|8@1+ (1,0) [0|255] \"\" ECU\nBO_ 2147483904 Extended: 8 ECU\n SG_ ExtendedSignal : 0|8@1+ (1,0) [0|255] \"\" ECU\n",
+        ))
+        .unwrap();
+
+        let mut later_wins = first.clone();
+        later_wins.merge_messages(&later, true);
+        assert_eq!(later_wins.messages.len(), 2);
+        assert_eq!(
+            later_wins.get_message_for_frame(256, false).unwrap().name,
+            "Later"
+        );
+        assert_eq!(
+            later_wins.get_message_for_frame(256, true).unwrap().name,
+            "Extended"
+        );
+
+        let mut first_wins = first;
+        first_wins.merge_messages(&later, false);
+        assert_eq!(
+            first_wins.get_message_for_frame(256, false).unwrap().name,
+            "First"
+        );
+        assert_eq!(
+            first_wins.get_message_for_frame(256, true).unwrap().name,
+            "Extended"
+        );
     }
 
     #[test]
