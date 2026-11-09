@@ -2611,7 +2611,7 @@ select:focus-visible,
   background: var(--bg-secondary);
   border: 1px solid var(--border);
   border-radius: 10px;
-  width: 640px;
+  width: 800px;
   min-width: 400px;
   max-width: 92vw;
   box-shadow:
@@ -2620,7 +2620,7 @@ select:focus-visible,
   overflow: auto;
   display: flex;
   flex-direction: column;
-  height: 440px;
+  height: 520px;
   min-height: 300px;
   max-height: 85vh;
   resize: both;
