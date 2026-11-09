@@ -3283,6 +3283,14 @@ select:focus-visible,
   background: var(--bg-hover);
 }
 
+.dm-channel-drop__empty {
+  padding: 8px 10px;
+  color: var(--text-muted);
+  font-size: 12px;
+  text-align: center;
+  white-space: nowrap;
+}
+
 .dm-channel-drop__check {
   width: 14px;
   height: 14px;

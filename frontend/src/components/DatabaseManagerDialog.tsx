@@ -46,6 +46,7 @@ interface DbcDetail {
 
 interface DatabaseManagerProps {
   mode?: 'dialog' | 'panel';
+  channelIds: number[];
   initialBindings: { busId: number; path: string }[];
   initialResources: string[];
   onConfirm: (entries: DatabaseEntry[]) => void;
@@ -797,19 +798,24 @@ const DatabaseManagerDialog: Component<DatabaseManagerProps> = (props) => {
                   }}
                   onClick={(e) => e.stopPropagation()}
                 >
-                  <For each={Array.from({ length: 16 }, (_, i) => i)}>
-                    {(busId) => (
-                      <label class="dm-channel-drop__item">
-                        <input
-                          type="checkbox"
-                          class="dm-channel-drop__check"
-                          checked={isChannelChecked(entry.id, busId)}
-                          onChange={() => toggleChannel(entry.id, busId)}
-                        />
-                        <span>CAN {busId + 1}</span>
-                      </label>
-                    )}
-                  </For>
+                  <Show
+                    when={props.channelIds.length > 0}
+                    fallback={<div class="dm-channel-drop__empty">无可用通道</div>}
+                  >
+                    <For each={[...new Set(props.channelIds)].sort((a, b) => a - b)}>
+                      {(busId) => (
+                        <label class="dm-channel-drop__item">
+                          <input
+                            type="checkbox"
+                            class="dm-channel-drop__check"
+                            checked={isChannelChecked(entry.id, busId)}
+                            onChange={() => toggleChannel(entry.id, busId)}
+                          />
+                          <span>CAN {busId + 1}</span>
+                        </label>
+                      )}
+                    </For>
+                  </Show>
                 </div>
               );
             }}

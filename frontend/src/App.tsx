@@ -1807,6 +1807,7 @@ function App() {
       )}
       {showDatabaseManager() && (
         <DatabaseManagerDialog
+          channelIds={project()?.channelIds ?? []}
           initialBindings={project()?.dbcBindings ?? []}
           initialResources={project()?.dbcResources ?? []}
           onConfirm={handleDatabaseManagerConfirm}
