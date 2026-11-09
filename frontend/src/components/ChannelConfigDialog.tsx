@@ -140,6 +140,8 @@ const ChannelConfigDialog: Component<ChannelConfigDialogProps> = (props) => {
     setSettingsOpen(false);
   };
 
+  const resetSettings = () => setSettingsDraft('lastWins');
+
   const apply = async (closeAfterApply: boolean) => {
     setBusy(true);
     setError('');
@@ -408,48 +410,78 @@ const ChannelConfigDialog: Component<ChannelConfigDialogProps> = (props) => {
       </div>
       <Show when={settingsOpen()}>
         <PanelSettingsWindow
-          title="通道配置设置"
-          titleIcon={<Settings class="channel-config__title-icon" size={16} />}
-          defaultWidth={440}
-          defaultHeight={300}
-          minWidth={360}
-          minHeight={260}
+          title="通道设置"
+          defaultWidth={680}
+          defaultHeight={420}
+          minWidth={520}
+          minHeight={360}
           onClose={() => setSettingsOpen(false)}
           onEscape={() => setSettingsOpen(false)}
         >
-          <div class="channel-config__settings-body">
-            <label class="channel-config__conflict-policy">
-              <span>同一通道重复 CAN ID 的处理方式</span>
-              <select
-                value={settingsDraft()}
-                onChange={(event) => setSettingsDraft(event.currentTarget.value as 'lastWins' | 'firstWins')}
+          <div class="npd-body panel-settings-layout">
+            <nav class="panel-settings-nav" aria-label="通道设置类别">
+              <button
+                type="button"
+                class="panel-settings-nav__item panel-settings-nav__item--active"
+                aria-pressed="true"
               >
-                <option value="lastWins">后绑定的 DBC 覆盖先绑定的</option>
-                <option value="firstWins">先绑定的 DBC 优先</option>
-              </select>
-            </label>
-            <div class="channel-config__settings-help">
-              <p>设置作用于整个工程。标准帧与扩展帧分别处理，不会互相覆盖。</p>
-              <p>在通道的 DBC 列表中拖动项目可调整绑定顺序；覆盖优先级按列表顺序确定。</p>
+                DBC 冲突处理
+              </button>
+            </nav>
+            <div class="panel-settings-content">
+              <h3 class="panel-settings-content__title">重复 CAN ID 的处理方式</h3>
+              <div class="panel-settings-radio-list">
+                <label
+                  class="panel-settings-radio-option"
+                  classList={{ 'panel-settings-radio-option--selected': settingsDraft() === 'lastWins' }}
+                >
+                  <input
+                    type="radio"
+                    name="dbcConflictPolicy"
+                    value="lastWins"
+                    checked={settingsDraft() === 'lastWins'}
+                    onChange={() => setSettingsDraft('lastWins')}
+                  />
+                  <span class="panel-settings-radio-option__label">后绑定的 DBC 覆盖先绑定的</span>
+                  <span class="panel-settings-radio-option__description">
+                    同一通道、CAN ID 和帧格式下，列表中靠后的 DBC 定义生效。
+                  </span>
+                </label>
+                <label
+                  class="panel-settings-radio-option"
+                  classList={{ 'panel-settings-radio-option--selected': settingsDraft() === 'firstWins' }}
+                >
+                  <input
+                    type="radio"
+                    name="dbcConflictPolicy"
+                    value="firstWins"
+                    checked={settingsDraft() === 'firstWins'}
+                    onChange={() => setSettingsDraft('firstWins')}
+                  />
+                  <span class="panel-settings-radio-option__label">先绑定的 DBC 优先</span>
+                  <span class="panel-settings-radio-option__description">
+                    同一通道、CAN ID 和帧格式下，列表中靠前的 DBC 定义生效。
+                  </span>
+                </label>
+              </div>
+              <p class="channel-config__settings-note">
+                设置作用于整个工程。标准帧与扩展帧分别处理，不会互相覆盖；拖动通道中的 DBC 可调整列表顺序。
+              </p>
             </div>
           </div>
-          <footer class="npd-footer">
-            <button
-              type="button"
-              class="npd-btn npd-btn-cancel"
-              onClick={() => setSettingsOpen(false)}
-            >
+
+          <div class="npd-footer">
+            <button type="button" class="npd-btn npd-btn-cancel" onClick={resetSettings}>
+              恢复默认
+            </button>
+            <div style="flex: 1" />
+            <button type="button" class="npd-btn npd-btn-cancel" onClick={() => setSettingsOpen(false)}>
               取消
             </button>
-            <span class="channel-config__footer-spacer" />
-            <button
-              type="button"
-              class="npd-btn npd-btn-create"
-              onClick={applySettings}
-            >
-              完成
+            <button type="button" class="npd-btn npd-btn-create" onClick={applySettings}>
+              确定
             </button>
-          </footer>
+          </div>
         </PanelSettingsWindow>
       </Show>
     </PanelSettingsWindow>
