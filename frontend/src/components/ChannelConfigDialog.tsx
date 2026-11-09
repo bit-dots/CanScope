@@ -39,6 +39,7 @@ const ChannelConfigDialog: Component<ChannelConfigDialogProps> = (props) => {
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal('');
   const [draggedPath, setDraggedPath] = createSignal<string | null>(null);
+  const [dropTargetPath, setDropTargetPath] = createSignal<string | null>(null);
   const [selectedDbcPath, setSelectedDbcPath] = createSignal<string | null>(null);
   const dbcSlotRefs = new Map<string, HTMLButtonElement>();
   let emptyDbcSlotRef: HTMLButtonElement | undefined;
@@ -125,6 +126,7 @@ const ChannelConfigDialog: Component<ChannelConfigDialogProps> = (props) => {
     remaining.splice(Math.min(insertAt, remaining.length), 0, ...channelBindings);
     setBindings(remaining);
     setDraggedPath(null);
+    setDropTargetPath(null);
   };
 
   const removeDbc = (target: ChannelBinding) => {
@@ -374,6 +376,8 @@ const ChannelConfigDialog: Component<ChannelConfigDialogProps> = (props) => {
                               classList={{
                                 'channel-config__dbc-row--dragging': draggedPath() === binding.path,
                                 'channel-config__dbc-row--selected': selectedDbcPath() === binding.path,
+                                'channel-config__dbc-row--drop-target': dropTargetPath() === binding.path
+                                  && draggedPath() !== binding.path,
                               }}
                               ref={(element) => dbcSlotRefs.set(binding.path, element)}
                               aria-pressed={selectedDbcPath() === binding.path}
@@ -393,13 +397,27 @@ const ChannelConfigDialog: Component<ChannelConfigDialogProps> = (props) => {
                               }}
                               onDragStart={(event) => {
                                 setDraggedPath(binding.path);
-                                if (event.dataTransfer) event.dataTransfer.effectAllowed = 'move';
+                                if (event.dataTransfer) {
+                                  event.dataTransfer.effectAllowed = 'move';
+                                  event.dataTransfer.setData('text/plain', binding.path);
+                                }
                               }}
-                              onDragEnd={() => setDraggedPath(null)}
-                              onDragOver={(event) => event.preventDefault()}
+                              onDragEnd={() => {
+                                setDraggedPath(null);
+                                setDropTargetPath(null);
+                              }}
+                              onDragEnter={() => setDropTargetPath(binding.path)}
+                              onDragOver={(event) => {
+                                event.preventDefault();
+                                if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
+                                setDropTargetPath(binding.path);
+                              }}
                               onDrop={(event) => {
                                 event.preventDefault();
-                                reorderDbc(binding.path);
+                                const sourcePath = event.dataTransfer?.getData('text/plain');
+                                if (sourcePath && sourcePath === draggedPath()) {
+                                  reorderDbc(binding.path);
+                                }
                               }}
                             >
                               <span class="channel-config__dbc-index" aria-hidden="true">
