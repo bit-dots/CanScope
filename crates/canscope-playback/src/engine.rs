@@ -109,7 +109,7 @@ impl<S: CanFrameStream> PlaybackEngine<S> {
         let dbc = self.dbcs.get(&logical_bus_id).filter(|_| !frame.is_error);
         frame.signals = dbc.and_then(|dbc| dbc.decode_frame(&can_frame).ok());
         frame.message_name = dbc
-            .and_then(|dbc| dbc.get_message(frame.can_id))
+            .and_then(|dbc| dbc.get_message_for_frame(frame.can_id, frame.is_extended))
             .map(|message| message.name.clone());
     }
 
@@ -224,7 +224,7 @@ impl<S: CanFrameStream> PlaybackEngine<S> {
         let dbc = self.dbcs.get(&frame.bus_id).filter(|_| !frame.is_error);
         let signals = dbc.and_then(|dbc| dbc.decode_frame(&frame).ok());
         let message_name = dbc
-            .and_then(|dbc| dbc.get_message(frame.can_id))
+            .and_then(|dbc| dbc.get_message_for_frame(frame.can_id, frame.is_extended))
             .map(|message| message.name.clone());
 
         Ok(Some(PlaybackFrame {
@@ -278,7 +278,7 @@ impl<S: CanFrameStream> PlaybackEngine<S> {
                     let dbc = self.dbcs.get(&frame.bus_id).filter(|_| !frame.is_error);
                     let signals = dbc.and_then(|dbc| dbc.decode_frame(&frame).ok());
                     let message_name = dbc
-                        .and_then(|dbc| dbc.get_message(frame.can_id))
+                        .and_then(|dbc| dbc.get_message_for_frame(frame.can_id, frame.is_extended))
                         .map(|message| message.name.clone());
 
                     batch.push(PlaybackFrame {
