@@ -128,7 +128,6 @@ function App() {
   const [newProjectTemplate, setNewProjectTemplate] = createSignal<NewProjectTemplate>('can-analysis');
   const [showUnsavedDialog, setShowUnsavedDialog] = createSignal(false);
   const [showDatabaseManager, setShowDatabaseManager] = createSignal(false);
-  const [databaseManagerDefaultBusId, setDatabaseManagerDefaultBusId] = createSignal(0);
   const [showChannelConfig, setShowChannelConfig] = createSignal(false);
   let isWindowClosing = false;
   let nextRuntimeEventId = 1;
@@ -1000,7 +999,6 @@ function App() {
   };
 
   const handleOpenDatabaseManager = () => {
-    setDatabaseManagerDefaultBusId(0);
     setShowDatabaseManager(true);
   };
 
@@ -1811,7 +1809,6 @@ function App() {
         <DatabaseManagerDialog
           initialBindings={project()?.dbcBindings ?? []}
           initialResources={project()?.dbcResources ?? []}
-          defaultBusId={databaseManagerDefaultBusId()}
           onConfirm={handleDatabaseManagerConfirm}
         />
       )}

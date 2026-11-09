@@ -48,7 +48,6 @@ interface DatabaseManagerProps {
   mode?: 'dialog' | 'panel';
   initialBindings: { busId: number; path: string }[];
   initialResources: string[];
-  defaultBusId?: number;
   onConfirm: (entries: DatabaseEntry[]) => void;
 }
 
@@ -437,24 +436,13 @@ const DatabaseManagerDialog: Component<DatabaseManagerProps> = (props) => {
       for (const path of paths) {
         if (typeof path !== 'string') continue;
         const existing = existingMap.get(path);
-        if (existing) {
-          const defaultBusId = props.defaultBusId ?? 0;
-          if (!existing.busIds.includes(defaultBusId)) {
-            setEntries((prev) =>
-              prev.map((e) =>
-                e.path === path
-                  ? { ...e, busIds: [...e.busIds, defaultBusId].sort((a, b) => a - b) }
-                  : e
-              )
-            );
-          }
-        } else {
+        if (!existing) {
           newEntries.push({
             id: nextId(),
             name: getFileName(path),
             path,
             type: getFileType(path),
-            busIds: [props.defaultBusId ?? 0],
+            busIds: [],
           });
         }
       }
@@ -508,9 +496,10 @@ const DatabaseManagerDialog: Component<DatabaseManagerProps> = (props) => {
         >
           <div class="dm-help-popover-arrow" />
           <div class="dm-help-popover-body">
-            <strong>在此统一管理工程加载的数据库文件。</strong>
+            <strong>在此管理工程中的数据库资源。导入文件不会自动绑定通道。</strong>
             <ul>
               <li>点击 <FilePlus class="dm-inline-icon" size={12} /> 添加 DBC 或 LDF 文件</li>
+              <li>导入后可在通道列或通道配置中明确绑定</li>
               <li>选中文件后可移除、刷新或查看属性</li>
               <li>关闭窗口后自动加载至工程</li>
             </ul>
