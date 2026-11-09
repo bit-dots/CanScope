@@ -44,6 +44,10 @@ const ChannelConfigDialog: Component<ChannelConfigDialogProps> = (props) => {
   const dbcSlotRefs = new Map<string, HTMLButtonElement>();
   let emptyDbcSlotRef: HTMLButtonElement | undefined;
   let helpRootRef: HTMLDivElement | undefined;
+  let dragPointerId: number | null = null;
+  let dragStartX = 0;
+  let dragStartY = 0;
+  let pointerDragging = false;
 
   const sortedChannels = createMemo(() => [...new Set(channels())].sort((a, b) => a - b));
   const selectedBindings = createMemo(() =>
@@ -169,8 +173,48 @@ const ChannelConfigDialog: Component<ChannelConfigDialogProps> = (props) => {
         setHelpOpen(false);
       }
     };
+    const resetPointerDrag = () => {
+      dragPointerId = null;
+      pointerDragging = false;
+      setDraggedPath(null);
+      setDropTargetPath(null);
+    };
+    const handlePointerMove = (event: PointerEvent) => {
+      if (event.pointerId !== dragPointerId || !draggedPath()) return;
+      if (!pointerDragging) {
+        const distance = Math.hypot(event.clientX - dragStartX, event.clientY - dragStartY);
+        if (distance < 5) return;
+        pointerDragging = true;
+      }
+
+      event.preventDefault();
+      const target = document.elementFromPoint(event.clientX, event.clientY)
+        ?.closest<HTMLElement>('.channel-config__dbc-row[data-dbc-path]');
+      setDropTargetPath(target?.dataset.dbcPath ?? null);
+    };
+    const handlePointerUp = (event: PointerEvent) => {
+      if (event.pointerId !== dragPointerId) return;
+      if (pointerDragging) {
+        const target = document.elementFromPoint(event.clientX, event.clientY)
+          ?.closest<HTMLElement>('.channel-config__dbc-row[data-dbc-path]');
+        const targetPath = target?.dataset.dbcPath;
+        if (targetPath) reorderDbc(targetPath);
+      }
+      resetPointerDrag();
+    };
+    const handlePointerCancel = (event: PointerEvent) => {
+      if (event.pointerId === dragPointerId) resetPointerDrag();
+    };
     document.addEventListener('pointerdown', handlePointerDown);
-    onCleanup(() => document.removeEventListener('pointerdown', handlePointerDown));
+    document.addEventListener('pointermove', handlePointerMove, { passive: false });
+    document.addEventListener('pointerup', handlePointerUp);
+    document.addEventListener('pointercancel', handlePointerCancel);
+    onCleanup(() => {
+      document.removeEventListener('pointerdown', handlePointerDown);
+      document.removeEventListener('pointermove', handlePointerMove);
+      document.removeEventListener('pointerup', handlePointerUp);
+      document.removeEventListener('pointercancel', handlePointerCancel);
+    });
   });
 
   const apply = async (closeAfterApply: boolean) => {
@@ -379,10 +423,10 @@ const ChannelConfigDialog: Component<ChannelConfigDialogProps> = (props) => {
                                 'channel-config__dbc-row--drop-target': dropTargetPath() === binding.path
                                   && draggedPath() !== binding.path,
                               }}
+                              data-dbc-path={binding.path}
                               ref={(element) => dbcSlotRefs.set(binding.path, element)}
                               aria-pressed={selectedDbcPath() === binding.path}
                               aria-label={`${fileName(binding.path)}，已绑定。选中后按 Delete 解除绑定`}
-                              draggable={!busy()}
                               disabled={busy()}
                               onClick={(event) => {
                                 setSelectedDbcPath(binding.path);
@@ -395,29 +439,14 @@ const ChannelConfigDialog: Component<ChannelConfigDialogProps> = (props) => {
                                 event.stopPropagation();
                                 if (!busy()) removeDbc(binding);
                               }}
-                              onDragStart={(event) => {
+                              onPointerDown={(event) => {
+                                if (busy() || event.button !== 0) return;
                                 setDraggedPath(binding.path);
-                                if (event.dataTransfer) {
-                                  event.dataTransfer.effectAllowed = 'move';
-                                  event.dataTransfer.setData('text/plain', binding.path);
-                                }
-                              }}
-                              onDragEnd={() => {
-                                setDraggedPath(null);
-                                setDropTargetPath(null);
-                              }}
-                              onDragEnter={() => setDropTargetPath(binding.path)}
-                              onDragOver={(event) => {
-                                event.preventDefault();
-                                if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
-                                setDropTargetPath(binding.path);
-                              }}
-                              onDrop={(event) => {
-                                event.preventDefault();
-                                const sourcePath = event.dataTransfer?.getData('text/plain');
-                                if (sourcePath && sourcePath === draggedPath()) {
-                                  reorderDbc(binding.path);
-                                }
+                                setSelectedDbcPath(binding.path);
+                                dragPointerId = event.pointerId;
+                                dragStartX = event.clientX;
+                                dragStartY = event.clientY;
+                                pointerDragging = false;
                               }}
                             >
                               <span class="channel-config__dbc-index" aria-hidden="true">
