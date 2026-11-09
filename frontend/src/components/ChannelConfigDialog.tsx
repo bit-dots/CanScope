@@ -1,5 +1,5 @@
-import { Component, createMemo, createSignal, For, Show } from 'solid-js';
-import { ChevronDown, ChevronRight, FileText, Network, Plus, Radio, Settings, Trash2 } from 'lucide-solid';
+import { Component, createMemo, createSignal, For, onCleanup, onMount, Show } from 'solid-js';
+import { ChevronDown, ChevronRight, CircleHelp, FileText, Network, Plus, Radio, Settings, Trash2 } from 'lucide-solid';
 import PanelSettingsWindow from './PanelSettingsWindow';
 import './ChannelConfigDialog.css';
 
@@ -31,6 +31,8 @@ const ChannelConfigDialog: Component<ChannelConfigDialogProps> = (props) => {
     props.channelIds[0] ?? null,
   );
   const [databaseExpanded, setDatabaseExpanded] = createSignal(true);
+  const [helpOpen, setHelpOpen] = createSignal(false);
+  const [helpPinned, setHelpPinned] = createSignal(false);
   const [resourcePickerOpen, setResourcePickerOpen] = createSignal(false);
   const [settingsOpen, setSettingsOpen] = createSignal(false);
   const [settingsDraft, setSettingsDraft] = createSignal(props.dbcConflictPolicy);
@@ -40,6 +42,7 @@ const ChannelConfigDialog: Component<ChannelConfigDialogProps> = (props) => {
   const [selectedDbcPath, setSelectedDbcPath] = createSignal<string | null>(null);
   const dbcSlotRefs = new Map<string, HTMLButtonElement>();
   let emptyDbcSlotRef: HTMLButtonElement | undefined;
+  let helpRootRef: HTMLDivElement | undefined;
 
   const sortedChannels = createMemo(() => [...new Set(channels())].sort((a, b) => a - b));
   const selectedBindings = createMemo(() =>
@@ -157,6 +160,17 @@ const ChannelConfigDialog: Component<ChannelConfigDialogProps> = (props) => {
 
   const resetSettings = () => setSettingsDraft('lastWins');
 
+  onMount(() => {
+    const handlePointerDown = (event: PointerEvent) => {
+      if (helpRootRef && !helpRootRef.contains(event.target as Node)) {
+        setHelpPinned(false);
+        setHelpOpen(false);
+      }
+    };
+    document.addEventListener('pointerdown', handlePointerDown);
+    onCleanup(() => document.removeEventListener('pointerdown', handlePointerDown));
+  });
+
   const apply = async (closeAfterApply: boolean) => {
     setBusy(true);
     setError('');
@@ -184,6 +198,10 @@ const ChannelConfigDialog: Component<ChannelConfigDialogProps> = (props) => {
       onEscape={() => {
         if (resourcePickerOpen()) setResourcePickerOpen(false);
         else if (settingsOpen()) setSettingsOpen(false);
+        else if (helpOpen()) {
+          setHelpPinned(false);
+          setHelpOpen(false);
+        }
         else cancel();
       }}
     >
@@ -301,13 +319,48 @@ const ChannelConfigDialog: Component<ChannelConfigDialogProps> = (props) => {
                       {databaseExpanded() ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
                     </button>
                     <span class="channel-config__tree-label">数据库</span>
+                    <div
+                      class="channel-config__help"
+                      ref={(element) => { helpRootRef = element; }}
+                      onMouseEnter={() => setHelpOpen(true)}
+                      onMouseLeave={() => {
+                        if (!helpPinned()) setHelpOpen(false);
+                      }}
+                      onFocusOut={(event) => {
+                        if (!helpPinned() && !event.currentTarget.contains(event.relatedTarget as Node | null)) {
+                          setHelpOpen(false);
+                        }
+                      }}
+                    >
+                      <button
+                        type="button"
+                        class="channel-config__help-button"
+                        aria-label="数据库节点说明"
+                        aria-expanded={helpOpen()}
+                        aria-describedby={helpOpen() ? 'channel-config-database-help' : undefined}
+                        onFocus={() => setHelpOpen(true)}
+                        onClick={() => {
+                          const pinned = !helpPinned();
+                          setHelpPinned(pinned);
+                          setHelpOpen(pinned);
+                        }}
+                      >
+                        <CircleHelp size={14} />
+                      </button>
+                      <Show when={helpOpen()}>
+                        <div
+                          id="channel-config-database-help"
+                          class="channel-config__help-popover"
+                          role="tooltip"
+                        >
+                          管理当前通道绑定的 DBC。点击空槽添加，拖动槽位调整顺序；选中槽位后按 Delete 或 Backspace 解除绑定。
+                        </div>
+                      </Show>
+                    </div>
                   </div>
 
                   <Show when={databaseExpanded()}>
                     <div class="channel-config__tree-children" role="group">
-                      <p class="channel-config__dbc-priority">
-                        {conflictPolicy() === 'lastWins' ? '后面的 DBC 优先级更高' : '前面的 DBC 优先级更高'} · 拖动槽位可调整顺序
-                      </p>
                       <div
                         class="channel-config__dbc-slot"
                         role="group"
@@ -325,7 +378,6 @@ const ChannelConfigDialog: Component<ChannelConfigDialogProps> = (props) => {
                               ref={(element) => dbcSlotRefs.set(binding.path, element)}
                               aria-pressed={selectedDbcPath() === binding.path}
                               aria-label={`${fileName(binding.path)}，已绑定。选中后按 Delete 解除绑定`}
-                              title="拖动调整优先级；选中后按 Delete 解除绑定"
                               draggable={!busy()}
                               disabled={busy()}
                               onClick={() => setSelectedDbcPath(binding.path)}
@@ -367,9 +419,6 @@ const ChannelConfigDialog: Component<ChannelConfigDialogProps> = (props) => {
                           {availableDbcs().length > 0 ? '选择 DBC…' : '暂无可添加的 DBC'}
                         </button>
                       </div>
-                      <p class="channel-config__dbc-shortcut">
-                        选中槽位后按 Delete 或 Backspace 解除绑定
-                      </p>
                       <Show when={resourcePickerOpen() && availableDbcs().length > 0}>
                         <div
                           class="channel-config__resource-picker"
