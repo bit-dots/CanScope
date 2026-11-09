@@ -1,5 +1,5 @@
 import { Component, createMemo, createSignal, For, Show } from 'solid-js';
-import { ChevronDown, ChevronRight, FileText, Network, Plus, Radio, Trash2, Unlink } from 'lucide-solid';
+import { ChevronDown, ChevronRight, FileText, GripVertical, Network, Plus, Radio, Trash2, Unlink } from 'lucide-solid';
 import PanelSettingsWindow from './PanelSettingsWindow';
 import './ChannelConfigDialog.css';
 
@@ -12,7 +12,12 @@ interface ChannelConfigDialogProps {
   channelIds: number[];
   dbcBindings: ChannelBinding[];
   dbcResources: string[];
-  onApply: (channelIds: number[], dbcBindings: ChannelBinding[]) => Promise<void>;
+  dbcConflictPolicy: 'lastWins' | 'firstWins';
+  onApply: (
+    channelIds: number[],
+    dbcBindings: ChannelBinding[],
+    dbcConflictPolicy: 'lastWins' | 'firstWins',
+  ) => Promise<void>;
   onClose: () => void;
 }
 
@@ -21,6 +26,7 @@ const CHANNEL_COUNT = 16;
 const ChannelConfigDialog: Component<ChannelConfigDialogProps> = (props) => {
   const [channels, setChannels] = createSignal([...props.channelIds].sort((a, b) => a - b));
   const [bindings, setBindings] = createSignal(props.dbcBindings.map((binding) => ({ ...binding })));
+  const [conflictPolicy, setConflictPolicy] = createSignal(props.dbcConflictPolicy);
   const [selectedChannel, setSelectedChannel] = createSignal<number | null>(
     props.channelIds[0] ?? null,
   );
@@ -28,20 +34,25 @@ const ChannelConfigDialog: Component<ChannelConfigDialogProps> = (props) => {
   const [resourcePickerOpen, setResourcePickerOpen] = createSignal(false);
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal('');
+  const [draggedPath, setDraggedPath] = createSignal<string | null>(null);
 
   const sortedChannels = createMemo(() => [...new Set(channels())].sort((a, b) => a - b));
   const selectedBindings = createMemo(() =>
     bindings().filter((binding) => binding.busId === selectedChannel()),
   );
   const availableDbcs = createMemo(() => {
+    const boundPaths = new Set(selectedBindings().map((binding) => binding.path));
     return [...new Set(
-      props.dbcResources.filter((path) => path.toLowerCase().endsWith('.dbc')),
+      props.dbcResources.filter((path) =>
+        path.toLowerCase().endsWith('.dbc') && !boundPaths.has(path),
+      ),
     )]
       .sort((a, b) => fileName(a).localeCompare(fileName(b)));
   });
   const changed = createMemo(() =>
     JSON.stringify(sortedChannels()) !== JSON.stringify([...props.channelIds].sort((a, b) => a - b))
-    || JSON.stringify(bindings()) !== JSON.stringify(props.dbcBindings),
+    || JSON.stringify(bindings()) !== JSON.stringify(props.dbcBindings)
+    || conflictPolicy() !== props.dbcConflictPolicy,
   );
 
   function fileName(path: string) {
@@ -76,11 +87,31 @@ const ChannelConfigDialog: Component<ChannelConfigDialogProps> = (props) => {
     const busId = selectedChannel();
     if (busId === null) return;
     setBindings([
-      ...bindings().filter((binding) => binding.busId !== busId),
-      ...(path ? [{ busId, path }] : []),
+      ...bindings(),
+      { busId, path },
     ]);
     setResourcePickerOpen(false);
     setError('');
+  };
+
+  const reorderDbc = (targetPath: string) => {
+    const sourcePath = draggedPath();
+    const busId = selectedChannel();
+    if (!sourcePath || busId === null || sourcePath === targetPath) return;
+
+    const current = bindings();
+    const channelBindings = current.filter((binding) => binding.busId === busId);
+    const from = channelBindings.findIndex((binding) => binding.path === sourcePath);
+    const to = channelBindings.findIndex((binding) => binding.path === targetPath);
+    if (from < 0 || to < 0) return;
+    const [moved] = channelBindings.splice(from, 1);
+    channelBindings.splice(to, 0, moved);
+
+    const remaining = current.filter((binding) => binding.busId !== busId);
+    const insertAt = current.findIndex((binding) => binding.busId === busId);
+    remaining.splice(Math.min(insertAt, remaining.length), 0, ...channelBindings);
+    setBindings(remaining);
+    setDraggedPath(null);
   };
 
   const removeDbc = (target: ChannelBinding) => {
@@ -100,7 +131,7 @@ const ChannelConfigDialog: Component<ChannelConfigDialogProps> = (props) => {
     setBusy(true);
     setError('');
     try {
-      await props.onApply(sortedChannels(), bindings());
+      await props.onApply(sortedChannels(), bindings(), conflictPolicy());
       if (closeAfterApply) props.onClose();
     } catch (reason) {
       setError(`保存通道配置失败：${String(reason)}`);
@@ -188,6 +219,18 @@ const ChannelConfigDialog: Component<ChannelConfigDialogProps> = (props) => {
           </aside>
 
           <main class="channel-config__content">
+            <label class="channel-config__conflict-policy">
+              <span>工程级重复 CAN ID 策略</span>
+              <select
+                value={conflictPolicy()}
+                onChange={(event) => setConflictPolicy(event.currentTarget.value as 'lastWins' | 'firstWins')}
+                disabled={busy()}
+              >
+                <option value="lastWins">后绑定的 DBC 覆盖先绑定的</option>
+                <option value="firstWins">先绑定的 DBC 优先</option>
+              </select>
+              <small>按通道、CAN ID 和帧格式分别判定；标准帧和扩展帧不会互相覆盖。</small>
+            </label>
             <Show
               when={selectedChannel() !== null}
               fallback={
@@ -233,50 +276,31 @@ const ChannelConfigDialog: Component<ChannelConfigDialogProps> = (props) => {
                       <div
                         class="channel-config__dbc-slot"
                         role="group"
-                        aria-label="当前通道 DBC 绑定槽位"
+                        aria-label="当前通道 DBC 绑定"
                       >
-                        <Show
-                          when={selectedBindings().length > 0}
-                          fallback={
-                            <div class="channel-config__dbc-row">
-                              <div
-                                class="channel-config__dbc-file channel-config__dbc-file--empty"
-                                classList={{
-                                  'channel-config__dbc-file--disabled': busy() || availableDbcs().length === 0,
-                                }}
-                                role="button"
-                                tabIndex={!busy() && availableDbcs().length > 0 ? 0 : -1}
-                                aria-disabled={busy() || availableDbcs().length === 0}
-                                title="双击选择 DBC"
-                                onDblClick={toggleResourcePicker}
-                                onKeyDown={(event) => {
-                                  if (event.key === 'Enter' || event.key === ' ') {
-                                    event.preventDefault();
-                                    toggleResourcePicker();
-                                  }
-                                }}
-                              >
-                                双击选择绑定
-                              </div>
-                            </div>
-                          }
-                        >
-                          <For each={selectedBindings()}>
-                            {(binding) => (
-                              <div class="channel-config__dbc-row">
-                                <button
-                                  type="button"
-                                  class="channel-config__dbc-action"
-                                  onClick={toggleResourcePicker}
-                                  disabled={busy() || availableDbcs().length === 0}
-                                  aria-label="更换 DBC"
-                                >
-                                  更换
-                                </button>
+                        <For each={selectedBindings()}>
+                          {(binding) => (
+                            <div
+                              class="channel-config__dbc-row"
+                              classList={{ 'channel-config__dbc-row--dragging': draggedPath() === binding.path }}
+                              draggable={!busy()}
+                              onDragStart={(event) => {
+                                setDraggedPath(binding.path);
+                                if (event.dataTransfer) event.dataTransfer.effectAllowed = 'move';
+                              }}
+                              onDragEnd={() => setDraggedPath(null)}
+                              onDragOver={(event) => event.preventDefault()}
+                              onDrop={(event) => {
+                                event.preventDefault();
+                                reorderDbc(binding.path);
+                              }}
+                            >
+                              <span class="channel-config__dbc-drag" title="拖动调整优先级">
+                                <GripVertical size={14} />
+                              </span>
                                 <span
                                   class="channel-config__dbc-file"
                                   title={binding.path}
-                                  onDblClick={toggleResourcePicker}
                                 >
                                   <FileText size={15} />
                                   <span>{fileName(binding.path)}</span>
@@ -291,10 +315,22 @@ const ChannelConfigDialog: Component<ChannelConfigDialogProps> = (props) => {
                                 >
                                   <Unlink size={14} />
                                 </button>
-                              </div>
-                            )}
-                          </For>
-                        </Show>
+                            </div>
+                          )}
+                        </For>
+                        <div class="channel-config__dbc-add-row">
+                          <button
+                            type="button"
+                            class="channel-config__dbc-action"
+                            onClick={toggleResourcePicker}
+                            disabled={busy() || availableDbcs().length === 0}
+                          >
+                            添加 DBC
+                          </button>
+                          <span class="channel-config__dbc-priority">
+                            {conflictPolicy() === 'lastWins' ? '列表越靠后优先级越高' : '列表越靠前优先级越高'}
+                          </span>
+                        </div>
                       </div>
                       <Show when={resourcePickerOpen() && availableDbcs().length > 0}>
                         <div

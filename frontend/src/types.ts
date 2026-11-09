@@ -109,6 +109,7 @@ export interface DbcSignalInfo {
 export interface DbcMessageInfo {
   busId: number;
   canId: number;
+  isExtended: boolean;
   name: string;
   dlc: number;
   sender: string;
@@ -124,6 +125,7 @@ export interface DbcTreeInfo {
 
 export interface ChartSignal {
   canId: number;
+  isExtended: boolean;
   signalName: string;
   unit: string;
   min: number | null;
@@ -177,6 +179,7 @@ export interface FilterConfigJson {
 
 export interface ChartSignalJson {
   canId: number;
+  isExtended: boolean;
   signalName: string;
   unit: string;
   min: number | null;
@@ -226,6 +229,7 @@ export interface ProjectInfo {
   name: string;
   canLogPath: string | null;
   dbcBindings: DbcBinding[];
+  dbcConflictPolicy: 'lastWins' | 'firstWins';
   dbcResources: string[];
   channelIds: number[];
   channelMappings: FileChannelMapping[];

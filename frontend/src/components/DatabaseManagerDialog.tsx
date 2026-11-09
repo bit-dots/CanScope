@@ -24,6 +24,7 @@ interface DbcSignalDetail {
 
 interface DbcMessageDetail {
   canId: number;
+  isExtended: boolean;
   name: string;
   dlc: number;
   sender: string;
@@ -259,8 +260,8 @@ const DatabaseManagerDialog: Component<DatabaseManagerProps> = (props) => {
     }
   };
 
-  const toggleMsgExpand = (canId: number, entryId: string) => {
-    const key = `${entryId}::${canId}`;
+  const toggleMsgExpand = (canId: number, isExtended: boolean, entryId: string) => {
+    const key = `${entryId}::${canId}:${isExtended}`;
     setExpandedMsgKeys((prev) => {
       const next = new Set(prev);
       if (next.has(key)) next.delete(key); else next.add(key);
@@ -268,8 +269,8 @@ const DatabaseManagerDialog: Component<DatabaseManagerProps> = (props) => {
     });
   };
 
-  const toggleMsgExpandInNode = (canId: number, entryId: string) => {
-    const key = `n:${entryId}::${canId}`;
+  const toggleMsgExpandInNode = (canId: number, isExtended: boolean, entryId: string) => {
+    const key = `n:${entryId}::${canId}:${isExtended}`;
     setExpandedMsgKeys((prev) => {
       const next = new Set(prev);
       if (next.has(key)) next.delete(key); else next.add(key);
@@ -296,8 +297,10 @@ const DatabaseManagerDialog: Component<DatabaseManagerProps> = (props) => {
   };
 
   const isExpanded = (id: string) => expandedIds().has(id);
-  const isMsgExpanded = (entryId: string, canId: number) => expandedMsgKeys().has(`${entryId}::${canId}`);
-  const isMsgExpandedInNode = (entryId: string, canId: number) => expandedMsgKeys().has(`n:${entryId}::${canId}`);
+  const isMsgExpanded = (entryId: string, canId: number, isExtended: boolean) =>
+    expandedMsgKeys().has(`${entryId}::${canId}:${isExtended}`);
+  const isMsgExpandedInNode = (entryId: string, canId: number, isExtended: boolean) =>
+    expandedMsgKeys().has(`n:${entryId}::${canId}:${isExtended}`);
   const isNodeExpanded = (entryId: string, nodeName: string) => expandedNodeKeys().has(`${entryId}::${nodeName}`);
   const isSectionExpanded = (entryId: string, sectionName: string) => expandedSectionKeys().has(`${entryId}::${sectionName}`);
 
@@ -667,18 +670,18 @@ const DatabaseManagerDialog: Component<DatabaseManagerProps> = (props) => {
                                         <div class="dm-tree-group">
                                           <div
                                             class="dm-tree-msg"
-                                            onClick={(e) => { e.stopPropagation(); toggleMsgExpand(msg.canId, entry.id); }}
+                                            onClick={(e) => { e.stopPropagation(); toggleMsgExpand(msg.canId, msg.isExtended, entry.id); }}
                                           >
                                             <span class="dm-tree-arrow">
                                               {msg.signalCount > 0
-                                                ? (isMsgExpanded(entry.id, msg.canId) ? <ChevronDown size={12} /> : <ChevronRight size={12} />)
+                                                ? (isMsgExpanded(entry.id, msg.canId, msg.isExtended) ? <ChevronDown size={12} /> : <ChevronRight size={12} />)
                                                 : null}
                                             </span>
                                             <span class="dm-tree-msg__name"><Mail size={12} class="dm-tree-msg__icon" /> {msg.name}</span>
-                                            <span class="dm-tree-msg__id">(0x{msg.canId.toString(16).toUpperCase()})</span>
+                                            <span class="dm-tree-msg__id">(0x{msg.canId.toString(16).toUpperCase()} {msg.isExtended ? 'EXT' : 'STD'})</span>
                                             <span class="dm-tree-msg__meta">dlc:{msg.dlc} {msg.sender}</span>
                                           </div>
-                                          <Show when={isMsgExpanded(entry.id, msg.canId)}>
+                                          <Show when={isMsgExpanded(entry.id, msg.canId, msg.isExtended)}>
                                             <div class="dm-tree-signals">
                                               <For each={msg.signals}>
                                                 {(sig) => (
@@ -738,18 +741,18 @@ const DatabaseManagerDialog: Component<DatabaseManagerProps> = (props) => {
                                                     <div class="dm-tree-group">
                                                       <div
                                                         class="dm-tree-msg dm-tree-msg--nested"
-                                                        onClick={(e) => { e.stopPropagation(); toggleMsgExpandInNode(msg.canId, entry.id); }}
+                                                        onClick={(e) => { e.stopPropagation(); toggleMsgExpandInNode(msg.canId, msg.isExtended, entry.id); }}
                                                       >
                                                         <span class="dm-tree-arrow">
                                                             {msg.signalCount > 0
-                                                              ? (isMsgExpandedInNode(entry.id, msg.canId) ? <ChevronDown size={12} /> : <ChevronRight size={12} />)
+                                                              ? (isMsgExpandedInNode(entry.id, msg.canId, msg.isExtended) ? <ChevronDown size={12} /> : <ChevronRight size={12} />)
                                                               : null}
                                                           </span>
                                                         <span class="dm-tree-msg__name"><Mail size={12} class="dm-tree-msg__icon" /> {msg.name}</span>
-                                                        <span class="dm-tree-msg__id">(0x{msg.canId.toString(16).toUpperCase()})</span>
+                                                        <span class="dm-tree-msg__id">(0x{msg.canId.toString(16).toUpperCase()} {msg.isExtended ? 'EXT' : 'STD'})</span>
                                                         <span class="dm-tree-msg__meta">dlc:{msg.dlc}</span>
                                                       </div>
-                                                      <Show when={isMsgExpandedInNode(entry.id, msg.canId)}>
+                                                      <Show when={isMsgExpandedInNode(entry.id, msg.canId, msg.isExtended)}>
                                                         <div class="dm-tree-signals">
                                                           <For each={msg.signals}>
                                                             {(sig) => (

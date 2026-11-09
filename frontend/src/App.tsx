@@ -508,7 +508,7 @@ function App() {
     timeEnd: number,
     bucketCount: number,
   ) => invoke<{ timestamps: number[]; series: (number | null)[][] }>('get_chart_data', {
-    signals: signals.map(({ canId, signalName }) => ({ canId, signalName })),
+    signals: signals.map(({ canId, isExtended, signalName }) => ({ canId, isExtended, signalName })),
     timeStart,
     timeEnd,
     bucketCount,
@@ -830,23 +830,20 @@ function App() {
       }
       if (proj.chartSignals && proj.chartSignals.length > 0) {
         setChartSignals(
-          proj.chartSignals.map(s => ({ canId: s.canId, signalName: s.signalName, unit: s.unit, min: s.min ?? null, max: s.max ?? null, visible: s.visible ?? true }))
+          proj.chartSignals.map(s => ({
+            canId: s.canId,
+            isExtended: s.isExtended,
+            signalName: s.signalName,
+            unit: s.unit,
+            min: s.min ?? null,
+            max: s.max ?? null,
+            visible: s.visible ?? true,
+          }))
         );
       }
 
-      if (proj.dbcBindings && proj.dbcBindings.length > 0) {
-        for (const binding of proj.dbcBindings) {
-          try {
-            await invoke('load_dbc', { path: binding.path, busId: binding.busId });
-            const tree: DbcTreeInfo | null = await invoke('get_dbc_info');
-            if (tree) {
-              setDbcTree(tree);
-            }
-          } catch {
-            recordRuntimeEvent('warning', 'DBC', '绑定的 DBC 文件无法加载');
-          }
-        }
-      }
+      const tree: DbcTreeInfo | null = await invoke('get_dbc_info');
+      setDbcTree(tree);
     } catch (e) {
       setError(String(e));
       console.error('Failed to open project:', e);
@@ -916,6 +913,7 @@ function App() {
       },
       chartSignals: chartSignals().map(s => ({
         canId: s.canId,
+        isExtended: s.isExtended,
         signalName: s.signalName,
         unit: s.unit,
         min: s.min,
@@ -1009,12 +1007,15 @@ function App() {
   const handleApplyChannelConfig = async (
     channelIds: number[],
     dbcBindings: { busId: number; path: string }[],
+    dbcConflictPolicy: ProjectInfo['dbcConflictPolicy'],
   ) => {
-    await invoke('reload_all_dbc', { bindings: dbcBindings });
+    await invoke('reload_all_dbc', { bindings: dbcBindings, conflictPolicy: dbcConflictPolicy });
     const tree: DbcTreeInfo | null = await invoke('get_dbc_info');
-    await invoke('update_project_state', { channelIds, dbcBindings });
+    await invoke('update_project_state', { channelIds, dbcBindings, dbcConflictPolicy });
     setDbcTree(tree);
-    setProject((previous) => previous ? { ...previous, channelIds, dbcBindings } : previous);
+    setProject((previous) => previous
+      ? { ...previous, channelIds, dbcBindings, dbcConflictPolicy }
+      : previous);
   };
 
   const handleDatabaseManagerConfirm = async (entries: Array<{ id: string; name: string; path: string; type: string; busIds: number[] }>) => {
@@ -1033,7 +1034,10 @@ function App() {
       entries.filter((entry) => entry.type === 'dbc').map((entry) => entry.path),
     )];
     try {
-      await invoke('reload_all_dbc', { bindings });
+      await invoke('reload_all_dbc', {
+        bindings,
+        conflictPolicy: project()?.dbcConflictPolicy ?? 'lastWins',
+      });
       const tree: DbcTreeInfo | null = await invoke('get_dbc_info');
       setDbcTree(tree);
       const channelIds = [...new Set([
@@ -1041,7 +1045,9 @@ function App() {
         ...bindings.map(({ busId }) => busId),
       ])].sort((a, b) => a - b);
       await invoke('update_project_state', { dbcBindings: bindings, dbcResources, channelIds });
-      setProject((prev) => prev ? { ...prev, dbcBindings: bindings, dbcResources, channelIds } : null);
+      setProject((prev) => prev
+        ? { ...prev, dbcBindings: bindings, dbcResources, channelIds }
+        : null);
     } catch (e) {
       console.error('Failed to reload DBCs:', e);
       setError(String(e));
@@ -1118,10 +1124,10 @@ function App() {
 
   const handleAddSignals = (signals: ChartSignal[]) => {
     const existingSet = new Set(
-      chartSignals().map((s) => `${s.canId}:${s.signalName}`)
+      chartSignals().map((s) => `${s.canId}:${s.isExtended}:${s.signalName}`)
     );
     const newSignals = signals.filter(
-      (s) => !existingSet.has(`${s.canId}:${s.signalName}`)
+      (s) => !existingSet.has(`${s.canId}:${s.isExtended}:${s.signalName}`)
     );
     if (newSignals.length > 0) {
       setChartSignals((prev) => [...prev, ...newSignals]);
@@ -1129,7 +1135,9 @@ function App() {
   };
 
   const handleRemoveSignal = (s: ChartSignal) => {
-    setChartSignals(prev => prev.filter(x => !(x.canId === s.canId && x.signalName === s.signalName)));
+    setChartSignals(prev => prev.filter(x =>
+      !(x.canId === s.canId && x.isExtended === s.isExtended && x.signalName === s.signalName),
+    ));
   };
 
   const handleSetPlaybackOptions = async (
@@ -1793,6 +1801,7 @@ function App() {
         <ChannelConfigDialog
           channelIds={project()!.channelIds}
           dbcBindings={project()!.dbcBindings}
+          dbcConflictPolicy={project()!.dbcConflictPolicy}
           dbcResources={project()!.dbcResources}
           onApply={handleApplyChannelConfig}
           onClose={() => setShowChannelConfig(false)}

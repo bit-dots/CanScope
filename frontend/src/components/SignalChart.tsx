@@ -47,7 +47,7 @@ interface LatestValue {
 }
 
 function signalKey(s: ChartSignal): string {
-  return `${s.canId}:${s.signalName}`;
+  return `${s.canId}:${s.isExtended}:${s.signalName}`;
 }
 
 function hashString(str: string): number {

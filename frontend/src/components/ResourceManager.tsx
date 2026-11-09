@@ -303,7 +303,7 @@ const ResourceManager: Component<ResourceManagerProps> = (props) => {
                                 <Show when={isExpanded(senderId)}>
                                   <For each={messages}>
                                     {(message) => {
-                                      const messageId = `${senderId}-msg-${message.canId}`;
+                                      const messageId = `${senderId}-msg-${message.canId}-${message.isExtended}`;
                                       const messageMatches = () =>
                                         !query() || matches(
                                           message.name,
@@ -321,7 +321,7 @@ const ResourceManager: Component<ResourceManagerProps> = (props) => {
                                             indent={3}
                                             icon={<Radio class="rm-icon rm-icon--message" size={13} />}
                                             label={message.name}
-                                            meta={`0x${message.canId.toString(16).toUpperCase()}`}
+                                            meta={`0x${message.canId.toString(16).toUpperCase()} ${message.isExtended ? 'EXT' : 'STD'}`}
                                             badge={`${message.signalCount} 信号`}
                                             nodeId={messageId}
                                           />

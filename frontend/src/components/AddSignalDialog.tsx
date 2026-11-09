@@ -21,6 +21,7 @@ interface DbcSignalDetail {
 
 interface DbcMessageDetail {
   canId: number;
+  isExtended: boolean;
   name: string;
   dlc: number;
   sender: string;
@@ -124,20 +125,33 @@ const AddSignalDialog: Component<AddSignalDialogProps> = (props) => {
   };
 
   // ---- 信号选择 ----
-  const isExisting = (canId: number, sigName: string) =>
-    props.existingSignals.some((s) => s.canId === canId && s.signalName === sigName);
+  const isExisting = (canId: number, isExtended: boolean, sigName: string) =>
+    props.existingSignals.some((s) =>
+      s.canId === canId && s.isExtended === isExtended && s.signalName === sigName,
+    );
 
-  const isSelected = (canId: number, sigName: string) =>
-    selectedSignals().some((s) => s.canId === canId && s.signalName === sigName);
+  const isSelected = (canId: number, isExtended: boolean, sigName: string) =>
+    selectedSignals().some((s) =>
+      s.canId === canId && s.isExtended === isExtended && s.signalName === sigName,
+    );
 
-  const toggleSignal = (canId: number, sigName: string, unit: string, min: number | null, max: number | null) => {
-    if (isExisting(canId, sigName)) return;
+  const toggleSignal = (
+    canId: number,
+    isExtended: boolean,
+    sigName: string,
+    unit: string,
+    min: number | null,
+    max: number | null,
+  ) => {
+    if (isExisting(canId, isExtended, sigName)) return;
     setSelectedSignals((prev) => {
-      const idx = prev.findIndex((s) => s.canId === canId && s.signalName === sigName);
+      const idx = prev.findIndex((s) =>
+        s.canId === canId && s.isExtended === isExtended && s.signalName === sigName,
+      );
       if (idx >= 0) {
         return [...prev.slice(0, idx), ...prev.slice(idx + 1)];
       }
-      return [...prev, { canId, signalName: sigName, unit, min, max, visible: true }];
+      return [...prev, { canId, isExtended, signalName: sigName, unit, min, max, visible: true }];
     });
   };
 
@@ -161,9 +175,10 @@ const AddSignalDialog: Component<AddSignalDialogProps> = (props) => {
   const renderSignalRow = (
     sig: DbcSignalDetail,
     canId: number,
+    isExtended: boolean,
   ) => {
-    const existing = isExisting(canId, sig.name);
-    const selected = isSelected(canId, sig.name);
+    const existing = isExisting(canId, isExtended, sig.name);
+    const selected = isSelected(canId, isExtended, sig.name);
     return (
       <div
         class="dm-tree-sig"
@@ -176,7 +191,7 @@ const AddSignalDialog: Component<AddSignalDialogProps> = (props) => {
           'border-left': '4px solid var(--accent)',
           'border-radius': '0 3px 3px 0',
         } : undefined}
-        onClick={() => toggleSignal(canId, sig.name, sig.unit, sig.min, sig.max)}
+        onClick={() => toggleSignal(canId, isExtended, sig.name, sig.unit, sig.min, sig.max)}
       >
         <span
           class="dm-tree-sig__name"
@@ -360,7 +375,7 @@ const AddSignalDialog: Component<AddSignalDialogProps> = (props) => {
                                     onClick={() => {
                                       setExpandedMsgs((prev) => {
                                         const next = new Set<string>(prev);
-                                        const key = `m:${msg.canId}`;
+                                        const key = `m:${msg.canId}:${msg.isExtended}`;
                                         if (next.has(key)) next.delete(key);
                                         else next.add(key);
                                         return next;
@@ -369,7 +384,7 @@ const AddSignalDialog: Component<AddSignalDialogProps> = (props) => {
                                   >
                                     <span class="dm-tree-arrow">
                                       {msg.signalCount > 0
-                                        ? (expandedMsgs().has(`m:${msg.canId}`)
+                                        ? (expandedMsgs().has(`m:${msg.canId}:${msg.isExtended}`)
                                           ? <ChevronDown size={12} />
                                           : <ChevronRight size={12} />)
                                         : null}
@@ -379,16 +394,16 @@ const AddSignalDialog: Component<AddSignalDialogProps> = (props) => {
                                       {' '}{msg.name}
                                     </span>
                                     <span class="dm-tree-msg__id">
-                                      (0x{msg.canId.toString(16).toUpperCase()})
+                                      (0x{msg.canId.toString(16).toUpperCase()} {msg.isExtended ? 'EXT' : 'STD'})
                                     </span>
                                     <span class="dm-tree-msg__meta">
                                       dlc:{msg.dlc} {msg.sender}
                                     </span>
                                   </div>
-                                  <Show when={expandedMsgs().has(`m:${msg.canId}`)}>
+                                  <Show when={expandedMsgs().has(`m:${msg.canId}:${msg.isExtended}`)}>
                                     <div class="dm-tree-signals">
                                       <For each={msg.signals}>
-                                        {(sig) => renderSignalRow(sig, msg.canId)}
+                                        {(sig) => renderSignalRow(sig, msg.canId, msg.isExtended)}
                                       </For>
                                     </div>
                                   </Show>
@@ -469,7 +484,7 @@ const AddSignalDialog: Component<AddSignalDialogProps> = (props) => {
                                                 onClick={() => {
                                                   setExpandedMsgs((prev) => {
                                                     const next = new Set<string>(prev);
-                                                    const key = `n:${msg.canId}`;
+                                                    const key = `n:${msg.canId}:${msg.isExtended}`;
                                                     if (next.has(key)) next.delete(key);
                                                     else next.add(key);
                                                     return next;
@@ -478,7 +493,7 @@ const AddSignalDialog: Component<AddSignalDialogProps> = (props) => {
                                               >
                                                 <span class="dm-tree-arrow">
                                                   {msg.signalCount > 0
-                                                    ? (expandedMsgs().has(`n:${msg.canId}`)
+                                                    ? (expandedMsgs().has(`n:${msg.canId}:${msg.isExtended}`)
                                                       ? <ChevronDown size={12} />
                                                       : <ChevronRight size={12} />)
                                                     : null}
@@ -488,16 +503,16 @@ const AddSignalDialog: Component<AddSignalDialogProps> = (props) => {
                                                   {' '}{msg.name}
                                                 </span>
                                                 <span class="dm-tree-msg__id">
-                                                  (0x{msg.canId.toString(16).toUpperCase()})
+                                                  (0x{msg.canId.toString(16).toUpperCase()} {msg.isExtended ? 'EXT' : 'STD'})
                                                 </span>
                                                 <span class="dm-tree-msg__meta">
                                                   dlc:{msg.dlc}
                                                 </span>
                                               </div>
-                                              <Show when={expandedMsgs().has(`n:${msg.canId}`)}>
+                                              <Show when={expandedMsgs().has(`n:${msg.canId}:${msg.isExtended}`)}>
                                                 <div class="dm-tree-signals">
                                                   <For each={msg.signals}>
-                                                    {(sig) => renderSignalRow(sig, msg.canId)}
+                                                    {(sig) => renderSignalRow(sig, msg.canId, msg.isExtended)}
                                                   </For>
                                                 </div>
                                               </Show>
