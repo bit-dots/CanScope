@@ -364,7 +364,14 @@ const ChannelConfigDialog: Component<ChannelConfigDialogProps> = (props) => {
                     >
                       {databaseExpanded() ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
                     </button>
-                    <span class="channel-config__tree-label">数据库</span>
+                    <span class="channel-config__tree-label channel-config__tree-label--database">数据库</span>
+                    <span
+                      class="channel-config__database-count"
+                      title={`当前通道绑定 ${selectedBindings().length} 个 DBC`}
+                      aria-label={`当前通道绑定 ${selectedBindings().length} 个 DBC`}
+                    >
+                      {selectedBindings().length}
+                    </span>
                     <div
                       class="channel-config__help"
                       ref={(element) => { helpRootRef = element; }}

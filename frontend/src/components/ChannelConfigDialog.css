@@ -222,11 +222,33 @@
   white-space: nowrap;
 }
 
+.channel-config__tree-label--database {
+  flex: 0 1 auto;
+}
+
+.channel-config__database-count {
+  display: inline-flex;
+  min-width: 18px;
+  height: 18px;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  margin-left: 2px;
+  padding: 0 5px;
+  border-radius: 3px;
+  background: var(--bg-tertiary);
+  color: var(--text-secondary);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+
 .channel-config__help {
   position: relative;
   display: inline-flex;
   flex: 0 0 auto;
   align-items: center;
+  margin-left: auto;
 }
 
 .channel-config__help-button {
