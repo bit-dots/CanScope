@@ -380,7 +380,10 @@ const ChannelConfigDialog: Component<ChannelConfigDialogProps> = (props) => {
                               aria-label={`${fileName(binding.path)}，已绑定。选中后按 Delete 解除绑定`}
                               draggable={!busy()}
                               disabled={busy()}
-                              onClick={() => setSelectedDbcPath(binding.path)}
+                              onClick={(event) => {
+                                setSelectedDbcPath(binding.path);
+                                event.currentTarget.focus();
+                              }}
                               onFocus={() => setSelectedDbcPath(binding.path)}
                               onKeyDown={(event) => {
                                 if (event.key !== 'Delete' && event.key !== 'Backspace') return;
