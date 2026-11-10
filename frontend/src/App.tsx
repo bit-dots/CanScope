@@ -859,6 +859,9 @@ function App() {
       if (proj.projectPath) {
         cancelPendingLayoutSave();
         await persistPanelLayout();
+        await invoke('update_project_state', {
+          chartSignals: getChartSignalState(),
+        });
         await invoke('save_project');
       } else {
         const { save } = await import('@tauri-apps/plugin-dialog');
@@ -902,6 +905,16 @@ function App() {
     }
   };
 
+  const getChartSignalState = () => chartSignals().map(s => ({
+    canId: s.canId,
+    isExtended: s.isExtended,
+    signalName: s.signalName,
+    unit: s.unit,
+    min: s.min,
+    max: s.max,
+    visible: s.visible,
+  }));
+
   const persistState = async (path: string) => {
     cancelPendingLayoutSave();
     await invoke('update_project_state', {
@@ -910,15 +923,7 @@ function App() {
         timeStart: filter().timeStart,
         timeEnd: filter().timeEnd,
       },
-      chartSignals: chartSignals().map(s => ({
-        canId: s.canId,
-        isExtended: s.isExtended,
-        signalName: s.signalName,
-        unit: s.unit,
-        min: s.min,
-        max: s.max,
-        visible: s.visible,
-      })),
+      chartSignals: getChartSignalState(),
       uiLayout: {
         ...project()?.uiLayout,
         panels: windowManager.getPanelLayouts(),
