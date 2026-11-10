@@ -751,6 +751,13 @@ fn reload_all_dbc(
         ));
     }
 
+    let engine_guard = state.engine.lock().map_err(|e| e.to_string())?;
+    if engine_guard
+        .as_ref()
+        .is_some_and(|playlist| playlist.state() != PlaybackState::Stopped)
+    {
+        return Err("必须先停止回放，才能修改通道或 DBC 配置".into());
+    }
     let mut dbc_map = state.dbc_map.lock().map_err(|e| e.to_string())?;
     *dbc_map = new_map;
     Ok(format!("Loaded {} DBC file(s)", loaded))
@@ -1686,6 +1693,9 @@ fn playlist_set_channel_mapping(
     let playlist = engine_guard
         .as_mut()
         .ok_or_else(|| "No playback files are loaded".to_string())?;
+    if playlist.state() != PlaybackState::Stopped {
+        return Err("必须先停止回放，才能修改通道映射".into());
+    }
     let file = playlist
         .entries()
         .iter()
@@ -1701,7 +1711,6 @@ fn playlist_set_channel_mapping(
 
     playlist.set_file_channel_mapping(&canonical_path, mapping_by_source);
     let info = build_playlist_info(playlist);
-    drop(engine_guard);
 
     if let Some(project) = state.project.lock().map_err(|e| e.to_string())?.as_mut() {
         project
@@ -2507,6 +2516,25 @@ fn update_project_state(
     dbc_conflict_policy: Option<DbcConflictPolicy>,
     dbc_resources: Option<Vec<String>>,
 ) -> Result<(), String> {
+    let configuration_changed =
+        channel_ids.is_some()
+            || disabled_channel_ids.is_some()
+            || dbc_bindings.is_some()
+            || dbc_conflict_policy.is_some()
+            || dbc_resources.is_some();
+    let _engine_guard = if configuration_changed {
+        let guard = state.engine.lock().map_err(|e| e.to_string())?;
+        if guard
+            .as_ref()
+            .is_some_and(|playlist| playlist.state() != PlaybackState::Stopped)
+        {
+            return Err("必须先停止回放，才能修改通道或 DBC 配置".into());
+        }
+        Some(guard)
+    } else {
+        None
+    };
+
     if channel_ids
         .as_ref()
         .is_some_and(|channels| channels.iter().any(|channel_id| *channel_id >= 16))

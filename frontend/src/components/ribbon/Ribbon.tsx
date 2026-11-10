@@ -80,6 +80,7 @@ const TABS: RibbonTabDef[] = [
    ============================================ */
 export interface RibbonProps {
   playbackState: 'playing' | 'paused' | 'stopped';
+  configurationDisabled: boolean;
   sourceLoaded: boolean;
   projectLoaded: boolean;
   online: boolean;
@@ -164,8 +165,20 @@ const Ribbon: Component<RibbonProps> = (props) => {
           <div class="ribbon__groups" onScroll={handleGroupsScroll} ref={groupsRef}>
             <RibbonGroup label="项目资源">
               <RibbonButton icon={<FolderOpen size={16} />} label="资源管理器" onClick={props.onOpenResourceManager} />
-              <RibbonButton icon={<Network size={16} />} label="通道" onClick={props.onOpenChannelConfig} />
-              <RibbonButton icon={<Database size={16} />} label="数据库" onClick={props.onOpenDatabaseManager} />
+              <RibbonButton
+                icon={<Network size={16} />}
+                label="通道"
+                onClick={props.onOpenChannelConfig}
+                disabled={props.configurationDisabled}
+                title={props.configurationDisabled ? '必须先停止回放，才能修改通道配置' : undefined}
+              />
+              <RibbonButton
+                icon={<Database size={16} />}
+                label="数据库"
+                onClick={props.onOpenDatabaseManager}
+                disabled={props.configurationDisabled}
+                title={props.configurationDisabled ? '必须先停止回放，才能修改 DBC 配置' : undefined}
+              />
             </RibbonGroup>
           </div>
         )}

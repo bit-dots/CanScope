@@ -961,8 +961,11 @@ const PlaybackPanel: Component<PlaybackPanelProps> = (props) => {
                         <button
                           type="button"
                           class="playback-panel__channel-mapping-btn"
-                          title="配置来源通道到逻辑通道的映射"
+                          title={props.playbackState !== 'stopped'
+                            ? '必须先停止回放，才能修改通道映射'
+                            : '配置来源通道到逻辑通道的映射'}
                           aria-label={`配置 ${file.fileName} 的通道映射`}
+                          disabled={props.playbackState !== 'stopped'}
                           onClick={(event) => {
                             event.stopPropagation();
                             setMappingFile(file);

@@ -1192,7 +1192,14 @@ function App() {
     setFilter({ canId: '', timeStart: '', timeEnd: '' });
   };
 
+  const canEditChannelConfiguration = () => {
+    if (playbackState() === 'stopped') return true;
+    setError('必须先停止回放，才能修改通道或 DBC 配置。');
+    return false;
+  };
+
   const handleOpenDatabaseManager = () => {
+    if (!canEditChannelConfiguration()) return;
     setShowDatabaseManager(true);
   };
 
@@ -1202,6 +1209,9 @@ function App() {
     dbcBindings: { busId: number; path: string }[],
     dbcConflictPolicy: ProjectInfo['dbcConflictPolicy'],
   ) => {
+    if (playbackState() !== 'stopped') {
+      throw new Error('必须先停止回放，才能修改通道或 DBC 配置。');
+    }
     await invoke('reload_all_dbc', {
       bindings: dbcBindings,
       conflictPolicy: dbcConflictPolicy,
@@ -1221,6 +1231,10 @@ function App() {
   };
 
   const handleDatabaseManagerConfirm = async (entries: Array<{ id: string; name: string; path: string; type: string; busIds: number[] }>) => {
+    if (playbackState() !== 'stopped') {
+      setError('必须先停止回放，才能修改 DBC 配置。');
+      return;
+    }
     setShowDatabaseManager(false);
 
     // 将多通道条目展开为扁平的 {busId, path} 列表
@@ -1270,6 +1284,9 @@ function App() {
     filePath: string,
     mappings: SourceChannelMapping[],
   ) => {
+    if (playbackState() !== 'stopped') {
+      throw new Error('必须先停止回放，才能修改通道映射。');
+    }
     const activeMappings = mappings.filter(
       ({ sourceBusId, logicalBusId }) => sourceBusId !== logicalBusId,
     );
@@ -1710,11 +1727,14 @@ function App() {
           projectLoaded={project() !== null}
           sourceLoaded={hasSource()}
           playbackState={playbackState()}
+          configurationDisabled={playbackState() !== 'stopped'}
           online={false}
           onToggleOnline={() => {}}
           onStart={() => void handlePlaybackControl('play')}
           onStop={() => void handlePlaybackControl('stop')}
-          onOpenChannelConfig={() => setShowChannelConfig(true)}
+          onOpenChannelConfig={() => {
+            if (canEditChannelConfiguration()) setShowChannelConfig(true);
+          }}
           onOpenDatabaseManager={handleOpenDatabaseManager}
           onOpenResourceManager={() => windowManager.togglePanel('resource-manager')}
           onOpenSendPanel={() => windowManager.togglePanel('message-send')}

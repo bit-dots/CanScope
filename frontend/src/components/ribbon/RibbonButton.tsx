@@ -4,6 +4,7 @@ import './Ribbon.css';
 export interface RibbonButtonProps {
   icon: JSX.Element;
   label: string;
+  title?: string;
   onClick?: () => void;
   disabled?: boolean;
   active?: boolean;
@@ -21,7 +22,7 @@ const RibbonButton: Component<RibbonButtonProps> = (props) => {
       }}
       onClick={props.onClick}
       disabled={props.disabled}
-      title={props.label}
+      title={props.title ?? props.label}
       type="button"
     >
       <span class="ribbon-button__icon">{props.icon}</span>
