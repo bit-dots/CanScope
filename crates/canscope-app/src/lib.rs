@@ -38,11 +38,23 @@ impl Default for FilterConfigJson {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ChartSignalJson {
+    #[serde(default)]
+    bus_id: u8,
     can_id: u32,
     #[serde(default)]
     is_extended: bool,
     signal_name: String,
     unit: String,
+    #[serde(default)]
+    min: Option<f64>,
+    #[serde(default)]
+    max: Option<f64>,
+    #[serde(default = "default_true")]
+    visible: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -421,6 +433,8 @@ struct FrameTableFilter {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ChartSignalQuery {
+    #[serde(default)]
+    bus_id: Option<u8>,
     can_id: u32,
     #[serde(default)]
     is_extended: bool,
@@ -1198,10 +1212,10 @@ fn get_chart_data(
     let dbc_map = state.dbc_map.lock().map_err(|e| e.to_string())?.clone();
     let span = (time_end - time_start).max(f64::EPSILON);
     let mut extrema = vec![vec![None::<(f64, f64)>; bucket_count]; signals.len()];
-    let mut signals_by_can_id: HashMap<(u32, bool), Vec<usize>> = HashMap::new();
+    let mut signals_by_can_id: HashMap<(Option<u8>, u32, bool), Vec<usize>> = HashMap::new();
     for (index, signal) in signals.iter().enumerate() {
         signals_by_can_id
-            .entry((signal.can_id, signal.is_extended))
+            .entry((signal.bus_id, signal.can_id, signal.is_extended))
             .or_default()
             .push(index);
     }
@@ -1220,18 +1234,27 @@ fn get_chart_data(
             .for_each_frame(local_start, local_end, |mut frame| {
                 frame.timestamp += source.global_offset;
                 frame.bus_id = logical_bus_id(&source.channel_mapping, frame.bus_id);
-                let Some(signal_indexes) =
-                    signals_by_can_id.get(&(frame.can_id, frame.is_extended))
-                else {
+                let exact_signal_indexes = signals_by_can_id.get(&(
+                    Some(frame.bus_id),
+                    frame.can_id,
+                    frame.is_extended,
+                ));
+                let any_channel_signal_indexes =
+                    signals_by_can_id.get(&(None, frame.can_id, frame.is_extended));
+                if exact_signal_indexes.is_none() && any_channel_signal_indexes.is_none() {
                     return Ok(());
-                };
+                }
                 let Some(decoded_signals) = dbc_map
                     .get(&frame.bus_id)
                     .and_then(|dbc| dbc.decode_frame(&frame).ok())
                 else {
                     return Ok(());
                 };
-                for signal_index in signal_indexes {
+                for signal_index in exact_signal_indexes
+                    .into_iter()
+                    .chain(any_channel_signal_indexes)
+                    .flatten()
+                {
                     let signal = &signals[*signal_index];
                     let Some(decoded) = decoded_signals
                         .iter()
@@ -2732,7 +2755,7 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::{
-        DbcConflictPolicy, FileChannelMapping, FrameTableFilter, ProjectConfig,
+        ChartSignalJson, DbcConflictPolicy, FileChannelMapping, FrameTableFilter, ProjectConfig,
         SourceChannelMapping, UiLayoutJson, channel_mapping_for_file, format_frame_time,
         get_available_memory_bytes, logical_bus_id, matches_frame_table_filter,
         normalize_project_channels, normalize_project_dbc_resources, parse_start_time_of_day_ms,
@@ -2822,7 +2845,29 @@ mod tests {
             legacy_project.dbc_conflict_policy,
             DbcConflictPolicy::LastWins
         );
+        assert_eq!(legacy_project.chart_signals[0].bus_id, 0);
         assert!(!legacy_project.chart_signals[0].is_extended);
+        assert!(legacy_project.chart_signals[0].visible);
+    }
+
+    #[test]
+    fn chart_signal_settings_serialize_channel_visibility_and_range() {
+        let signal = ChartSignalJson {
+            bus_id: 3,
+            can_id: 256,
+            is_extended: true,
+            signal_name: "speed".into(),
+            unit: "km/h".into(),
+            min: Some(0.0),
+            max: Some(250.0),
+            visible: false,
+        };
+        let serialized = serde_json::to_value(signal).unwrap();
+        assert_eq!(serialized["busId"], 3);
+        assert_eq!(serialized["isExtended"], true);
+        assert_eq!(serialized["min"], 0.0);
+        assert_eq!(serialized["max"], 250.0);
+        assert_eq!(serialized["visible"], false);
     }
 
     #[test]

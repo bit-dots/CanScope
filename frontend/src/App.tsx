@@ -44,6 +44,7 @@ import type {
   FilterConfig,
   DbcTreeInfo,
   ChartSignal,
+  ChartDataPoint,
   ProjectInfo,
   NewProjectTemplate,
   FramePage,
@@ -51,8 +52,45 @@ import type {
   SourceChannelMapping,
   FileChannelMapping,
 } from './types';
-import { parseCanId, parseTime } from './types';
+import { chartSignalKey, parseCanId, parseTime } from './types';
 import './App.css';
+
+const MAX_CHART_POINTS_PER_SIGNAL = 8192;
+
+function compressChartPoints(points: ChartDataPoint[]): ChartDataPoint[] {
+  if (points.length <= MAX_CHART_POINTS_PER_SIGNAL) return points;
+
+  const bucketCount = Math.floor(MAX_CHART_POINTS_PER_SIGNAL / 2);
+  const firstTime = points[0].timestamp;
+  const timeSpan = points[points.length - 1].timestamp - firstTime;
+  const buckets: Array<{ min: ChartDataPoint; max: ChartDataPoint } | undefined> =
+    new Array(bucketCount);
+
+  points.forEach((point, index) => {
+    const bucket = timeSpan > 0
+      ? Math.min(bucketCount - 1, Math.floor((point.timestamp - firstTime) / timeSpan * bucketCount))
+      : Math.min(bucketCount - 1, Math.floor(index / points.length * bucketCount));
+    const current = buckets[bucket];
+    if (!current) {
+      buckets[bucket] = { min: point, max: point };
+      return;
+    }
+    if (point.value < current.min.value) current.min = point;
+    if (point.value > current.max.value) current.max = point;
+  });
+
+  const compressed: ChartDataPoint[] = [];
+  for (const bucket of buckets) {
+    if (!bucket) continue;
+    if (bucket.min.timestamp <= bucket.max.timestamp) {
+      compressed.push(bucket.min);
+      if (bucket.min !== bucket.max) compressed.push(bucket.max);
+    } else {
+      compressed.push(bucket.max, bucket.min);
+    }
+  }
+  return compressed;
+}
 
 function retainNewestFrames(frames: FrameInfo[], byteLimit: number) {
   let start = frames.length;
@@ -118,6 +156,7 @@ function App() {
   const [dbcTree, setDbcTree] = createSignal<DbcTreeInfo | null>(null);
   const [selectedCanId, setSelectedCanId] = createSignal<number | null>(null);
   const [chartSignals, setChartSignals] = createSignal<ChartSignal[]>([]);
+  const [chartHistory, setChartHistory] = createSignal<Record<string, ChartDataPoint[]>>({});
   const [speed, setSpeed] = createSignal(1);
   const [loopEnabled, setLoopEnabled] = createSignal(false);
   const [playbackMode, setPlaybackMode] = createSignal<PlaybackMode>('continuous');
@@ -501,17 +540,51 @@ function App() {
     setEstimatedCacheBytes(retained.bytes);
   };
 
-  const queryChartData = (
-    signals: ChartSignal[],
-    timeStart: number,
-    timeEnd: number,
-    bucketCount: number,
-  ) => invoke<{ timestamps: number[]; series: (number | null)[][] }>('get_chart_data', {
-    signals: signals.map(({ canId, isExtended, signalName }) => ({ canId, isExtended, signalName })),
-    timeStart,
-    timeEnd,
-    bucketCount,
-  });
+  const appendChartFramesToHistory = (batch: FrameInfo[]) => {
+    let segmentStart = 0;
+    for (let index = 1; index < batch.length; index++) {
+      if (batch[index].timestamp < batch[index - 1].timestamp) segmentStart = index;
+    }
+    const segment = batch.slice(segmentStart);
+    const selectedByFrame = new Map<string, Map<string, string>>();
+    for (const signal of chartSignals()) {
+      const frameKey = `${signal.busId}:${signal.canId}:${signal.isExtended}`;
+      const signalKeys = selectedByFrame.get(frameKey) ?? new Map<string, string>();
+      signalKeys.set(signal.signalName, chartSignalKey(signal));
+      selectedByFrame.set(frameKey, signalKeys);
+    }
+
+    const additions = new Map<string, ChartDataPoint[]>();
+    for (const frame of segment) {
+      if (!frame.signals) continue;
+      const signalKeys = selectedByFrame.get(`${frame.bus_id}:${frame.can_id}:${frame.is_extended}`);
+      if (!signalKeys) continue;
+      for (const decoded of frame.signals) {
+        const key = signalKeys.get(decoded.name);
+        if (!key || !Number.isFinite(decoded.physical_value)) continue;
+        const points = additions.get(key) ?? [];
+        points.push({ timestamp: frame.timestamp, value: decoded.physical_value });
+        additions.set(key, points);
+      }
+    }
+    if (additions.size === 0) return;
+
+    const latestTimestamp = Math.max(
+      -Infinity,
+      ...Object.values(chartHistory()).map((points) =>
+        points[points.length - 1]?.timestamp ?? -Infinity,
+      ),
+    );
+    const beginsEarlierThanHistory = segment[0].timestamp < latestTimestamp;
+
+    setChartHistory((previous) => {
+      const next = beginsEarlierThanHistory ? {} : { ...previous };
+      for (const [key, points] of additions) {
+        next[key] = compressChartPoints([...(next[key] ?? []), ...points]);
+      }
+      return next;
+    });
+  };
 
   let playbackTimer: ReturnType<typeof setInterval> | null = null;
   let playbackPollInFlight = false;
@@ -611,6 +684,7 @@ function App() {
         const batch: FrameInfo[] = await invoke('get_batch');
         if (generation !== playbackPollGeneration) return;
         if (batch.length > 0) {
+          appendChartFramesToHistory(batch);
           countMonitorFrames(batch);
           if (!traceMode()) {
             resetTraceBuffer();
@@ -729,6 +803,7 @@ function App() {
       setDbcTree(null);
       setSelectedCanId(null);
       setChartSignals([]);
+      setChartHistory({});
       setFilter({ canId: '', timeStart: '', timeEnd: '' });
       setIndexProgress(null);
       const loadedMeasurementSettings = loadMeasurementSettings(proj.name);
@@ -796,6 +871,7 @@ function App() {
     setDbcTree(null);
     setSelectedCanId(null);
     setChartSignals([]);
+    setChartHistory({});
     stopPolling();
 
     try {
@@ -830,6 +906,7 @@ function App() {
       if (proj.chartSignals && proj.chartSignals.length > 0) {
         setChartSignals(
           proj.chartSignals.map(s => ({
+            busId: s.busId,
             canId: s.canId,
             isExtended: s.isExtended,
             signalName: s.signalName,
@@ -906,6 +983,7 @@ function App() {
   };
 
   const getChartSignalState = () => chartSignals().map(s => ({
+    busId: s.busId,
     canId: s.canId,
     isExtended: s.isExtended,
     signalName: s.signalName,
@@ -999,6 +1077,7 @@ function App() {
     setDbcTree(null);
     setSelectedCanId(null);
     setChartSignals([]);
+    setChartHistory({});
     setError(null);
     setFilter({ canId: '', timeStart: '', timeEnd: '' });
   };
@@ -1103,15 +1182,17 @@ function App() {
     try {
       const stateBeforeSeek = playbackState();
       const wasPlaying = stateBeforeSeek === 'playing';
-      if (wasPlaying) stopPolling();
+      if (wasPlaying) {
+        stopPolling();
+        await invoke('playback_control', { action: 'pause' });
+        setPlaybackState('paused');
+      }
       await invoke('seek_to', { timestamp });
       if (timestamp <= 0) resetMonitorCounters();
       setCurrentTime(timestamp);
+      setChartHistory({});
       resetTraceBuffer();
-      setTraceMode(wasPlaying);
-      if (wasPlaying) {
-        startPolling();
-      }
+      setTraceMode(wasPlaying || traceMode());
     } catch (e) {
       console.error('Seek failed:', e);
       setError(`跳转播放位置失败：${String(e)}`);
@@ -1133,25 +1214,62 @@ function App() {
   };
 
   const handleAddSignal = (s: ChartSignal) => {
-    setChartSignals(prev => [...prev, s]);
+    setChartSignals((previous) =>
+      previous.some((signal) => chartSignalKey(signal) === chartSignalKey(s))
+        ? previous
+        : [...previous, s],
+    );
   };
 
   const handleAddSignals = (signals: ChartSignal[]) => {
-    const existingSet = new Set(
-      chartSignals().map((s) => `${s.canId}:${s.isExtended}:${s.signalName}`)
-    );
-    const newSignals = signals.filter(
-      (s) => !existingSet.has(`${s.canId}:${s.isExtended}:${s.signalName}`)
-    );
+    const existingSet = new Set(chartSignals().map(chartSignalKey));
+    const newSignals = signals.filter((signal) => {
+      const key = chartSignalKey(signal);
+      if (existingSet.has(key)) return false;
+      existingSet.add(key);
+      return true;
+    });
     if (newSignals.length > 0) {
       setChartSignals((prev) => [...prev, ...newSignals]);
     }
   };
 
   const handleRemoveSignal = (s: ChartSignal) => {
-    setChartSignals(prev => prev.filter(x =>
-      !(x.canId === s.canId && x.isExtended === s.isExtended && x.signalName === s.signalName),
-    ));
+    const key = chartSignalKey(s);
+    setChartSignals((previous) =>
+      previous.filter((signal) => chartSignalKey(signal) !== key),
+    );
+    setChartHistory((previous) => {
+      const next = { ...previous };
+      delete next[key];
+      return next;
+    });
+  };
+
+  const handleClearChartSignals = () => {
+    setChartSignals([]);
+    setChartHistory({});
+  };
+
+  const handleToggleChartSignalVisibility = (signal: ChartSignal) => {
+    const key = chartSignalKey(signal);
+    setChartSignals((previous) =>
+      previous.map((item) =>
+        chartSignalKey(item) === key ? { ...item, visible: !item.visible } : item,
+      ),
+    );
+  };
+
+  const handleMoveChartSignal = (signal: ChartSignal, direction: -1 | 1) => {
+    const key = chartSignalKey(signal);
+    setChartSignals((previous) => {
+      const index = previous.findIndex((item) => chartSignalKey(item) === key);
+      const target = index + direction;
+      if (index < 0 || target < 0 || target >= previous.length) return previous;
+      const next = [...previous];
+      [next[index], next[target]] = [next[target], next[index]];
+      return next;
+    });
   };
 
   const handleSetPlaybackOptions = async (
@@ -1184,6 +1302,7 @@ function App() {
 
       if (state === 'playing') {
         if (prevState === 'stopped') {
+          setChartHistory({});
           setPlaybackFrameCount(0);
           resetMonitorCounters();
           resetTraceBuffer();
@@ -1457,6 +1576,7 @@ function App() {
       setMetadata(info);
       setPlaybackState('stopped');
       setCurrentTime(0);
+      setChartHistory({});
       resetTraceBuffer();
       resetMonitorCounters();
       setTraceMode(false);
@@ -1628,13 +1748,16 @@ function App() {
                     return (
                       <SignalChart
                         signals={chartSignals()}
-                        duration={metadata()?.totalDuration ?? 0}
-                        onQueryChartData={queryChartData}
+                        history={chartHistory()}
                         dbcBindings={(project()?.dbcBindings ?? []).filter((binding) =>
                           !(project()?.disabledChannelIds ?? []).includes(binding.busId),
                         )}
                         onRemoveSignal={handleRemoveSignal}
+                        onToggleSignalVisibility={handleToggleChartSignalVisibility}
                         onAddSignals={handleAddSignals}
+                        onClearSignals={handleClearChartSignals}
+                        onMoveSignalUp={(signal) => handleMoveChartSignal(signal, -1)}
+                        onMoveSignalDown={(signal) => handleMoveChartSignal(signal, 1)}
                       />
                     );
                   case 'message-send':

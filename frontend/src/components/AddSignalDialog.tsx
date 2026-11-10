@@ -2,6 +2,7 @@ import { Component, createSignal, For, Show } from 'solid-js';
 import { invoke } from '@tauri-apps/api/core';
 import { X, ChevronRight, ChevronDown, File, Layers, Mail, Cpu, Activity } from 'lucide-solid';
 import type { DbcBinding, ChartSignal } from '../types';
+import { chartSignalKey } from '../types';
 import './AddSignalDialog.css';
 
 /* ============================================
@@ -72,6 +73,7 @@ const AddSignalDialog: Component<AddSignalDialogProps> = (props) => {
   // ---- 左栏：通道展开 & DBC 选中 ----
   const [expandedChannels, setExpandedChannels] = createSignal<Set<number>>(new Set());
   const [selectedDbcPath, setSelectedDbcPath] = createSignal<string | null>(null);
+  const [selectedDbcBusId, setSelectedDbcBusId] = createSignal<number | null>(null);
 
   // ---- 右栏：DBC 详情 + 信号树展开 ----
   const [dbcDetail, setDbcDetail] = createSignal<DbcDetail | null>(null);
@@ -105,9 +107,10 @@ const AddSignalDialog: Component<AddSignalDialogProps> = (props) => {
     });
   };
 
-  const selectDbc = async (path: string) => {
-    if (selectedDbcPath() === path) return;
+  const selectDbc = async (busId: number, path: string) => {
+    if (selectedDbcPath() === path && selectedDbcBusId() === busId) return;
     setSelectedDbcPath(path);
+    setSelectedDbcBusId(busId);
     setSelectedSignals([]);
     setDbcDetail(null);
     setLoadingDbc(true);
@@ -125,17 +128,18 @@ const AddSignalDialog: Component<AddSignalDialogProps> = (props) => {
   };
 
   // ---- 信号选择 ----
-  const isExisting = (canId: number, isExtended: boolean, sigName: string) =>
+  const isExisting = (busId: number, canId: number, isExtended: boolean, sigName: string) =>
     props.existingSignals.some((s) =>
-      s.canId === canId && s.isExtended === isExtended && s.signalName === sigName,
+      chartSignalKey(s) === chartSignalKey({ busId, canId, isExtended, signalName: sigName }),
     );
 
-  const isSelected = (canId: number, isExtended: boolean, sigName: string) =>
+  const isSelected = (busId: number, canId: number, isExtended: boolean, sigName: string) =>
     selectedSignals().some((s) =>
-      s.canId === canId && s.isExtended === isExtended && s.signalName === sigName,
+      chartSignalKey(s) === chartSignalKey({ busId, canId, isExtended, signalName: sigName }),
     );
 
   const toggleSignal = (
+    busId: number,
     canId: number,
     isExtended: boolean,
     sigName: string,
@@ -143,15 +147,15 @@ const AddSignalDialog: Component<AddSignalDialogProps> = (props) => {
     min: number | null,
     max: number | null,
   ) => {
-    if (isExisting(canId, isExtended, sigName)) return;
+    if (isExisting(busId, canId, isExtended, sigName)) return;
     setSelectedSignals((prev) => {
       const idx = prev.findIndex((s) =>
-        s.canId === canId && s.isExtended === isExtended && s.signalName === sigName,
+        chartSignalKey(s) === chartSignalKey({ busId, canId, isExtended, signalName: sigName }),
       );
       if (idx >= 0) {
         return [...prev.slice(0, idx), ...prev.slice(idx + 1)];
       }
-      return [...prev, { canId, isExtended, signalName: sigName, unit, min, max, visible: true }];
+      return [...prev, { busId, canId, isExtended, signalName: sigName, unit, min, max, visible: true }];
     });
   };
 
@@ -174,11 +178,12 @@ const AddSignalDialog: Component<AddSignalDialogProps> = (props) => {
   // ---- 渲染信号行（匹配 dm-tree-sig 结构） ----
   const renderSignalRow = (
     sig: DbcSignalDetail,
+    busId: number,
     canId: number,
     isExtended: boolean,
   ) => {
-    const existing = isExisting(canId, isExtended, sig.name);
-    const selected = isSelected(canId, isExtended, sig.name);
+    const existing = isExisting(busId, canId, isExtended, sig.name);
+    const selected = isSelected(busId, canId, isExtended, sig.name);
     return (
       <div
         class="dm-tree-sig"
@@ -191,7 +196,7 @@ const AddSignalDialog: Component<AddSignalDialogProps> = (props) => {
           'border-left': '4px solid var(--accent)',
           'border-radius': '0 3px 3px 0',
         } : undefined}
-        onClick={() => toggleSignal(canId, isExtended, sig.name, sig.unit, sig.min, sig.max)}
+        onClick={() => toggleSignal(busId, canId, isExtended, sig.name, sig.unit, sig.min, sig.max)}
       >
         <span
           class="dm-tree-sig__name"
@@ -274,12 +279,12 @@ const AddSignalDialog: Component<AddSignalDialogProps> = (props) => {
                             <For each={bindings}>
                               {(binding) => {
                                 const path = binding.path;
-                                const isSel = selectedDbcPath() === path;
+                                const isSel = selectedDbcPath() === path && selectedDbcBusId() === busId;
                                 return (
                                   <div
                                     class="add-signal-dialog__dbc-item"
                                     classList={{ 'add-signal-dialog__dbc-item--selected': isSel }}
-                                    onClick={() => selectDbc(path)}
+                                    onClick={() => selectDbc(busId, path)}
                                   >
                                     <File size={12} class="add-signal-dialog__dbc-icon" />
                                     <span class="add-signal-dialog__dbc-name">
@@ -403,7 +408,7 @@ const AddSignalDialog: Component<AddSignalDialogProps> = (props) => {
                                   <Show when={expandedMsgs().has(`m:${msg.canId}:${msg.isExtended}`)}>
                                     <div class="dm-tree-signals">
                                       <For each={msg.signals}>
-                                        {(sig) => renderSignalRow(sig, msg.canId, msg.isExtended)}
+                                        {(sig) => renderSignalRow(sig, selectedDbcBusId()!, msg.canId, msg.isExtended)}
                                       </For>
                                     </div>
                                   </Show>
@@ -512,7 +517,7 @@ const AddSignalDialog: Component<AddSignalDialogProps> = (props) => {
                                               <Show when={expandedMsgs().has(`n:${msg.canId}:${msg.isExtended}`)}>
                                                 <div class="dm-tree-signals">
                                                   <For each={msg.signals}>
-                                                    {(sig) => renderSignalRow(sig, msg.canId, msg.isExtended)}
+                                                    {(sig) => renderSignalRow(sig, selectedDbcBusId()!, msg.canId, msg.isExtended)}
                                                   </For>
                                                 </div>
                                               </Show>

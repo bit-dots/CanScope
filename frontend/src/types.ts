@@ -124,6 +124,7 @@ export interface DbcTreeInfo {
 }
 
 export interface ChartSignal {
+  busId: number;
   canId: number;
   isExtended: boolean;
   signalName: string;
@@ -131,6 +132,15 @@ export interface ChartSignal {
   min: number | null;
   max: number | null;
   visible: boolean;
+}
+
+export interface ChartDataPoint {
+  timestamp: number;
+  value: number;
+}
+
+export function chartSignalKey(signal: Pick<ChartSignal, 'busId' | 'canId' | 'isExtended' | 'signalName'>): string {
+  return `${signal.busId}:${signal.canId}:${signal.isExtended}:${signal.signalName}`;
 }
 
 export function parseCanId(input: string): number | null {
@@ -178,6 +188,7 @@ export interface FilterConfigJson {
 }
 
 export interface ChartSignalJson {
+  busId: number;
   canId: number;
   isExtended: boolean;
   signalName: string;

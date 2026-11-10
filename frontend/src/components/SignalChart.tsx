@@ -1,4 +1,4 @@
-import { Component, createMemo, createSignal, onMount, onCleanup, createEffect, Show, For } from 'solid-js';
+import { Component, createMemo, createSignal, onMount, onCleanup, createEffect, untrack, Show, For } from 'solid-js';
 import uPlot from 'uplot';
 import 'uplot/dist/uPlot.min.css';
 import {
@@ -12,28 +12,21 @@ import {
   Eye,
   EyeOff,
 } from 'lucide-solid';
-import type { ChartSignal, DbcBinding } from '../types';
+import type { ChartDataPoint, ChartSignal, DbcBinding } from '../types';
+import { chartSignalKey } from '../types';
 import AddSignalDialog from './AddSignalDialog';
 import './SignalChart.css';
 
 interface SignalChartProps {
   signals: ChartSignal[];
-  duration: number;
+  history: Record<string, ChartDataPoint[]>;
   dbcBindings: DbcBinding[];
-  onQueryChartData: (
-    signals: ChartSignal[],
-    timeStart: number,
-    timeEnd: number,
-    bucketCount: number,
-  ) => Promise<{ timestamps: number[]; series: (number | null)[][] }>;
   onRemoveSignal: (s: ChartSignal) => void;
+  onToggleSignalVisibility: (s: ChartSignal) => void;
   onAddSignals: (signals: ChartSignal[]) => void;
-  onAddSignal?: () => void;
-  onRemoveSelectedSignal?: () => void;
-  onClearSignals?: () => void;
-  onMoveSignalUp?: () => void;
-  onMoveSignalDown?: () => void;
-  onLayout?: () => void;
+  onClearSignals: () => void;
+  onMoveSignalUp: (s: ChartSignal) => void;
+  onMoveSignalDown: (s: ChartSignal) => void;
 }
 
 interface CursorInfo {
@@ -44,10 +37,6 @@ interface CursorInfo {
 interface LatestValue {
   value: number;
   timestamp: number;
-}
-
-function signalKey(s: ChartSignal): string {
-  return `${s.canId}:${s.isExtended}:${s.signalName}`;
 }
 
 function hashString(str: string): number {
@@ -61,7 +50,7 @@ function hashString(str: string): number {
 }
 
 function getAnchorHue(signal: ChartSignal): number {
-  const hash = hashString(signalKey(signal));
+  const hash = hashString(chartSignalKey(signal));
   return ((Math.abs(hash) * 0.618033988749895) % 1) * 360;
 }
 
@@ -133,82 +122,68 @@ const SignalChart: Component<SignalChartProps> = (props) => {
   const [cursorInfo, setCursorInfo] = createSignal<CursorInfo>({ timestamp: null, values: [] });
   const [showAddDialog, setShowAddDialog] = createSignal(false);
   const [selectedKey, setSelectedKey] = createSignal<string | null>(null);
-  const [hiddenKeys, setHiddenKeys] = createSignal<Set<string>>(new Set());
   const [sidebarWidth, setSidebarWidth] = createSignal(220);
   const [sidebarVisible, setSidebarVisible] = createSignal(true);
+  let userZoomedX = false;
+  let programmaticScaleChange = false;
 
   const visibleSignals = createMemo(() =>
-    props.signals.filter(s => !hiddenKeys().has(signalKey(s)))
+    props.signals.filter(s => s.visible)
   );
 
   const signalColorMap = createMemo(() => {
     const hues = deconflictHues(props.signals);
     const map = new Map<string, string>();
     for (let i = 0; i < props.signals.length; i++) {
-      map.set(signalKey(props.signals[i]), hslToHex(hues[i], 0.72, 0.58));
+      map.set(chartSignalKey(props.signals[i]), hslToHex(hues[i], 0.72, 0.58));
     }
     return map;
   });
 
-  const [chartResult, setChartResult] = createSignal<{ timestamps: number[]; series: (number | null)[][] }>({
-    timestamps: [],
-    series: [],
-  });
-  let chartRequestId = 0;
-
-  const requestChartData = async (timeStart: number, timeEnd: number) => {
-    const requestId = ++chartRequestId;
-    if (props.signals.length === 0 || timeEnd < timeStart) {
-      setChartResult({ timestamps: [], series: [] });
-      return;
-    }
-    const bucketCount = Math.max(1, Math.min(4096, Math.floor(containerRef.clientWidth || 800)));
-    try {
-      const result = await props.onQueryChartData(props.signals, timeStart, timeEnd, bucketCount);
-      if (requestId === chartRequestId) setChartResult(result);
-    } catch (error) {
-      console.error('Failed to query chart data:', error);
-    }
-  };
-
   const data = createMemo<uPlot.AlignedData>(() => {
-    const result = chartResult();
     const sigs = visibleSignals();
-    const series = sigs.map(signal => {
-      const index = props.signals.findIndex(s => signalKey(s) === signalKey(signal));
-      return result.series[index] ?? [];
+    const pointsByTime = new Map<number, Map<string, number>>();
+    for (const signal of sigs) {
+      const key = chartSignalKey(signal);
+      for (const point of props.history[key] ?? []) {
+        const values = pointsByTime.get(point.timestamp) ?? new Map<string, number>();
+        values.set(key, point.value);
+        pointsByTime.set(point.timestamp, values);
+      }
+    }
+
+    const timestamps = [...pointsByTime.keys()].sort((a, b) => a - b);
+    const series = sigs.map((signal) => {
+      const key = chartSignalKey(signal);
+      const points = props.history[key] ?? [];
+      let pointIndex = 0;
+      let lastValue: number | null = null;
+      return timestamps.map((timestamp) => {
+        while (pointIndex < points.length && points[pointIndex].timestamp <= timestamp) {
+          lastValue = points[pointIndex].value;
+          pointIndex++;
+        }
+        return lastValue;
+      });
     });
-    return [result.timestamps, ...series];
+    return [timestamps, ...series];
   });
   const dataPointCount = createMemo(() => data()[0].length);
 
   const latestValues = createMemo(() => {
-    const result = chartResult();
     const values = new Map<string, LatestValue>();
-    for (let signalIndex = 0; signalIndex < props.signals.length; signalIndex++) {
-      const points = result.series[signalIndex] ?? [];
-      for (let i = points.length - 1; i >= 0; i--) {
-        const value = points[i];
-        if (value != null) {
-          values.set(signalKey(props.signals[signalIndex]), {
-            value,
-            timestamp: result.timestamps[i],
-          });
-          break;
-        }
-      }
+    for (const signal of props.signals) {
+      const points = props.history[chartSignalKey(signal)] ?? [];
+      const latest = points[points.length - 1];
+      if (latest) values.set(chartSignalKey(signal), latest);
     }
     return values;
   });
 
   const toggleVisibility = (e: MouseEvent, key: string) => {
     e.stopPropagation();
-    setHiddenKeys(prev => {
-      const next = new Set(prev);
-      if (next.has(key)) next.delete(key);
-      else next.add(key);
-      return next;
-    });
+    const signal = props.signals.find((item) => chartSignalKey(item) === key);
+    if (signal) props.onToggleSignalVisibility(signal);
     setSelectedKey(null);
   };
 
@@ -219,9 +194,20 @@ const SignalChart: Component<SignalChartProps> = (props) => {
   const handleRemoveSelected = () => {
     const key = selectedKey();
     if (!key) return;
-    const signal = props.signals.find(s => signalKey(s) === key);
+    const signal = props.signals.find(s => chartSignalKey(s) === key);
     if (signal) props.onRemoveSignal(signal);
     setSelectedKey(null);
+  };
+
+  const selectedSignalIndex = () =>
+    props.signals.findIndex((signal) => chartSignalKey(signal) === selectedKey());
+
+  const moveSelectedSignal = (direction: -1 | 1) => {
+    const signal = props.signals[selectedSignalIndex()];
+    if (signal) {
+      if (direction < 0) props.onMoveSignalUp(signal);
+      else props.onMoveSignalDown(signal);
+    }
   };
 
   const toggleSidebar = () => setSidebarVisible(prev => !prev);
@@ -233,91 +219,111 @@ const SignalChart: Component<SignalChartProps> = (props) => {
     }
   };
 
-  const buildOpts = (sigs: ChartSignal[]): uPlot.Options => ({
-    width: containerRef.clientWidth,
-    height: containerRef.clientHeight,
-    cursor: {
-      show: true,
-      drag: { x: true, y: false },
-      points: {
-        show: true,
-        size: 4.5,
-        width: 1.2,
-        stroke: (_u, seriesIdx) => signalColorMap().get(signalKey(sigs[seriesIdx - 1])) + 'CC',
-        fill: (_u, seriesIdx) => signalColorMap().get(signalKey(sigs[seriesIdx - 1])) + '33',
-      },
-    },
-    legend: { show: true, live: false },
-    scales: {
+  const buildOpts = (sigs: ChartSignal[]): uPlot.Options => {
+    const scales: NonNullable<uPlot.Options['scales']> = {
       x: { time: false },
-    },
-    axes: [
+    };
+    const axes: NonNullable<uPlot.Options['axes']> = [
       {
+        scale: 'x',
+        side: 2,
         grid: { show: true, stroke: 'var(--border)', width: 0.5 },
         ticks: { stroke: '#666', size: 4 },
         font: '10px "JetBrains Mono", monospace',
         stroke: '#888',
         gap: 6,
       },
-      {
-        side: 1,
-        grid: { show: true, stroke: 'var(--border)', width: 0.5 },
-        ticks: { stroke: '#666', size: 4 },
+    ];
+
+    sigs.forEach((signal, index) => {
+      const key = chartSignalKey(signal);
+      const scale = `signal:${key}`;
+      const color = signalColorMap().get(key) ?? '#888';
+      scales[scale] = { auto: true };
+      axes.push({
+        scale,
+        side: index % 2 === 0 ? 1 : 3,
+        grid: { show: false },
+        ticks: { stroke: color, size: 4 },
         font: '10px "JetBrains Mono", monospace',
-        stroke: '#888',
-        size: 60,
+        stroke: color,
+        size: 42,
         gap: 6,
-      },
-    ],
-    series: [
-      {},
-      ...sigs.map((s) => ({
-        label: `${s.signalName}${s.unit ? ` (${s.unit})` : ''}`,
-        stroke: signalColorMap().get(signalKey(s)),
-        width: 1.8,
-        fill: signalColorMap().get(signalKey(s)) + '14',
-        points: { show: false },
-        value: (_self: uPlot, rawValue: number | null) =>
-          rawValue == null ? '\u2014' : rawValue.toFixed(3) + (s.unit ? ` ${s.unit}` : ''),
-      })),
-    ],
-    plugins: [
-      {
-        hooks: {
-          init: (u: uPlot) => {
-            u.over.style.overflow = 'hidden';
-            const legendEl = u.root.querySelector('.u-legend');
-            if (legendEl) {
-              (legendEl as HTMLElement).style.padding = '2px 8px';
-              (legendEl as HTMLElement).style.fontSize = '11px';
-              (legendEl as HTMLElement).style.fontFamily = '"IBM Plex Sans", sans-serif';
-              (legendEl as HTMLElement).style.borderTop = '1px solid var(--border)';
-              (legendEl as HTMLElement).style.background = 'var(--bg-secondary)';
-            }
-          },
-          setCursor: (u: uPlot) => {
-            const idx = u.cursor.idx;
-            if (idx == null || idx < 0) {
-              setCursorInfo({ timestamp: null, values: [] });
-              return;
-            }
-            const d = u.data as uPlot.AlignedData;
-            const ts = d[0]?.[idx] ?? null;
-            const vals: (number | null)[] = [];
-            for (let i = 1; i < d.length; i++) {
-              vals.push(d[i]?.[idx] ?? null);
-            }
-            setCursorInfo({ timestamp: ts, values: vals });
-          },
-          setScale: (u: uPlot, key: string) => {
-            if (key !== 'x') return;
-            const { min, max } = u.scales.x;
-            if (min != null && max != null) void requestChartData(min, max);
-          },
+      });
+    });
+
+    return {
+      width: containerRef.clientWidth,
+      height: containerRef.clientHeight,
+      cursor: {
+        show: true,
+        drag: { x: true, y: false },
+        points: {
+          show: true,
+          size: 4.5,
+          width: 1.2,
+          stroke: (_u, seriesIdx) =>
+            (signalColorMap().get(chartSignalKey(sigs[seriesIdx - 1])) ?? '#888') + 'CC',
+          fill: (_u, seriesIdx) =>
+            (signalColorMap().get(chartSignalKey(sigs[seriesIdx - 1])) ?? '#888') + '33',
         },
       },
-    ],
-  });
+      legend: { show: true, live: false },
+      scales,
+      axes,
+      series: [
+        {},
+        ...sigs.map((signal) => {
+          const color = signalColorMap().get(chartSignalKey(signal)) ?? '#888';
+          return {
+            label: `CAN ${signal.busId + 1} ${signal.signalName}${signal.unit ? ` (${signal.unit})` : ''}`,
+            scale: `signal:${chartSignalKey(signal)}`,
+            stroke: color,
+            width: 1.8,
+            fill: color + '14',
+            points: { show: false },
+            spanGaps: true,
+            value: (_self: uPlot, rawValue: number | null) =>
+              rawValue == null ? '\u2014' : rawValue.toFixed(3) + (signal.unit ? ` ${signal.unit}` : ''),
+          };
+        }),
+      ],
+      plugins: [
+        {
+          hooks: {
+            init: (u: uPlot) => {
+              u.over.style.overflow = 'hidden';
+              const legendEl = u.root.querySelector('.u-legend');
+              if (legendEl) {
+                (legendEl as HTMLElement).style.padding = '2px 8px';
+                (legendEl as HTMLElement).style.fontSize = '11px';
+                (legendEl as HTMLElement).style.fontFamily = '"IBM Plex Sans", sans-serif';
+                (legendEl as HTMLElement).style.borderTop = '1px solid var(--border)';
+                (legendEl as HTMLElement).style.background = 'var(--bg-secondary)';
+              }
+            },
+            setCursor: (u: uPlot) => {
+              const idx = u.cursor.idx;
+              if (idx == null || idx < 0) {
+                setCursorInfo({ timestamp: null, values: [] });
+                return;
+              }
+              const d = u.data as uPlot.AlignedData;
+              const ts = d[0]?.[idx] ?? null;
+              const vals: (number | null)[] = [];
+              for (let i = 1; i < d.length; i++) {
+                vals.push(d[i]?.[idx] ?? null);
+              }
+              setCursorInfo({ timestamp: ts, values: vals });
+            },
+            setScale: (_u: uPlot, key: string) => {
+              if (key === 'x' && !programmaticScaleChange) userZoomedX = true;
+            },
+          },
+        },
+      ],
+    };
+  };
 
   let splitterRef!: HTMLDivElement;
   let dragging = false;
@@ -350,32 +356,36 @@ const SignalChart: Component<SignalChartProps> = (props) => {
 
   onMount(() => {
     createEffect(() => {
-      const duration = props.duration;
-      const signals = props.signals;
-      if (signals.length > 0) void requestChartData(0, duration > 0 ? duration : 1);
+      const sigs = visibleSignals();
+      const initialData = untrack(data);
+      clearPlot();
+      userZoomedX = false;
+      setCursorInfo({ timestamp: null, values: [] });
+      if (sigs.length > 0) {
+        programmaticScaleChange = true;
+        plot = new uPlot(buildOpts(sigs), initialData, containerRef);
+        programmaticScaleChange = false;
+      }
     });
 
     createEffect(() => {
       const d = data();
-      const sigs = visibleSignals();
-
-      if (sigs.length === 0) {
-        clearPlot();
-        return;
-      }
-
-      if (!d) {
-        if (plot) {
-          plot.destroy();
-          plot = null;
+      if (plot) {
+        const previousMin = plot.scales.x.min;
+        const previousMax = plot.scales.x.max;
+        const hasData = d[0].length > 0;
+        programmaticScaleChange = true;
+        plot.setData(d, true);
+        if (
+          hasData &&
+          userZoomedX &&
+          previousMin != null &&
+          previousMax != null
+        ) {
+          plot.setScale('x', { min: previousMin, max: previousMax });
         }
-        return;
-      }
-
-      if (!plot) {
-        plot = new uPlot(buildOpts(sigs), d, containerRef);
-      } else {
-        plot.setData(d, false);
+        if (!hasData) userZoomedX = false;
+        programmaticScaleChange = false;
         plot.setSize({ width: containerRef.clientWidth, height: containerRef.clientHeight });
       }
     });
@@ -385,8 +395,11 @@ const SignalChart: Component<SignalChartProps> = (props) => {
         plot.setSize({ width: containerRef.clientWidth, height: containerRef.clientHeight });
       }
     };
+    const resizeObserver = new ResizeObserver(onResize);
+    resizeObserver.observe(containerRef);
     window.addEventListener('resize', onResize);
     onCleanup(() => {
+      resizeObserver.disconnect();
       window.removeEventListener('resize', onResize);
       clearPlot();
     });
@@ -407,16 +420,31 @@ const SignalChart: Component<SignalChartProps> = (props) => {
         >
           <X size={15} strokeWidth={2} />
         </button>
-        <button class="signal-chart__tool-btn" onClick={() => props.onClearSignals?.()} title="清空信号列表">
+        <button
+          class="signal-chart__tool-btn"
+          disabled={props.signals.length === 0}
+          onClick={props.onClearSignals}
+          title="清空信号列表"
+        >
           <Trash2 size={14} strokeWidth={2} />
         </button>
 
         <div class="signal-chart__tool-separator" />
 
-        <button class="signal-chart__tool-btn" onClick={() => props.onMoveSignalUp?.()} title="上移">
+        <button
+          class="signal-chart__tool-btn"
+          disabled={selectedSignalIndex() <= 0}
+          onClick={() => moveSelectedSignal(-1)}
+          title="上移"
+        >
           <ArrowUp size={14} strokeWidth={2} />
         </button>
-        <button class="signal-chart__tool-btn" onClick={() => props.onMoveSignalDown?.()} title="下移">
+        <button
+          class="signal-chart__tool-btn"
+          disabled={selectedSignalIndex() < 0 || selectedSignalIndex() >= props.signals.length - 1}
+          onClick={() => moveSelectedSignal(1)}
+          title="下移"
+        >
           <ArrowDown size={14} strokeWidth={2} />
         </button>
 
@@ -441,8 +469,8 @@ const SignalChart: Component<SignalChartProps> = (props) => {
             <div class="signal-chart__sidebar-list">
               <For each={props.signals}>
                 {(s) => {
-                  const key = signalKey(s);
-                  const hidden = hiddenKeys().has(key);
+                  const key = chartSignalKey(s);
+                  const hidden = !s.visible;
                   const isSelected = key === selectedKey();
                   const lv = latestValues().get(key);
                   const color = signalColorMap().get(key);
@@ -464,7 +492,9 @@ const SignalChart: Component<SignalChartProps> = (props) => {
                           <Circle size={12} fill="currentColor" stroke="none" />
                         </span>
                         <span class="signal-chart__sig-name">{s.signalName}</span>
-                        <span class="signal-chart__sig-canid">{formatHex(s.canId)}</span>
+                        <span class="signal-chart__sig-canid">
+                          CAN {s.busId + 1} · {formatHex(s.canId)}
+                        </span>
                         <button
                           class="signal-chart__sig-eye"
                           onClick={(e) => toggleVisibility(e, key)}
@@ -514,6 +544,27 @@ const SignalChart: Component<SignalChartProps> = (props) => {
               <span class="signal-chart__empty-title">所有信号已隐藏</span>
             </div>
           )}
+          {visibleSignals().length > 0 && dataPointCount() === 0 && (
+            <div class="signal-chart__empty">
+              <svg
+                width="48"
+                height="48"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.5"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                class="signal-chart__empty-icon"
+              >
+                <polyline points="22 12 18 12 15 21 9 3 6 12 2 12" />
+              </svg>
+              <span class="signal-chart__empty-title">等待播放数据</span>
+              <span class="signal-chart__empty-desc">
+                播放报文后，所选信号将逐步绘制
+              </span>
+            </div>
+          )}
           {props.signals.length === 0 && (
             <div class="signal-chart__empty">
               <svg
@@ -529,9 +580,9 @@ const SignalChart: Component<SignalChartProps> = (props) => {
               >
                 <polyline points="22 12 18 12 15 21 9 3 6 12 2 12" />
               </svg>
-              <span class="signal-chart__empty-title">无信号数据</span>
+              <span class="signal-chart__empty-title">暂无信号</span>
               <span class="signal-chart__empty-desc">
-                在信号树中点击信号<br />将其添加到图表查看曲线
+                从信号树或“添加信号”中选择需要绘制的信号
               </span>
             </div>
           )}
@@ -561,9 +612,9 @@ const SignalChart: Component<SignalChartProps> = (props) => {
                       {i > 0 && <span class="signal-chart__status-label" style="margin: 0 6px;">|</span>}
                       <span
                         class="signal-chart__status-value"
-                        style={{ color: v != null ? signalColorMap().get(signalKey(s)) : undefined }}
+                        style={{ color: v != null ? signalColorMap().get(chartSignalKey(s)) : undefined }}
                       >
-                        {s.signalName}={v != null ? v.toFixed(3) : '\u2014'}
+                        CAN {s.busId + 1} {s.signalName}={v != null ? v.toFixed(3) : '\u2014'}
                         {s.unit && v != null ? ` ${s.unit}` : ''}
                       </span>
                     </>

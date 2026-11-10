@@ -1,5 +1,6 @@
 import { Component, createSignal } from 'solid-js';
 import type { DbcTreeInfo, DbcMessageInfo, ChartSignal } from '../types';
+import { chartSignalKey } from '../types';
 import { formatHex } from '../types';
 import './SignalTree.css';
 
@@ -18,7 +19,7 @@ const SignalTree: Component<SignalTreeProps> = (props) => {
   const [expanded, setExpanded] = createSignal<Set<string>>(new Set());
   const [search, setSearch] = createSignal('');
 
-  const messageKey = (msg: DbcMessageInfo) => `${msg.canId}:${msg.isExtended}`;
+  const messageKey = (msg: DbcMessageInfo) => `${msg.busId}:${msg.canId}:${msg.isExtended}`;
 
   const toggleMsg = (msg: DbcMessageInfo) => {
     const key = messageKey(msg);
@@ -57,12 +58,13 @@ const SignalTree: Component<SignalTreeProps> = (props) => {
     );
   }
 
-  const isChartSignal = (canId: number, isExtended: boolean, signalName: string) =>
+  const isChartSignal = (busId: number, canId: number, isExtended: boolean, signalName: string) =>
     props.chartSignals.some(s =>
-      s.canId === canId && s.isExtended === isExtended && s.signalName === signalName,
+      chartSignalKey(s) === chartSignalKey({ busId, canId, isExtended, signalName }),
     );
 
   const toggleSignalChart = (
+    busId: number,
     canId: number,
     isExtended: boolean,
     signalName: string,
@@ -71,12 +73,12 @@ const SignalTree: Component<SignalTreeProps> = (props) => {
     max: number | null,
   ) => {
     const existing = props.chartSignals.find(s =>
-      s.canId === canId && s.isExtended === isExtended && s.signalName === signalName,
+      chartSignalKey(s) === chartSignalKey({ busId, canId, isExtended, signalName }),
     );
     if (existing) {
       props.onRemoveSignal(existing);
     } else {
-      props.onSelectSignal({ canId, isExtended, signalName, unit, min, max, visible: true });
+      props.onSelectSignal({ busId, canId, isExtended, signalName, unit, min, max, visible: true });
     }
   };
 
@@ -158,14 +160,20 @@ const SignalTree: Component<SignalTreeProps> = (props) => {
                     </thead>
                     <tbody>
                       {msg.signals.map(sig => {
-                          const inChart = isChartSignal(msg.canId, msg.isExtended, sig.name);
+                          const inChart = isChartSignal(msg.busId, msg.canId, msg.isExtended, sig.name);
                           const chartIdx = props.chartSignals.findIndex(s =>
-                            s.canId === msg.canId && s.isExtended === msg.isExtended && s.signalName === sig.name,
+                            chartSignalKey(s) === chartSignalKey({
+                              busId: msg.busId,
+                              canId: msg.canId,
+                              isExtended: msg.isExtended,
+                              signalName: sig.name,
+                            }),
                           );
                           const color = chartIdx >= 0 ? COLORS[chartIdx % COLORS.length] : null;
                           return (
                         <tr
                           onClick={() => toggleSignalChart(
+                            msg.busId,
                             msg.canId,
                             msg.isExtended,
                             sig.name,
