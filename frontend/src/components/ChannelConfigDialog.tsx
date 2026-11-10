@@ -1,5 +1,5 @@
 import { Component, createMemo, createSignal, For, onCleanup, onMount, Show } from 'solid-js';
-import { ChevronDown, ChevronRight, CircleHelp, FileText, Network, Plus, Radio, Settings, Trash2 } from 'lucide-solid';
+import { ChevronDown, ChevronRight, CircleHelp, FileText, Grip, Link2, Link2Off, Network, Plus, Radio, Settings, Trash2 } from 'lucide-solid';
 import PanelSettingsWindow from './PanelSettingsWindow';
 import './ChannelConfigDialog.css';
 
@@ -40,11 +40,12 @@ const ChannelConfigDialog: Component<ChannelConfigDialogProps> = (props) => {
   const [error, setError] = createSignal('');
   const [draggedPath, setDraggedPath] = createSignal<string | null>(null);
   const [dropTargetPath, setDropTargetPath] = createSignal<string | null>(null);
-  const [selectedDbcPath, setSelectedDbcPath] = createSignal<string | null>(null);
   const dbcSlotRefs = new Map<string, HTMLButtonElement>();
-  let emptyDbcSlotRef: HTMLButtonElement | undefined;
+  let addDbcButtonRef: HTMLButtonElement | undefined;
+  let dbcPickerRootRef: HTMLDivElement | undefined;
   let helpRootRef: HTMLDivElement | undefined;
   let dragPointerId: number | null = null;
+  let dragSourcePath: string | null = null;
   let dragStartX = 0;
   let dragStartY = 0;
   let pointerDragging = false;
@@ -78,7 +79,6 @@ const ChannelConfigDialog: Component<ChannelConfigDialogProps> = (props) => {
     if (nextChannel === undefined) return;
     setChannels([...sortedChannels(), nextChannel]);
     setSelectedChannel(nextChannel);
-    setSelectedDbcPath(null);
     setResourcePickerOpen(false);
     setError('');
   };
@@ -86,14 +86,12 @@ const ChannelConfigDialog: Component<ChannelConfigDialogProps> = (props) => {
   const removeChannel = (channelId: number) => {
     if (bindings().some((binding) => binding.busId === channelId)) {
       setSelectedChannel(channelId);
-      setSelectedDbcPath(null);
       setError('该通道仍绑定 DBC，请先在右侧数据库区域解除绑定。');
       return;
     }
     setChannels(sortedChannels().filter((id) => id !== channelId));
     if (selectedChannel() === channelId) {
       setSelectedChannel(sortedChannels().find((id) => id !== channelId) ?? null);
-      setSelectedDbcPath(null);
     }
     setResourcePickerOpen(false);
     setError('');
@@ -106,14 +104,12 @@ const ChannelConfigDialog: Component<ChannelConfigDialogProps> = (props) => {
       ...bindings(),
       { busId, path },
     ]);
-    setSelectedDbcPath(path);
     setResourcePickerOpen(false);
     setError('');
     requestAnimationFrame(() => dbcSlotRefs.get(path)?.focus());
   };
 
-  const reorderDbc = (targetPath: string) => {
-    const sourcePath = draggedPath();
+  const reorderDbc = (sourcePath: string, targetPath: string) => {
     const busId = selectedChannel();
     if (!sourcePath || busId === null || sourcePath === targetPath) return;
 
@@ -137,20 +133,15 @@ const ChannelConfigDialog: Component<ChannelConfigDialogProps> = (props) => {
     const remaining = bindings().filter((binding) =>
       binding.busId !== target.busId || binding.path !== target.path,
     );
-    const nextPath = remaining.find((binding) => binding.busId === target.busId)?.path ?? null;
     setBindings(remaining);
-    setSelectedDbcPath(nextPath);
     setResourcePickerOpen(false);
     setError('');
-    requestAnimationFrame(() => {
-      if (nextPath) dbcSlotRefs.get(nextPath)?.focus();
-      else emptyDbcSlotRef?.focus();
-    });
+    requestAnimationFrame(() => addDbcButtonRef?.focus());
   };
 
-  const openResourcePicker = () => {
+  const toggleResourcePicker = () => {
     if (busy() || availableDbcs().length === 0) return;
-    setResourcePickerOpen(true);
+    setResourcePickerOpen(!resourcePickerOpen());
   };
 
   const openSettings = () => {
@@ -172,19 +163,24 @@ const ChannelConfigDialog: Component<ChannelConfigDialogProps> = (props) => {
         setHelpPinned(false);
         setHelpOpen(false);
       }
+      if (dbcPickerRootRef && !dbcPickerRootRef.contains(event.target as Node)) {
+        setResourcePickerOpen(false);
+      }
     };
     const resetPointerDrag = () => {
       dragPointerId = null;
+      dragSourcePath = null;
       pointerDragging = false;
       setDraggedPath(null);
       setDropTargetPath(null);
     };
     const handlePointerMove = (event: PointerEvent) => {
-      if (event.pointerId !== dragPointerId || !draggedPath()) return;
+      if (event.pointerId !== dragPointerId || !dragSourcePath) return;
       if (!pointerDragging) {
         const distance = Math.hypot(event.clientX - dragStartX, event.clientY - dragStartY);
         if (distance < 5) return;
         pointerDragging = true;
+        setDraggedPath(dragSourcePath);
       }
 
       event.preventDefault();
@@ -198,7 +194,7 @@ const ChannelConfigDialog: Component<ChannelConfigDialogProps> = (props) => {
         const target = document.elementFromPoint(event.clientX, event.clientY)
           ?.closest<HTMLElement>('.channel-config__dbc-row[data-dbc-path]');
         const targetPath = target?.dataset.dbcPath;
-        if (targetPath) reorderDbc(targetPath);
+        if (targetPath && dragSourcePath) reorderDbc(dragSourcePath, targetPath);
       }
       resetPointerDrag();
     };
@@ -302,7 +298,6 @@ const ChannelConfigDialog: Component<ChannelConfigDialogProps> = (props) => {
                         aria-current={selectedChannel() === channelId ? 'true' : undefined}
                         onClick={() => {
                           setSelectedChannel(channelId);
-                          setSelectedDbcPath(null);
                           setResourcePickerOpen(false);
                           setError('');
                         }}
@@ -406,7 +401,7 @@ const ChannelConfigDialog: Component<ChannelConfigDialogProps> = (props) => {
                           class="channel-config__help-popover"
                           role="tooltip"
                         >
-                          管理当前通道绑定的 DBC。点击空槽添加，拖动槽位调整顺序；选中槽位后按 Delete 或 Backspace 解除绑定。
+                          管理当前通道绑定的 DBC。点击添加按钮绑定文件；拖动手柄调整顺序，点击解绑图标移除。
                         </div>
                       </Show>
                     </div>
@@ -416,45 +411,22 @@ const ChannelConfigDialog: Component<ChannelConfigDialogProps> = (props) => {
                     <div class="channel-config__tree-children" role="group">
                       <div
                         class="channel-config__dbc-slot"
+                        ref={(element) => { dbcPickerRootRef = element; }}
                         role="group"
                         aria-label="当前通道 DBC 绑定"
                       >
-                        <For each={selectedBindings()}>
+                        <div class="channel-config__dbc-list" role="list">
+                          <For each={selectedBindings()}>
                           {(binding, index) => (
-                            <button
-                              type="button"
+                            <div
                               class="channel-config__dbc-row"
                               classList={{
                                 'channel-config__dbc-row--dragging': draggedPath() === binding.path,
-                                'channel-config__dbc-row--selected': selectedDbcPath() === binding.path,
                                 'channel-config__dbc-row--drop-target': dropTargetPath() === binding.path
                                   && draggedPath() !== binding.path,
                               }}
                               data-dbc-path={binding.path}
-                              ref={(element) => dbcSlotRefs.set(binding.path, element)}
-                              aria-pressed={selectedDbcPath() === binding.path}
-                              aria-label={`${fileName(binding.path)}，已绑定。选中后按 Delete 解除绑定`}
-                              disabled={busy()}
-                              onClick={(event) => {
-                                setSelectedDbcPath(binding.path);
-                                event.currentTarget.focus();
-                              }}
-                              onFocus={() => setSelectedDbcPath(binding.path)}
-                              onKeyDown={(event) => {
-                                if (event.key !== 'Delete' && event.key !== 'Backspace') return;
-                                event.preventDefault();
-                                event.stopPropagation();
-                                if (!busy()) removeDbc(binding);
-                              }}
-                              onPointerDown={(event) => {
-                                if (busy() || event.button !== 0) return;
-                                setDraggedPath(binding.path);
-                                setSelectedDbcPath(binding.path);
-                                dragPointerId = event.pointerId;
-                                dragStartX = event.clientX;
-                                dragStartY = event.clientY;
-                                pointerDragging = false;
-                              }}
+                              role="listitem"
                             >
                               <span class="channel-config__dbc-index" aria-hidden="true">
                                 {String(index() + 1).padStart(2, '0')}
@@ -463,45 +435,95 @@ const ChannelConfigDialog: Component<ChannelConfigDialogProps> = (props) => {
                                 <FileText size={15} />
                                 <span>{fileName(binding.path)}</span>
                               </span>
-                            </button>
+                              <button
+                                type="button"
+                                class="channel-config__dbc-action channel-config__dbc-action--drag"
+                                ref={(element) => dbcSlotRefs.set(binding.path, element)}
+                                aria-label={`拖动 ${fileName(binding.path)} 调整顺序`}
+                                title="拖动调整顺序"
+                                disabled={busy()}
+                                onPointerDown={(event) => {
+                                  if (busy() || event.button !== 0) return;
+                                  dragSourcePath = binding.path;
+                                  dragPointerId = event.pointerId;
+                                  dragStartX = event.clientX;
+                                  dragStartY = event.clientY;
+                                  pointerDragging = false;
+                                }}
+                                onKeyDown={(event) => {
+                                  if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
+                                  event.preventDefault();
+                                  const nextIndex = index() + (event.key === 'ArrowUp' ? -1 : 1);
+                                  const target = selectedBindings()[nextIndex];
+                                  if (target) {
+                                    reorderDbc(binding.path, target.path);
+                                    requestAnimationFrame(() => dbcSlotRefs.get(binding.path)?.focus());
+                                  }
+                                }}
+                              >
+                                <Grip size={14} />
+                              </button>
+                              <button
+                                type="button"
+                                class="channel-config__dbc-action channel-config__dbc-action--remove"
+                                aria-label={`解除绑定 ${fileName(binding.path)}`}
+                                title="解除绑定"
+                                disabled={busy()}
+                                onClick={(event) => {
+                                  event.stopPropagation();
+                                  removeDbc(binding);
+                                }}
+                              >
+                                <Link2Off size={14} />
+                              </button>
+                            </div>
                           )}
-                        </For>
-                        <button
-                          type="button"
-                          class="channel-config__dbc-row channel-config__dbc-row--empty"
-                          ref={(element) => { emptyDbcSlotRef = element; }}
-                          onClick={openResourcePicker}
-                          disabled={busy() || availableDbcs().length === 0}
-                        >
-                          {availableDbcs().length > 0 ? '选择 DBC…' : '暂无可添加的 DBC'}
-                        </button>
-                      </div>
-                      <Show when={resourcePickerOpen() && availableDbcs().length > 0}>
-                        <div
-                          class="channel-config__resource-picker"
-                          role="group"
-                          aria-label="选择 DBC 资源"
-                        >
-                          <div class="channel-config__resource-picker-heading">选择已导入的 DBC</div>
-                          <ul>
-                            <For each={availableDbcs()}>
-                              {(path) => (
-                                <li>
-                                  <button
-                                    type="button"
-                                    class="channel-config__resource-option"
-                                    onClick={() => attachDbc(path)}
-                                    disabled={busy()}
-                                  >
-                                    <FileText size={14} />
-                                    <span title={path}>{fileName(path)}</span>
-                                  </button>
-                                </li>
-                              )}
-                            </For>
-                          </ul>
+                          </For>
                         </div>
-                      </Show>
+                        <div
+                          class="channel-config__dbc-add-row"
+                          title={availableDbcs().length === 0 ? '暂无可绑定的 DBC' : undefined}
+                        >
+                          <button
+                            type="button"
+                            class="channel-config__dbc-add"
+                            ref={(element) => { addDbcButtonRef = element; }}
+                            onClick={toggleResourcePicker}
+                            disabled={busy() || availableDbcs().length === 0}
+                            aria-label="绑定 DBC"
+                            aria-expanded={resourcePickerOpen()}
+                            title={availableDbcs().length === 0 ? '暂无可绑定的 DBC' : '绑定 DBC'}
+                          >
+                            <Link2 size={14} />
+                          </button>
+                        </div>
+                        <Show when={resourcePickerOpen() && availableDbcs().length > 0}>
+                          <div
+                            class="channel-config__resource-picker"
+                            role="group"
+                            aria-label="选择 DBC 资源"
+                          >
+                            <div class="channel-config__resource-picker-heading">选择已导入的 DBC</div>
+                            <ul>
+                              <For each={availableDbcs()}>
+                                {(path) => (
+                                  <li>
+                                    <button
+                                      type="button"
+                                      class="channel-config__resource-option"
+                                      onClick={() => attachDbc(path)}
+                                      disabled={busy()}
+                                    >
+                                      <FileText size={14} />
+                                      <span title={path}>{fileName(path)}</span>
+                                    </button>
+                                  </li>
+                                )}
+                              </For>
+                            </ul>
+                          </div>
+                        </Show>
+                      </div>
                     </div>
                   </Show>
                 </div>
