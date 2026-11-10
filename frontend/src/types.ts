@@ -232,6 +232,7 @@ export interface ProjectInfo {
   dbcConflictPolicy: 'lastWins' | 'firstWins';
   dbcResources: string[];
   channelIds: number[];
+  disabledChannelIds: number[];
   channelMappings: FileChannelMapping[];
   lastPosition: number;
   filters: FilterConfigJson;

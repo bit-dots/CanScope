@@ -47,6 +47,8 @@ interface DbcDetail {
 interface DatabaseManagerProps {
   mode?: 'dialog' | 'panel';
   channelIds: number[];
+  disabledChannelIds: number[];
+  dbcConflictPolicy: 'lastWins' | 'firstWins';
   initialBindings: { busId: number; path: string }[];
   initialResources: string[];
   onConfirm: (entries: DatabaseEntry[]) => void;
@@ -218,15 +220,15 @@ const DatabaseManagerDialog: Component<DatabaseManagerProps> = (props) => {
     const ids = selectedIds();
     if (ids.size === 0) return;
     const selected = entries().filter((e) => ids.has(e.id));
-    for (const entry of selected) {
-      if (entry.type === 'dbc') {
-        for (const busId of entry.busIds) {
-          try {
-            await invoke('load_dbc', { path: entry.path, busId });
-          } catch (e) {
-            console.error('Failed to refresh DBC:', entry.name, busId, e);
-          }
-        }
+    if (selected.some((entry) => entry.type === 'dbc')) {
+      try {
+        await invoke('reload_all_dbc', {
+          bindings: props.initialBindings,
+          conflictPolicy: props.dbcConflictPolicy,
+          disabledChannelIds: props.disabledChannelIds,
+        });
+      } catch (e) {
+        console.error('Failed to refresh DBC bindings:', e);
       }
     }
     clearSelection();

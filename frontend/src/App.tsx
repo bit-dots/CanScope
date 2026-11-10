@@ -1004,15 +1004,25 @@ function App() {
 
   const handleApplyChannelConfig = async (
     channelIds: number[],
+    disabledChannelIds: number[],
     dbcBindings: { busId: number; path: string }[],
     dbcConflictPolicy: ProjectInfo['dbcConflictPolicy'],
   ) => {
-    await invoke('reload_all_dbc', { bindings: dbcBindings, conflictPolicy: dbcConflictPolicy });
+    await invoke('reload_all_dbc', {
+      bindings: dbcBindings,
+      conflictPolicy: dbcConflictPolicy,
+      disabledChannelIds,
+    });
     const tree: DbcTreeInfo | null = await invoke('get_dbc_info');
-    await invoke('update_project_state', { channelIds, dbcBindings, dbcConflictPolicy });
+    await invoke('update_project_state', {
+      channelIds,
+      disabledChannelIds,
+      dbcBindings,
+      dbcConflictPolicy,
+    });
     setDbcTree(tree);
     setProject((previous) => previous
-      ? { ...previous, channelIds, dbcBindings, dbcConflictPolicy }
+      ? { ...previous, channelIds, disabledChannelIds, dbcBindings, dbcConflictPolicy }
       : previous);
   };
 
@@ -1035,6 +1045,7 @@ function App() {
       await invoke('reload_all_dbc', {
         bindings,
         conflictPolicy: project()?.dbcConflictPolicy ?? 'lastWins',
+        disabledChannelIds: project()?.disabledChannelIds ?? [],
       });
       const tree: DbcTreeInfo | null = await invoke('get_dbc_info');
       setDbcTree(tree);
@@ -1614,7 +1625,9 @@ function App() {
                         signals={chartSignals()}
                         duration={metadata()?.totalDuration ?? 0}
                         onQueryChartData={queryChartData}
-                        dbcBindings={project()?.dbcBindings ?? []}
+                        dbcBindings={(project()?.dbcBindings ?? []).filter((binding) =>
+                          !(project()?.disabledChannelIds ?? []).includes(binding.busId),
+                        )}
                         onRemoveSignal={handleRemoveSignal}
                         onAddSignals={handleAddSignals}
                       />
@@ -1798,6 +1811,7 @@ function App() {
       {showChannelConfig() && project() && (
         <ChannelConfigDialog
           channelIds={project()!.channelIds}
+          disabledChannelIds={project()!.disabledChannelIds}
           dbcBindings={project()!.dbcBindings}
           dbcConflictPolicy={project()!.dbcConflictPolicy}
           dbcResources={project()!.dbcResources}
@@ -1808,6 +1822,8 @@ function App() {
       {showDatabaseManager() && (
         <DatabaseManagerDialog
           channelIds={project()?.channelIds ?? []}
+          disabledChannelIds={project()?.disabledChannelIds ?? []}
+          dbcConflictPolicy={project()?.dbcConflictPolicy ?? 'lastWins'}
           initialBindings={project()?.dbcBindings ?? []}
           initialResources={project()?.dbcResources ?? []}
           onConfirm={handleDatabaseManagerConfirm}

@@ -119,6 +119,34 @@
   color: var(--text-primary);
 }
 
+.channel-config__channel-enable {
+  display: inline-flex;
+  width: 26px;
+  height: 28px;
+  flex: 0 0 26px;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.channel-config__channel-enable input {
+  width: 13px;
+  height: 13px;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.channel-config__channel-enable input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.channel-config__channel-enable input:disabled {
+  cursor: not-allowed;
+}
+
 .channel-config__delete-channel {
   display: inline-flex;
   width: 27px;

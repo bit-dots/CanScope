@@ -10,11 +10,13 @@ interface ChannelBinding {
 
 interface ChannelConfigDialogProps {
   channelIds: number[];
+  disabledChannelIds: number[];
   dbcBindings: ChannelBinding[];
   dbcResources: string[];
   dbcConflictPolicy: 'lastWins' | 'firstWins';
   onApply: (
     channelIds: number[],
+    disabledChannelIds: number[],
     dbcBindings: ChannelBinding[],
     dbcConflictPolicy: 'lastWins' | 'firstWins',
   ) => Promise<void>;
@@ -25,6 +27,7 @@ const CHANNEL_COUNT = 16;
 
 const ChannelConfigDialog: Component<ChannelConfigDialogProps> = (props) => {
   const [channels, setChannels] = createSignal([...props.channelIds].sort((a, b) => a - b));
+  const [disabledChannels, setDisabledChannels] = createSignal([...props.disabledChannelIds]);
   const [bindings, setBindings] = createSignal(props.dbcBindings.map((binding) => ({ ...binding })));
   const [conflictPolicy, setConflictPolicy] = createSignal(props.dbcConflictPolicy);
   const [selectedChannel, setSelectedChannel] = createSignal<number | null>(
@@ -51,6 +54,11 @@ const ChannelConfigDialog: Component<ChannelConfigDialogProps> = (props) => {
   let pointerDragging = false;
 
   const sortedChannels = createMemo(() => [...new Set(channels())].sort((a, b) => a - b));
+  const sortedDisabledChannels = createMemo(() =>
+    [...new Set(disabledChannels())]
+      .filter((channelId) => channels().includes(channelId))
+      .sort((a, b) => a - b),
+  );
   const selectedBindings = createMemo(() =>
     bindings().filter((binding) => binding.busId === selectedChannel()),
   );
@@ -65,6 +73,7 @@ const ChannelConfigDialog: Component<ChannelConfigDialogProps> = (props) => {
   });
   const changed = createMemo(() =>
     JSON.stringify(sortedChannels()) !== JSON.stringify([...props.channelIds].sort((a, b) => a - b))
+    || JSON.stringify(sortedDisabledChannels()) !== JSON.stringify([...props.disabledChannelIds].sort((a, b) => a - b))
     || JSON.stringify(bindings()) !== JSON.stringify(props.dbcBindings)
     || conflictPolicy() !== props.dbcConflictPolicy,
   );
@@ -83,6 +92,12 @@ const ChannelConfigDialog: Component<ChannelConfigDialogProps> = (props) => {
     setError('');
   };
 
+  const setChannelEnabled = (channelId: number, enabled: boolean) => {
+    setDisabledChannels((current) => enabled
+      ? current.filter((id) => id !== channelId)
+      : [...new Set([...current, channelId])].sort((a, b) => a - b));
+  };
+
   const removeChannel = (channelId: number) => {
     if (bindings().some((binding) => binding.busId === channelId)) {
       setSelectedChannel(channelId);
@@ -90,6 +105,7 @@ const ChannelConfigDialog: Component<ChannelConfigDialogProps> = (props) => {
       return;
     }
     setChannels(sortedChannels().filter((id) => id !== channelId));
+    setDisabledChannels((current) => current.filter((id) => id !== channelId));
     if (selectedChannel() === channelId) {
       setSelectedChannel(sortedChannels().find((id) => id !== channelId) ?? null);
     }
@@ -217,7 +233,7 @@ const ChannelConfigDialog: Component<ChannelConfigDialogProps> = (props) => {
     setBusy(true);
     setError('');
     try {
-      await props.onApply(sortedChannels(), bindings(), conflictPolicy());
+      await props.onApply(sortedChannels(), sortedDisabledChannels(), bindings(), conflictPolicy());
       if (closeAfterApply) props.onClose();
     } catch (reason) {
       setError(`保存通道配置失败：${String(reason)}`);
@@ -292,6 +308,19 @@ const ChannelConfigDialog: Component<ChannelConfigDialogProps> = (props) => {
                       class="channel-config__channel-row"
                       classList={{ 'channel-config__channel-row--selected': selectedChannel() === channelId }}
                     >
+                      <label
+                        class="channel-config__channel-enable"
+                        title={sortedDisabledChannels().includes(channelId) ? '不参与 DBC 解析' : '参与 DBC 解析'}
+                        onClick={(event) => event.stopPropagation()}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={!sortedDisabledChannels().includes(channelId)}
+                          onChange={(event) => setChannelEnabled(channelId, event.currentTarget.checked)}
+                          disabled={busy()}
+                          aria-label={`CAN ${channelId + 1} 参与 DBC 解析`}
+                        />
+                      </label>
                       <button
                         type="button"
                         class="channel-config__channel"

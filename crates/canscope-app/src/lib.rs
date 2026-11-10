@@ -119,6 +119,8 @@ struct ProjectConfig {
     #[serde(default)]
     channel_ids: Vec<u8>,
     #[serde(default)]
+    disabled_channel_ids: Vec<u8>,
+    #[serde(default)]
     channel_mappings: Vec<FileChannelMapping>,
     last_position: f64,
     filters: FilterConfigJson,
@@ -692,13 +694,25 @@ fn frame_to_info(f: &PlaybackFrame) -> FrameInfo {
 fn reload_all_dbc(
     bindings: Vec<DbcBinding>,
     conflict_policy: DbcConflictPolicy,
+    disabled_channel_ids: Vec<u8>,
     state: State<AppState>,
 ) -> Result<String, String> {
+    if disabled_channel_ids
+        .iter()
+        .any(|channel_id| *channel_id >= 16)
+        || bindings.iter().any(|binding| binding.bus_id >= 16)
+    {
+        return Err("Logical channel index must be between 0 and 15".into());
+    }
+
     let mut new_map: HashMap<u8, Dbc> = HashMap::new();
     let mut loaded = 0usize;
     let mut failed = Vec::new();
 
     for binding in &bindings {
+        if disabled_channel_ids.contains(&binding.bus_id) {
+            continue;
+        }
         match canscope_dbc::parse_dbc(&PathBuf::from(&binding.path)) {
             Ok(dbc) => {
                 if let Some(existing) = new_map.get_mut(&binding.bus_id) {
@@ -726,21 +740,6 @@ fn reload_all_dbc(
     let mut dbc_map = state.dbc_map.lock().map_err(|e| e.to_string())?;
     *dbc_map = new_map;
     Ok(format!("Loaded {} DBC file(s)", loaded))
-}
-
-#[tauri::command]
-fn load_dbc(path: String, bus_id: u8, state: State<AppState>) -> Result<String, String> {
-    let dbc = canscope_dbc::parse_dbc(&PathBuf::from(&path)).map_err(|e| e.to_string())?;
-    let msg_count = dbc.messages.len();
-    let signal_count: usize = dbc.messages.iter().map(|m| m.signals.len()).sum();
-
-    let mut dbc_map = state.dbc_map.lock().map_err(|e| e.to_string())?;
-    dbc_map.insert(bus_id, dbc);
-
-    Ok(format!(
-        "Loaded DBC for channel {}: {} messages, {} signals",
-        bus_id, msg_count, signal_count
-    ))
 }
 
 #[tauri::command]
@@ -2042,6 +2041,7 @@ struct ProjectInfo {
     dbc_conflict_policy: DbcConflictPolicy,
     dbc_resources: Vec<String>,
     channel_ids: Vec<u8>,
+    disabled_channel_ids: Vec<u8>,
     channel_mappings: Vec<FileChannelMapping>,
     last_position: f64,
     filters: FilterConfigJson,
@@ -2084,6 +2084,7 @@ fn create_project(
         dbc_conflict_policy: DbcConflictPolicy::default(),
         dbc_resources: Vec::new(),
         channel_ids: Vec::new(),
+        disabled_channel_ids: Vec::new(),
         channel_mappings: Vec::new(),
         last_position: 0.0,
         filters: FilterConfigJson::default(),
@@ -2120,6 +2121,7 @@ fn create_project(
         dbc_conflict_policy: project.dbc_conflict_policy,
         dbc_resources: project.dbc_resources,
         channel_ids: project.channel_ids,
+        disabled_channel_ids: project.disabled_channel_ids,
         channel_mappings: project.channel_mappings,
         last_position: project.last_position,
         filters: project.filters,
@@ -2147,6 +2149,7 @@ fn create_project_as(
         dbc_conflict_policy: DbcConflictPolicy::default(),
         dbc_resources: Vec::new(),
         channel_ids: Vec::new(),
+        disabled_channel_ids: Vec::new(),
         channel_mappings: Vec::new(),
         last_position: 0.0,
         filters: FilterConfigJson::default(),
@@ -2217,6 +2220,7 @@ fn create_project_as(
         dbc_conflict_policy: project.dbc_conflict_policy,
         dbc_resources: project.dbc_resources,
         channel_ids: project.channel_ids,
+        disabled_channel_ids: project.disabled_channel_ids,
         channel_mappings: project.channel_mappings,
         last_position: project.last_position,
         filters: project.filters,
@@ -2238,6 +2242,11 @@ fn normalize_project_channels(project: &mut ProjectConfig) {
     }
     project.channel_ids.sort_unstable();
     project.channel_ids.dedup();
+    project
+        .disabled_channel_ids
+        .retain(|channel_id| project.channel_ids.contains(channel_id));
+    project.disabled_channel_ids.sort_unstable();
+    project.disabled_channel_ids.dedup();
 }
 
 fn normalize_project_dbc_resources(project: &mut ProjectConfig) {
@@ -2379,6 +2388,9 @@ fn open_project(
 
     let mut next_dbc_map: HashMap<u8, Dbc> = HashMap::new();
     for binding in &project.dbc_bindings {
+        if project.disabled_channel_ids.contains(&binding.bus_id) {
+            continue;
+        }
         let dbc_path = PathBuf::from(&binding.path);
         if dbc_path.exists() {
             if let Ok(dbc) = canscope_dbc::parse_dbc(&dbc_path) {
@@ -2427,6 +2439,7 @@ fn open_project(
         dbc_conflict_policy: project_clone.dbc_conflict_policy,
         dbc_resources: project_clone.dbc_resources,
         channel_ids: project_clone.channel_ids,
+        disabled_channel_ids: project_clone.disabled_channel_ids,
         channel_mappings: project_clone.channel_mappings,
         last_position: project_clone.last_position,
         filters: project_clone.filters,
@@ -2466,6 +2479,7 @@ fn update_project_state(
     ui_layout: Option<UiLayoutJson>,
     last_position: Option<f64>,
     channel_ids: Option<Vec<u8>>,
+    disabled_channel_ids: Option<Vec<u8>>,
     dbc_bindings: Option<Vec<DbcBinding>>,
     dbc_conflict_policy: Option<DbcConflictPolicy>,
     dbc_resources: Option<Vec<String>>,
@@ -2473,6 +2487,9 @@ fn update_project_state(
     if channel_ids
         .as_ref()
         .is_some_and(|channels| channels.iter().any(|channel_id| *channel_id >= 16))
+        || disabled_channel_ids
+            .as_ref()
+            .is_some_and(|channels| channels.iter().any(|channel_id| *channel_id >= 16))
         || dbc_bindings
             .as_ref()
             .is_some_and(|bindings| bindings.iter().any(|binding| binding.bus_id >= 16))
@@ -2498,6 +2515,16 @@ fn update_project_state(
             channels.sort_unstable();
             channels.dedup();
             project.channel_ids = channels;
+        }
+        if let Some(mut channels) = disabled_channel_ids {
+            channels.retain(|channel_id| project.channel_ids.contains(channel_id));
+            channels.sort_unstable();
+            channels.dedup();
+            project.disabled_channel_ids = channels;
+        } else {
+            project
+                .disabled_channel_ids
+                .retain(|channel_id| project.channel_ids.contains(channel_id));
         }
         if let Some(bindings) = dbc_bindings {
             project.dbc_bindings = bindings;
@@ -2655,7 +2682,6 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             reload_all_dbc,
-            load_dbc,
             get_dbc_info,
             get_dbc_detail,
             get_batch,
@@ -2791,6 +2817,7 @@ mod tests {
         .unwrap();
         assert!(legacy_project.channel_mappings.is_empty());
         assert!(legacy_project.channel_ids.is_empty());
+        assert!(legacy_project.disabled_channel_ids.is_empty());
         assert_eq!(
             legacy_project.dbc_conflict_policy,
             DbcConflictPolicy::LastWins
@@ -2808,6 +2835,7 @@ mod tests {
                 { "busId": 0, "path": "body.dbc" },
                 { "busId": 2, "path": "extra.dbc" }
             ],
+            "disabledChannelIds": [2, 15],
             "channelMappings": [],
             "lastPosition": 0,
             "filters": { "canId": "", "timeStart": "", "timeEnd": "" },
@@ -2822,6 +2850,7 @@ mod tests {
         normalize_project_dbc_resources(&mut project);
 
         assert_eq!(project.channel_ids, vec![0, 2]);
+        assert_eq!(project.disabled_channel_ids, vec![2]);
         assert_eq!(
             project.dbc_resources,
             vec!["body.dbc", "extra.dbc", "powertrain.dbc"]
