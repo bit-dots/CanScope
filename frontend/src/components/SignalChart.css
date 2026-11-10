@@ -308,6 +308,7 @@
   align-items: center;
   gap: 16px;
   overflow: hidden;
+  min-width: 0;
 }
 
 .signal-chart__statusbar-right {
@@ -328,9 +329,17 @@
   color: var(--text-secondary);
 }
 
+.signal-chart__status-signal {
+  display: inline-block;
+  max-width: 24vw;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .signal-chart__status-value {
   color: var(--text-primary);
   font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
 }
 
 .signal-chart__status-value--accent {

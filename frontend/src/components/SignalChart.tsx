@@ -30,9 +30,9 @@ interface SignalChartProps {
   onMoveSignalDown: (s: ChartSignal) => void;
 }
 
-interface CursorInfo {
+interface CursorCoordinates {
   timestamp: number | null;
-  values: (number | null)[];
+  value: number | null;
 }
 
 interface LatestValue {
@@ -120,7 +120,10 @@ const SignalChart: Component<SignalChartProps> = (props) => {
   let containerRef!: HTMLDivElement;
   let plot: uPlot | null = null;
 
-  const [cursorInfo, setCursorInfo] = createSignal<CursorInfo>({ timestamp: null, values: [] });
+  const [cursorCoordinates, setCursorCoordinates] = createSignal<CursorCoordinates>({
+    timestamp: null,
+    value: null,
+  });
   const [showAddDialog, setShowAddDialog] = createSignal(false);
   const [selectedKey, setSelectedKey] = createSignal<string | null>(null);
   const [sidebarWidth, setSidebarWidth] = createSignal(220);
@@ -131,6 +134,29 @@ const SignalChart: Component<SignalChartProps> = (props) => {
   const visibleSignals = createMemo(() =>
     props.signals.filter(s => s.visible)
   );
+  const selectedSignal = createMemo(() =>
+    props.signals.find((signal) => chartSignalKey(signal) === selectedKey()) ?? null,
+  );
+
+  const updateCursorCoordinates = (u: uPlot) => {
+    const { left, top } = u.cursor;
+    if (left == null || top == null) {
+      setCursorCoordinates({ timestamp: null, value: null });
+      return;
+    }
+
+    const signal = selectedSignal();
+    const scale = signal ? `signal:${chartSignalKey(signal)}` : null;
+    const value = signal?.visible && scale && visibleSignals().some(
+      (item) => chartSignalKey(item) === chartSignalKey(signal),
+    )
+      ? u.posToVal(top, scale)
+      : null;
+    setCursorCoordinates({
+      timestamp: u.posToVal(left, 'x'),
+      value: value !== undefined && Number.isFinite(value) ? value : null,
+    });
+  };
 
   const signalColorMap = createMemo(() => {
     const hues = deconflictHues(props.signals);
@@ -298,18 +324,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
               }
             },
             setCursor: (u: uPlot) => {
-              const idx = u.cursor.idx;
-              if (idx == null || idx < 0) {
-                setCursorInfo({ timestamp: null, values: [] });
-                return;
-              }
-              const d = u.data as uPlot.AlignedData;
-              const ts = d[0]?.[idx] ?? null;
-              const vals: (number | null)[] = [];
-              for (let i = 1; i < d.length; i++) {
-                vals.push(d[i]?.[idx] ?? null);
-              }
-              setCursorInfo({ timestamp: ts, values: vals });
+              updateCursorCoordinates(u);
             },
             setScale: (_u: uPlot, key: string) => {
               if (key === 'x' && !programmaticScaleChange) userZoomedX = true;
@@ -351,11 +366,16 @@ const SignalChart: Component<SignalChartProps> = (props) => {
 
   onMount(() => {
     createEffect(() => {
+      selectedSignal();
+      if (plot) updateCursorCoordinates(plot);
+    });
+
+    createEffect(() => {
       const sigs = visibleSignals();
       const initialData = untrack(data);
       clearPlot();
       userZoomedX = false;
-      setCursorInfo({ timestamp: null, values: [] });
+      setCursorCoordinates({ timestamp: null, value: null });
       if (sigs.length > 0) {
         programmaticScaleChange = true;
         plot = new uPlot(buildOpts(sigs), initialData, containerRef);
@@ -592,35 +612,35 @@ const SignalChart: Component<SignalChartProps> = (props) => {
       <div class="signal-chart__statusbar">
         <div class="signal-chart__statusbar-left">
           <div class="signal-chart__status-item">
-            <span class="signal-chart__status-label">光标:</span>
+            <span class="signal-chart__status-label">X:</span>
             <span class="signal-chart__status-value">
-              {cursorInfo().timestamp != null
-                ? formatTimeDelta(cursorInfo().timestamp!)
+              {cursorCoordinates().timestamp != null
+                ? formatTimeDelta(cursorCoordinates().timestamp!)
                 : '\u2014'}
             </span>
           </div>
           <div class="signal-chart__status-divider" />
-          {visibleSignals().length > 0 &&
-            cursorInfo().values.length > 0 &&
-            cursorInfo().timestamp != null && (
-              <div class="signal-chart__status-item">
-                {visibleSignals().map((s, i) => {
-                  const v = cursorInfo().values[i];
-                  return (
-                    <>
-                      {i > 0 && <span class="signal-chart__status-label" style="margin: 0 6px;">|</span>}
-                      <span
-                        class="signal-chart__status-value"
-                        style={{ color: v != null ? signalColorMap().get(chartSignalKey(s)) : undefined }}
-                      >
-                        CAN {s.busId + 1} {s.signalName}={v != null ? v.toFixed(3) : '\u2014'}
-                        {s.unit && v != null ? ` ${s.unit}` : ''}
-                      </span>
-                    </>
-                  );
-                })}
-              </div>
+          <div class="signal-chart__status-item">
+            <span class="signal-chart__status-label">Y:</span>
+            {selectedSignal() ? (
+              <>
+                <span
+                  class="signal-chart__status-label signal-chart__status-signal"
+                  style={{ color: signalColorMap().get(chartSignalKey(selectedSignal()!)) }}
+                  title={`CAN ${selectedSignal()!.busId + 1} ${selectedSignal()!.signalName}`}
+                >
+                  CAN {selectedSignal()!.busId + 1} {selectedSignal()!.signalName}
+                </span>
+                <span class="signal-chart__status-value">
+                  {cursorCoordinates().value != null
+                    ? `${cursorCoordinates().value!.toFixed(3)}${selectedSignal()!.unit ? ` ${selectedSignal()!.unit}` : ''}`
+                    : selectedSignal()!.visible ? '\u2014' : '请先显示所选信号'}
+                </span>
+              </>
+            ) : (
+              <span class="signal-chart__status-label">请先选择信号</span>
             )}
+          </div>
         </div>
         <div class="signal-chart__statusbar-right">
           <div class="signal-chart__status-item">
