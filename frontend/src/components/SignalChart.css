@@ -28,6 +28,16 @@
   gap: 6px;
 }
 
+.signal-chart__cache-warning {
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border);
+  background: var(--warning-bg, rgba(220, 150, 40, 0.12));
+  color: var(--warning-text, var(--text-primary));
+  font-size: 11px;
+  line-height: 1.4;
+  flex-shrink: 0;
+}
+
 .signal-chart__tool-separator {
   width: 1px;
   height: 18px;

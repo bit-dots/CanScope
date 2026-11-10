@@ -5,6 +5,7 @@ interface MeasurementSettingsPanelProps {
   settings: MeasurementSettings;
   cachedFrameCount: number;
   estimatedCacheBytes: number;
+  estimatedChartCacheBytes: number;
   availableMemoryBytes: number | null;
   automaticLimitBytes: number | null;
   memoryInfoError: string | null;
@@ -79,18 +80,24 @@ const MeasurementSettingsPanel: Component<MeasurementSettingsPanelProps> = (prop
     )}
     <h3 class="backstage__subheading backstage__subheading--spaced">数据缓存设置</h3>
     <p class="backstage__desc">
-      此缓存只控制报文监控界面，不会删除原始录制文件或磁盘索引。
+      报文监控与曲线共用此缓存上限；不会删除原始录制文件或磁盘索引。
     </p>
     <div class="backstage__cache-stats">
       <span>
         当前缓存帧数：{props.cachedFrameCount.toLocaleString()}
       </span>
       <span>
-        缓存估算：{(props.estimatedCacheBytes / (1024 * 1024)).toFixed(1)} MB
+        报文监控：{(props.estimatedCacheBytes / (1024 * 1024)).toFixed(1)} MB
+      </span>
+      <span>
+        曲线：{(props.estimatedChartCacheBytes / (1024 * 1024)).toFixed(1)} MB
+      </span>
+      <span>
+        合计：{((props.estimatedCacheBytes + props.estimatedChartCacheBytes) / (1024 * 1024)).toFixed(1)} MB
       </span>
     </div>
     <p class="backstage__setting-note">
-      上限约束报文监控缓存，按报文和解码信号对象的估算内存执行，不代表应用进程总内存。
+      上限按报文、解码信号和曲线采样点的估算内存执行，不代表应用进程总内存。
     </p>
     <div class="backstage__setting-group">
       <div class="backstage__setting-label">缓存达到上限时</div>

@@ -8,6 +8,7 @@ interface StatusBarProps {
   sourceLoaded: boolean;
   playbackState: PlaybackState;
   estimatedCacheBytes: number;
+  cacheWarning: string | null;
   cacheLimitBytes: number;
   availableMemoryBytes: number | null;
   logPanelOpen: boolean;
@@ -75,9 +76,18 @@ const StatusBar: Component<StatusBarProps> = (props) => {
           <span
             class="status-bar__cache"
             classList={{ [cacheClass()]: cacheClass() !== '' }}
-            title={`报文监控缓存估算占用 ${formatMemory(props.estimatedCacheBytes)}，上限 ${formatMemory(props.cacheLimitBytes)}`}
+            title={`报文监控与曲线缓存估算占用 ${formatMemory(props.estimatedCacheBytes)}，上限 ${formatMemory(props.cacheLimitBytes)}`}
           >
             缓存 {formatMemory(props.estimatedCacheBytes)} / {formatMemory(props.cacheLimitBytes)}
+          </span>
+        )}
+        {props.projectLoaded && props.cacheWarning && (
+          <span
+            class="status-bar__memory-warning"
+            title={props.cacheWarning}
+            role="status"
+          >
+            缓存策略已触发
           </span>
         )}
         {props.projectLoaded && props.availableMemoryBytes !== null && props.availableMemoryBytes < 1024 ** 3 && (

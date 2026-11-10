@@ -17,6 +17,7 @@ interface FrameTableProps {
   traceMode: boolean;
   hiddenTraceFrames: number;
   estimatedCacheBytes: number;
+  estimatedChartCacheBytes: number;
   receivedFrameCount: number;
   transmittedFrameCount: number;
   errorFrameCount: number;
@@ -1828,8 +1829,8 @@ const FrameTable: Component<FrameTableProps> = (props) => {
               )}
             </div>
             <div class="frame-table__statusbar-right">
-              <span class="frame-table__statusbar-item" title="当前报文监控缓存的近似内存占用，不含应用其他内存">
-                缓存估算: {(props.estimatedCacheBytes / (1024 * 1024)).toFixed(1)} MB
+              <span class="frame-table__statusbar-item" title="报文监控与曲线缓存的近似内存占用，不含应用其他内存">
+                缓存估算: {((props.estimatedCacheBytes + props.estimatedChartCacheBytes) / (1024 * 1024)).toFixed(1)} MB
               </span>
               <span class="frame-table__statusbar-item" title="本次回放实际输出的接收帧总数">
                 RX: {props.receivedFrameCount.toLocaleString()}

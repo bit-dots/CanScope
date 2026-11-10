@@ -20,6 +20,7 @@ import './SignalChart.css';
 interface SignalChartProps {
   signals: ChartSignal[];
   history: Record<string, ChartDataPoint[]>;
+  cacheWarning: string | null;
   dbcBindings: DbcBinding[];
   onRemoveSignal: (s: ChartSignal) => void;
   onToggleSignalVisibility: (s: ChartSignal) => void;
@@ -155,16 +156,10 @@ const SignalChart: Component<SignalChartProps> = (props) => {
     const timestamps = [...pointsByTime.keys()].sort((a, b) => a - b);
     const series = sigs.map((signal) => {
       const key = chartSignalKey(signal);
-      const points = props.history[key] ?? [];
-      let pointIndex = 0;
-      let lastValue: number | null = null;
-      return timestamps.map((timestamp) => {
-        while (pointIndex < points.length && points[pointIndex].timestamp <= timestamp) {
-          lastValue = points[pointIndex].value;
-          pointIndex++;
-        }
-        return lastValue;
-      });
+      const pointsByTimestamp = new Map(
+        (props.history[key] ?? []).map((point) => [point.timestamp, point.value]),
+      );
+      return timestamps.map((timestamp) => pointsByTimestamp.get(timestamp) ?? null);
     });
     return [timestamps, ...series];
   });
@@ -282,7 +277,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
             width: 1.8,
             fill: color + '14',
             points: { show: false },
-            spanGaps: true,
+            spanGaps: false,
             value: (_self: uPlot, rawValue: number | null) =>
               rawValue == null ? '\u2014' : rawValue.toFixed(3) + (signal.unit ? ` ${signal.unit}` : ''),
           };
@@ -457,6 +452,10 @@ const SignalChart: Component<SignalChartProps> = (props) => {
           <PanelLeft size={14} strokeWidth={2} />
         </button>
       </div>
+
+      <Show when={props.cacheWarning}>
+        {(warning) => <div class="signal-chart__cache-warning" role="status">{warning()}</div>}
+      </Show>
 
       {/* ---- 内容区：侧栏 + 拖拽分隔条 + 图形区 ---- */}
       <div class="signal-chart__content">

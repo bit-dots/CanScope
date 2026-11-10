@@ -19,6 +19,7 @@ interface SettingsPageProps {
   runtimeLogPersistenceError: string | null;
   cachedFrameCount: number;
   estimatedCacheBytes: number;
+  estimatedChartCacheBytes: number;
   availableMemoryBytes: number | null;
   automaticLimitBytes: number | null;
   memoryInfoError: string | null;
@@ -300,6 +301,7 @@ const SettingsPage: Component<SettingsPageProps> = (props) => {
                 settings={props.settings}
                 cachedFrameCount={props.cachedFrameCount}
                 estimatedCacheBytes={props.estimatedCacheBytes}
+                estimatedChartCacheBytes={props.estimatedChartCacheBytes}
                 availableMemoryBytes={props.availableMemoryBytes}
                 automaticLimitBytes={props.automaticLimitBytes}
                 memoryInfoError={props.memoryInfoError}

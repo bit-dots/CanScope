@@ -55,42 +55,7 @@ import type {
 import { chartSignalKey, parseCanId, parseTime } from './types';
 import './App.css';
 
-const MAX_CHART_POINTS_PER_SIGNAL = 8192;
-
-function compressChartPoints(points: ChartDataPoint[]): ChartDataPoint[] {
-  if (points.length <= MAX_CHART_POINTS_PER_SIGNAL) return points;
-
-  const bucketCount = Math.floor(MAX_CHART_POINTS_PER_SIGNAL / 2);
-  const firstTime = points[0].timestamp;
-  const timeSpan = points[points.length - 1].timestamp - firstTime;
-  const buckets: Array<{ min: ChartDataPoint; max: ChartDataPoint } | undefined> =
-    new Array(bucketCount);
-
-  points.forEach((point, index) => {
-    const bucket = timeSpan > 0
-      ? Math.min(bucketCount - 1, Math.floor((point.timestamp - firstTime) / timeSpan * bucketCount))
-      : Math.min(bucketCount - 1, Math.floor(index / points.length * bucketCount));
-    const current = buckets[bucket];
-    if (!current) {
-      buckets[bucket] = { min: point, max: point };
-      return;
-    }
-    if (point.value < current.min.value) current.min = point;
-    if (point.value > current.max.value) current.max = point;
-  });
-
-  const compressed: ChartDataPoint[] = [];
-  for (const bucket of buckets) {
-    if (!bucket) continue;
-    if (bucket.min.timestamp <= bucket.max.timestamp) {
-      compressed.push(bucket.min);
-      if (bucket.min !== bucket.max) compressed.push(bucket.max);
-    } else {
-      compressed.push(bucket.max, bucket.min);
-    }
-  }
-  return compressed;
-}
+const CHART_POINT_MEMORY_BYTES = 48;
 
 function retainNewestFrames(frames: FrameInfo[], byteLimit: number) {
   let start = frames.length;
@@ -133,6 +98,7 @@ function App() {
   const [frameMonitorRefreshRate, setFrameMonitorRefreshRate] = createSignal(5);
   const [measurementSettings, setMeasurementSettings] = createSignal(loadMeasurementSettings());
   const [estimatedCacheBytes, setEstimatedCacheBytes] = createSignal(0);
+  const [estimatedChartCacheBytes, setEstimatedChartCacheBytes] = createSignal(0);
   const [availableMemoryBytes, setAvailableMemoryBytes] = createSignal<number | null>(null);
   const [automaticLimitBytes, setAutomaticLimitBytes] = createSignal<number | null>(null);
   const [memoryInfoError, setMemoryInfoError] = createSignal<string | null>(null);
@@ -157,6 +123,7 @@ function App() {
   const [selectedCanId, setSelectedCanId] = createSignal<number | null>(null);
   const [chartSignals, setChartSignals] = createSignal<ChartSignal[]>([]);
   const [chartHistory, setChartHistory] = createSignal<Record<string, ChartDataPoint[]>>({});
+  const [chartCacheWarning, setChartCacheWarning] = createSignal<string | null>(null);
   const [speed, setSpeed] = createSignal(1);
   const [loopEnabled, setLoopEnabled] = createSignal(false);
   const [playbackMode, setPlaybackMode] = createSignal<PlaybackMode>('continuous');
@@ -328,9 +295,58 @@ function App() {
   const currentCacheLimitBytes = () =>
     cacheMemoryLimitBytes(measurementSettings(), automaticLimitBytes());
 
+  const trimOldestChartPoints = (maxBytes: number) => {
+    const history = chartHistory();
+    const previousBytes = estimatedChartCacheBytes();
+    const streams = Object.entries(history)
+      .filter(([, points]) => points.length > 0)
+      .map(([key, points]) => ({ key, points, offset: 0 }));
+    let remainingBytes = estimatedChartCacheBytes();
+
+    while (remainingBytes > maxBytes && streams.length > 0) {
+      let oldestStreamIndex = -1;
+      let oldestTimestamp = Infinity;
+      for (let index = 0; index < streams.length; index++) {
+        const stream = streams[index];
+        const point = stream.points[stream.offset];
+        if (point && point.timestamp < oldestTimestamp) {
+          oldestTimestamp = point.timestamp;
+          oldestStreamIndex = index;
+        }
+      }
+      if (oldestStreamIndex < 0) break;
+      streams[oldestStreamIndex].offset++;
+      remainingBytes -= CHART_POINT_MEMORY_BYTES;
+    }
+
+    const next: Record<string, ChartDataPoint[]> = {};
+    for (const stream of streams) {
+      const retained = stream.points.slice(stream.offset);
+      if (retained.length > 0) next[stream.key] = retained;
+    }
+    setChartHistory(next);
+    setEstimatedChartCacheBytes(Math.max(0, remainingBytes));
+    return Math.max(0, Math.round((previousBytes - remainingBytes) / CHART_POINT_MEMORY_BYTES));
+  };
+
+  const clearChartHistory = (warning: string | null = null) => {
+    setChartHistory({});
+    setEstimatedChartCacheBytes(0);
+    setChartCacheWarning(warning);
+  };
+
   const applyCacheBudget = (limit: number, policy: MeasurementSettings['cacheFullPolicy']) => {
     const currentFrames = frames();
-    if (estimatedCacheBytes() <= limit) return;
+    if (estimatedCacheBytes() + estimatedChartCacheBytes() <= limit) return;
+
+    if (policy === 'stop-measurement') {
+      if (playbackState() === 'playing') {
+        setCacheLimitReached(true);
+        setChartCacheWarning('全局缓存达到上限，回放已暂停；已保留的缓存数据不会丢失。');
+        pausePlaybackAtCacheLimit();
+      }
+      return;
+    }
 
     if (policy === 'clear-all') {
       setFrames([]);
@@ -338,20 +354,60 @@ function App() {
       setEstimatedCacheBytes(0);
       setHiddenTraceFrames((count) => count + currentFrames.length);
       setCacheLimitReached(false);
+      clearChartHistory('全局缓存达到上限，曲线历史已清空；继续播放后将重新绘制。');
       return;
     }
 
-    const retained = retainNewestFrames(currentFrames, limit);
-    if (retained.dropped === 0) return;
-    setFrames(retained.frames);
-    setFrameOffset((offset) => offset + retained.dropped);
-    setEstimatedCacheBytes(retained.bytes);
-    setHiddenTraceFrames((count) => count + retained.dropped);
+    const streams = Object.entries(chartHistory())
+      .filter(([, points]) => points.length > 0)
+      .map(([key, points]) => ({ key, points, offset: 0 }));
+    let frameStart = 0;
+    let bytes = estimatedCacheBytes() + estimatedChartCacheBytes();
+    let droppedFrames = 0;
+    let droppedChartPoints = 0;
 
-    if (policy === 'stop-measurement' && playbackState() === 'playing') {
-      setCacheLimitReached(true);
-      pausePlaybackAtCacheLimit();
+    while (bytes > limit) {
+      const frameTimestamp = currentFrames[frameStart]?.timestamp ?? Infinity;
+      let oldestStreamIndex = -1;
+      let chartTimestamp = Infinity;
+      for (let index = 0; index < streams.length; index++) {
+        const stream = streams[index];
+        const point = stream.points[stream.offset];
+        if (point && point.timestamp < chartTimestamp) {
+          chartTimestamp = point.timestamp;
+          oldestStreamIndex = index;
+        }
+      }
+
+      if (frameTimestamp === Infinity && oldestStreamIndex < 0) break;
+      if (frameTimestamp <= chartTimestamp) {
+        bytes -= estimateFrameMemoryBytes(currentFrames[frameStart]);
+        frameStart++;
+        droppedFrames++;
+      } else {
+        streams[oldestStreamIndex].offset++;
+        bytes -= CHART_POINT_MEMORY_BYTES;
+        droppedChartPoints++;
+      }
     }
+
+    if (droppedFrames > 0) {
+      setFrames(currentFrames.slice(frameStart));
+      setFrameOffset((offset) => offset + droppedFrames);
+      setEstimatedCacheBytes(estimateFramesMemoryBytes(currentFrames.slice(frameStart)));
+      setHiddenTraceFrames((count) => count + droppedFrames);
+    }
+    if (droppedChartPoints > 0) {
+      const next: Record<string, ChartDataPoint[]> = {};
+      for (const stream of streams) {
+        const retained = stream.points.slice(stream.offset);
+        if (retained.length > 0) next[stream.key] = retained;
+      }
+      setChartHistory(next);
+      setEstimatedChartCacheBytes(Math.max(0, estimatedChartCacheBytes() - droppedChartPoints * CHART_POINT_MEMORY_BYTES));
+      setChartCacheWarning(`全局缓存达到上限，已淘汰 ${droppedChartPoints.toLocaleString()} 个最早的曲线采样点。`);
+    }
+
   };
 
   const applyAutomaticLimit = (limit: number) => {
@@ -532,15 +588,21 @@ function App() {
       tableFilter ?? activeFrameTableFilter(),
     );
     if (requestId !== frameQueryId) return;
-    const retained = retainNewestFrames(page.frames, cacheLimit);
+    const retained = retainNewestFrames(
+      page.frames,
+      Math.max(0, cacheLimit - estimatedChartCacheBytes()),
+    );
     setFrames(retained.frames);
     setFrameOffset(page.offset + retained.dropped);
     setFrameTotalCount(page.totalCount);
     setFrameTimeOrigin(page.timeOrigin);
     setEstimatedCacheBytes(retained.bytes);
+    applyCacheBudget(cacheLimit, measurementSettings().cacheFullPolicy);
   };
 
   const appendChartFramesToHistory = (batch: FrameInfo[]) => {
+    const previousHistory = chartHistory();
+    const previousBytes = estimatedChartCacheBytes();
     let segmentStart = 0;
     for (let index = 1; index < batch.length; index++) {
       if (batch[index].timestamp < batch[index - 1].timestamp) segmentStart = index;
@@ -577,13 +639,53 @@ function App() {
     );
     const beginsEarlierThanHistory = segment[0].timestamp < latestTimestamp;
 
-    setChartHistory((previous) => {
-      const next = beginsEarlierThanHistory ? {} : { ...previous };
-      for (const [key, points] of additions) {
-        next[key] = compressChartPoints([...(next[key] ?? []), ...points]);
+    const addedPoints = [...additions.values()].reduce((total, points) => total + points.length, 0);
+    const policy = measurementSettings().cacheFullPolicy;
+    let nextHistory = beginsEarlierThanHistory ? {} : { ...previousHistory };
+    for (const [key, points] of additions) {
+      nextHistory[key] = [...(nextHistory[key] ?? []), ...points];
+    }
+    let nextChartBytes = (beginsEarlierThanHistory ? 0 : previousBytes)
+      + addedPoints * CHART_POINT_MEMORY_BYTES;
+    const cacheLimit = currentCacheLimitBytes();
+    const projectedBytes = estimatedCacheBytes() + pendingTraceBytes + nextChartBytes;
+
+    if (projectedBytes > cacheLimit && policy === 'stop-measurement') {
+      setChartCacheWarning('全局缓存达到上限，回放已暂停；超额曲线采样未缓存。');
+      setCacheLimitReached(true);
+      pausePlaybackAtCacheLimit();
+      return;
+    }
+
+    if (projectedBytes > cacheLimit && policy === 'clear-all') {
+      const previousFrameCount = frames().length;
+      setFrames([]);
+      setFrameOffset((offset) => offset + previousFrameCount);
+      setEstimatedCacheBytes(0);
+      setHiddenTraceFrames((count) => count + previousFrameCount);
+      nextHistory = Object.fromEntries(additions);
+      nextChartBytes = addedPoints * CHART_POINT_MEMORY_BYTES;
+    }
+
+    setChartHistory(nextHistory);
+    setEstimatedChartCacheBytes(nextChartBytes);
+    if (policy === 'evict-oldest') {
+      applyCacheBudget(Math.max(0, cacheLimit - pendingTraceBytes), policy);
+    } else {
+      const chartBudget = Math.max(0, cacheLimit - estimatedCacheBytes() - pendingTraceBytes);
+      if (nextChartBytes <= chartBudget) {
+        if (projectedBytes > cacheLimit && policy === 'clear-all') {
+          setChartCacheWarning('全局缓存达到上限，已清空旧历史并从新数据继续累积。');
+        }
+        return;
       }
-      return next;
-    });
+      const dropped = trimOldestChartPoints(chartBudget);
+      if (dropped > 0) {
+        setChartCacheWarning(policy === 'clear-all'
+          ? '全局缓存达到上限，已清空旧历史并保留最新曲线采样。'
+          : `全局缓存达到上限，已淘汰 ${dropped.toLocaleString()} 个最早的曲线采样点。`);
+      }
+    }
   };
 
   let playbackTimer: ReturnType<typeof setInterval> | null = null;
@@ -603,42 +705,49 @@ function App() {
     const cacheLimit = currentCacheLimitBytes();
     const currentBytes = estimatedCacheBytes();
     const appendedBytes = estimateFramesMemoryBytes(appended);
-    const exceedsLimit = currentBytes + appendedBytes > cacheLimit;
+    const monitorLimit = Math.max(0, cacheLimit - estimatedChartCacheBytes());
+    const exceedsLimit = currentBytes + appendedBytes > monitorLimit;
 
     if (measurementSettings().cacheFullPolicy === 'clear-all' && exceedsLimit) {
-      const retained = retainNewestFrames(appended, cacheLimit);
+      const appendedTimestamps = new Set(appended.map((frame) => frame.timestamp));
+      const hasNewChartPoints = Object.values(chartHistory()).some((points) =>
+        points.some((point) => appendedTimestamps.has(point.timestamp)),
+      );
+      if (!hasNewChartPoints) clearChartHistory();
+      const retained = retainNewestFrames(
+        appended,
+        hasNewChartPoints ? monitorLimit : cacheLimit,
+      );
       setFrames(retained.frames);
       setFrameOffset((offset) => offset + currentFrames.length + retained.dropped);
       setEstimatedCacheBytes(retained.bytes);
       setFrameTotalCount((count) => count + appended.length);
       setHiddenTraceFrames((count) => count + currentFrames.length + retained.dropped);
+      setChartCacheWarning('全局缓存达到上限，已清空旧历史并从新数据继续累积。');
       return;
     }
 
     if (measurementSettings().cacheFullPolicy === 'stop-measurement' && exceedsLimit) {
-      const accepted = retainOldestFrames(appended, Math.max(0, cacheLimit - currentBytes));
+      const accepted = retainOldestFrames(appended, Math.max(0, monitorLimit - currentBytes));
       if (accepted.frames.length > 0) {
         setFrames([...currentFrames, ...accepted.frames]);
         setEstimatedCacheBytes(currentBytes + accepted.bytes);
         setFrameTotalCount((count) => count + accepted.frames.length);
       }
-      pendingTraceFrames = appended.slice(accepted.frames.length);
-      pendingTraceBytes = estimateFramesMemoryBytes(pendingTraceFrames);
+      pendingTraceFrames = [];
+      pendingTraceBytes = 0;
       setHiddenTraceFrames((count) => count + accepted.dropped);
+      setChartCacheWarning('全局缓存达到上限，回放已暂停；超额报文和曲线采样未缓存。');
       setCacheLimitReached(true);
       pausePlaybackAtCacheLimit();
       return;
     }
 
     const combined = [...currentFrames, ...appended];
-    const retained = retainNewestFrames(combined, cacheLimit);
-    setFrames(retained.frames);
-    setEstimatedCacheBytes(retained.bytes);
-    if (retained.dropped > 0) {
-      setFrameOffset((offset) => offset + retained.dropped);
-      setHiddenTraceFrames((count) => count + retained.dropped);
-    }
+    setFrames(combined);
+    setEstimatedCacheBytes(currentBytes + appendedBytes);
     setFrameTotalCount((count) => count + appended.length);
+    applyCacheBudget(cacheLimit, measurementSettings().cacheFullPolicy);
   };
 
   const pausePlaybackAtCacheLimit = () => {
@@ -684,7 +793,6 @@ function App() {
         const batch: FrameInfo[] = await invoke('get_batch');
         if (generation !== playbackPollGeneration) return;
         if (batch.length > 0) {
-          appendChartFramesToHistory(batch);
           countMonitorFrames(batch);
           if (!traceMode()) {
             resetTraceBuffer();
@@ -700,12 +808,14 @@ function App() {
           });
           pendingTraceFrames.push(...framesWithRelativeTime);
           pendingTraceBytes += estimateFramesMemoryBytes(framesWithRelativeTime);
+          appendChartFramesToHistory(batch);
           setPlaybackFrameCount(prev => prev + batch.length);
           setCurrentTime(batch[batch.length - 1].timestamp);
           const now = Date.now();
           if (
             playbackState() !== 'playing' ||
-            estimatedCacheBytes() + pendingTraceBytes >= currentCacheLimitBytes() ||
+            cacheLimitReached() ||
+            estimatedCacheBytes() + estimatedChartCacheBytes() + pendingTraceBytes >= currentCacheLimitBytes() ||
             now - lastFrameMonitorRefresh >= 1000 / frameMonitorRefreshRate()
           ) {
             lastFrameMonitorRefresh = now;
@@ -803,7 +913,7 @@ function App() {
       setDbcTree(null);
       setSelectedCanId(null);
       setChartSignals([]);
-      setChartHistory({});
+      clearChartHistory();
       setFilter({ canId: '', timeStart: '', timeEnd: '' });
       setIndexProgress(null);
       const loadedMeasurementSettings = loadMeasurementSettings(proj.name);
@@ -871,7 +981,7 @@ function App() {
     setDbcTree(null);
     setSelectedCanId(null);
     setChartSignals([]);
-    setChartHistory({});
+    clearChartHistory();
     stopPolling();
 
     try {
@@ -1077,7 +1187,7 @@ function App() {
     setDbcTree(null);
     setSelectedCanId(null);
     setChartSignals([]);
-    setChartHistory({});
+    clearChartHistory();
     setError(null);
     setFilter({ canId: '', timeStart: '', timeEnd: '' });
   };
@@ -1190,7 +1300,7 @@ function App() {
       await invoke('seek_to', { timestamp });
       if (timestamp <= 0) resetMonitorCounters();
       setCurrentTime(timestamp);
-      setChartHistory({});
+      clearChartHistory();
       resetTraceBuffer();
       setTraceMode(wasPlaying || traceMode());
     } catch (e) {
@@ -1236,6 +1346,7 @@ function App() {
 
   const handleRemoveSignal = (s: ChartSignal) => {
     const key = chartSignalKey(s);
+    const removedPointCount = chartHistory()[key]?.length ?? 0;
     setChartSignals((previous) =>
       previous.filter((signal) => chartSignalKey(signal) !== key),
     );
@@ -1244,11 +1355,14 @@ function App() {
       delete next[key];
       return next;
     });
+    setEstimatedChartCacheBytes((bytes) =>
+      Math.max(0, bytes - removedPointCount * CHART_POINT_MEMORY_BYTES),
+    );
   };
 
   const handleClearChartSignals = () => {
     setChartSignals([]);
-    setChartHistory({});
+    clearChartHistory();
   };
 
   const handleToggleChartSignalVisibility = (signal: ChartSignal) => {
@@ -1302,7 +1416,7 @@ function App() {
 
       if (state === 'playing') {
         if (prevState === 'stopped') {
-          setChartHistory({});
+          clearChartHistory();
           setPlaybackFrameCount(0);
           resetMonitorCounters();
           resetTraceBuffer();
@@ -1355,6 +1469,7 @@ function App() {
     if (updated.cacheFullPolicy !== previousSettings.cacheFullPolicy) {
       setHiddenTraceFrames(0);
       setCacheLimitReached(false);
+      setChartCacheWarning(null);
     }
     const available = availableMemoryBytes();
     let autoLimit = automaticLimitBytes();
@@ -1576,7 +1691,7 @@ function App() {
       setMetadata(info);
       setPlaybackState('stopped');
       setCurrentTime(0);
-      setChartHistory({});
+      clearChartHistory();
       resetTraceBuffer();
       resetMonitorCounters();
       setTraceMode(false);
@@ -1727,6 +1842,7 @@ function App() {
                         traceMode={traceMode()}
                         hiddenTraceFrames={hiddenTraceFrames()}
                         estimatedCacheBytes={estimatedCacheBytes()}
+                        estimatedChartCacheBytes={estimatedChartCacheBytes()}
                         receivedFrameCount={receivedFrameCount()}
                         transmittedFrameCount={transmittedFrameCount()}
                         errorFrameCount={errorFrameCount()}
@@ -1749,6 +1865,7 @@ function App() {
                       <SignalChart
                         signals={chartSignals()}
                         history={chartHistory()}
+                        cacheWarning={chartCacheWarning()}
                         dbcBindings={(project()?.dbcBindings ?? []).filter((binding) =>
                           !(project()?.disabledChannelIds ?? []).includes(binding.busId),
                         )}
@@ -1891,6 +2008,7 @@ function App() {
           runtimeLogPersistenceError={runtimeLogPersistenceError()}
           cachedFrameCount={frames().length}
           estimatedCacheBytes={estimatedCacheBytes()}
+          estimatedChartCacheBytes={estimatedChartCacheBytes()}
           availableMemoryBytes={availableMemoryBytes()}
           automaticLimitBytes={automaticLimitBytes()}
           memoryInfoError={memoryInfoError()}
@@ -1971,7 +2089,8 @@ function App() {
           projectLoaded={project() !== null}
           sourceLoaded={hasSource()}
           playbackState={playbackState()}
-          estimatedCacheBytes={estimatedCacheBytes()}
+          estimatedCacheBytes={estimatedCacheBytes() + estimatedChartCacheBytes()}
+          cacheWarning={chartCacheWarning()}
           cacheLimitBytes={currentCacheLimitBytes()}
           availableMemoryBytes={availableMemoryBytes()}
           logPanelOpen={logPanelOpen()}
