@@ -121,7 +121,22 @@ impl<S: CanFrameStream> PlaylistEngine<S> {
     }
 
     pub fn set_dbcs(&mut self, dbcs: HashMap<u8, Dbc>) {
-        self.dbcs = dbcs;
+        if self.dbcs == dbcs {
+            return;
+        }
+        self.dbcs = dbcs.clone();
+        for entry in &mut self.entries {
+            entry.engine.set_dbcs(dbcs.clone());
+        }
+
+        if let Some(frame) = self.pending_frame.as_mut() {
+            if let Some(index) = frame.source_index {
+                if let Some(entry) = self.entries.get(index) {
+                    let logical_bus_id = frame.bus_id;
+                    entry.engine.remap_playback_frame(frame, logical_bus_id);
+                }
+            }
+        }
     }
 
     pub fn set_file_channel_mapping(&mut self, file_path: &str, mut mapping: HashMap<u8, u8>) {
@@ -1035,6 +1050,19 @@ mod tests {
         }
     }
 
+    fn make_test_dbc() -> Dbc {
+        let path =
+            std::env::temp_dir().join(format!("canscope_playback_dbc_{}.dbc", std::process::id()));
+        std::fs::write(
+            &path,
+            "VERSION \"\"\n\nBU_: ECU\n\nBO_ 256 TestMessage: 8 ECU\n SG_ TestSignal : 0|8@1+ (1,0) [0|255] \"\" ECU\n",
+        )
+        .unwrap();
+        let dbc = canscope_dbc::parse_dbc(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        dbc
+    }
+
     #[test]
     fn concatenation_plays_files_in_sequence() {
         let stream_a = MockStream::new(
@@ -1446,6 +1474,51 @@ mod tests {
 
         assert_eq!(batch.len(), 1);
         assert_eq!(batch[0].can_id, 0x100);
+    }
+
+    #[test]
+    fn updating_dbcs_during_timed_playback_decodes_pending_and_future_frames() {
+        let frames = vec![
+            make_frame(0.0, 0x100),
+            make_frame(0.1, 0x100),
+            make_frame(0.2, 0x100),
+        ];
+        let mut engine = PlaylistEngine::new();
+        engine.add_entry(PlaylistEntry {
+            engine: PlaybackEngine::new(MockStream::new(frames, "2026-01-01T10:00:00", Some(0.2))),
+            file_name: "a.asc".into(),
+            file_path: "a.asc".into(),
+            enabled: true,
+            global_start_offset: 0.0,
+            global_end_offset: None,
+            play_start_offset: 0.0,
+            play_end_offset: None,
+        });
+        engine.set_file_channel_mapping("a.asc", HashMap::from([(0, 2)]));
+        engine.play().unwrap();
+
+        let start = Instant::now();
+        let first = engine.next_batch_timed(1, start).unwrap();
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].bus_id, 2);
+        assert!(first[0].signals.is_none());
+
+        assert!(engine.next_batch_timed(1, start).unwrap().is_empty());
+        assert!(engine.pending_frame.as_ref().unwrap().signals.is_none());
+
+        engine.set_dbcs(HashMap::from([(2, make_test_dbc())]));
+
+        let pending = engine.pending_frame.as_ref().unwrap();
+        assert_eq!(pending.bus_id, 2);
+        assert_eq!(pending.signals.as_ref().unwrap()[0].name, "TestSignal");
+        let after_update = engine
+            .next_batch_timed(2, start + Duration::from_secs(1))
+            .unwrap();
+        assert_eq!(after_update.len(), 2);
+        assert!(after_update.iter().all(|frame| frame
+            .signals
+            .as_ref()
+            .is_some_and(|signals| !signals.is_empty())));
     }
 
     #[test]
