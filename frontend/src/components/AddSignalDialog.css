@@ -463,8 +463,18 @@
 }
 
 .add-signal-dialog__footer-info {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 12px;
   font-size: 11px;
   color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.add-signal-dialog__selection-hint {
+  font-size: 10px;
+  opacity: 0.8;
 }
 
 .add-signal-dialog__footer-actions {

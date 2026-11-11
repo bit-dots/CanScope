@@ -194,6 +194,7 @@ const AddSignalDialog: Component<AddSignalDialogProps> = (props) => {
 
   // ---- 已选信号 ----
   const [selectedSignals, setSelectedSignals] = createSignal<ChartSignal[]>([]);
+  let selectionAnchor: { groupKey: string; signalKey: string } | null = null;
 
   // ---- 通道分组 ----
   const channelGroups = () => {
@@ -219,6 +220,7 @@ const AddSignalDialog: Component<AddSignalDialogProps> = (props) => {
     setSelectedDbcPath(path);
     setSelectedDbcBusId(busId);
     setSelectedSignals([]);
+    selectionAnchor = null;
     setSignalSearch('');
     setDbcDetail(null);
     setLoadingDbc(true);
@@ -256,25 +258,58 @@ const AddSignalDialog: Component<AddSignalDialogProps> = (props) => {
   const hasMatchingSignals = (message: DbcMessageDetail) =>
     matchingSignals(message.signals).length > 0;
 
-  const toggleSignal = (
+  const selectSignal = (
+    sig: DbcSignalDetail,
     busId: number,
     canId: number,
     isExtended: boolean,
-    sigName: string,
-    unit: string,
-    min: number | null,
-    max: number | null,
+    groupSignals: DbcSignalDetail[],
+    groupKey: string,
+    event: MouseEvent,
   ) => {
-    if (isExisting(busId, canId, isExtended, sigName)) return;
-    setSelectedSignals((prev) => {
-      const idx = prev.findIndex((s) =>
-        chartSignalKey(s) === chartSignalKey({ busId, canId, isExtended, signalName: sigName }),
-      );
-      if (idx >= 0) {
-        return [...prev.slice(0, idx), ...prev.slice(idx + 1)];
-      }
-      return [...prev, { busId, canId, isExtended, signalName: sigName, unit, min, max, visible: true }];
+    if (isExisting(busId, canId, isExtended, sig.name)) return;
+    const toChartSignal = (signal: DbcSignalDetail): ChartSignal => ({
+      busId,
+      canId,
+      isExtended,
+      signalName: signal.name,
+      unit: signal.unit,
+      min: signal.min,
+      max: signal.max,
+      visible: true,
     });
+    const clickedSignal = toChartSignal(sig);
+    const clickedKey = chartSignalKey(clickedSignal);
+
+    if (event.shiftKey && selectionAnchor?.groupKey === groupKey) {
+      const anchorIndex = groupSignals.findIndex(
+        (signal) => chartSignalKey(toChartSignal(signal)) === selectionAnchor?.signalKey,
+      );
+      const clickedIndex = groupSignals.findIndex(
+        (signal) => chartSignalKey(toChartSignal(signal)) === clickedKey,
+      );
+      if (anchorIndex >= 0 && clickedIndex >= 0) {
+        const [start, end] = [anchorIndex, clickedIndex].sort((a, b) => a - b);
+        setSelectedSignals(
+          groupSignals
+            .slice(start, end + 1)
+            .filter((signal) => !isExisting(busId, canId, isExtended, signal.name))
+            .map(toChartSignal),
+        );
+        return;
+      }
+    }
+
+    if (event.ctrlKey || event.metaKey) {
+      setSelectedSignals((prev) =>
+        prev.some((signal) => chartSignalKey(signal) === clickedKey)
+          ? prev.filter((signal) => chartSignalKey(signal) !== clickedKey)
+          : [...prev, clickedSignal],
+      );
+    } else {
+      setSelectedSignals([clickedSignal]);
+    }
+    selectionAnchor = { groupKey, signalKey: clickedKey };
   };
 
   // ---- 关闭 ----
@@ -291,6 +326,7 @@ const AddSignalDialog: Component<AddSignalDialogProps> = (props) => {
   const handleApply = () => {
     props.onApply(selectedSignals());
     setSelectedSignals([]);
+    selectionAnchor = null;
   };
 
   // ---- 渲染信号行（匹配 dm-tree-sig 结构） ----
@@ -299,6 +335,8 @@ const AddSignalDialog: Component<AddSignalDialogProps> = (props) => {
     busId: number,
     canId: number,
     isExtended: boolean,
+    groupSignals: DbcSignalDetail[],
+    groupKey: string,
   ) => {
     const existing = () => isExisting(busId, canId, isExtended, sig.name);
     return (
@@ -308,7 +346,7 @@ const AddSignalDialog: Component<AddSignalDialogProps> = (props) => {
           'add-signal-dialog__sig--selected': isSelected(busId, canId, isExtended, sig.name),
           'add-signal-dialog__sig--existing': existing(),
         }}
-        onClick={() => toggleSignal(busId, canId, isExtended, sig.name, sig.unit, sig.min, sig.max)}
+        onClick={(event) => selectSignal(sig, busId, canId, isExtended, groupSignals, groupKey, event)}
       >
         <span class="dm-tree-sig__name">
           <Activity size={12} class="dm-tree-sig__icon" />
@@ -534,6 +572,8 @@ const AddSignalDialog: Component<AddSignalDialogProps> = (props) => {
                               : detail().messages}
                             >
                               {(msg) => {
+                                const groupSignals = () => matchingSignals(msg.signals);
+                                const groupKey = `messages:${selectedDbcBusId()}:${msg.canId}:${msg.isExtended}`;
                                 return (
                                 <div class="dm-tree-group">
                                   <div
@@ -569,8 +609,8 @@ const AddSignalDialog: Component<AddSignalDialogProps> = (props) => {
                                   </div>
                                   <Show when={expandedMsgs().has(`m:${msg.canId}:${msg.isExtended}`) || signalSearch().trim()}>
                                     <div class="dm-tree-signals">
-                                      <For each={matchingSignals(msg.signals)}>
-                                        {(sig) => renderSignalRow(sig, selectedDbcBusId()!, msg.canId, msg.isExtended)}
+                                      <For each={groupSignals()}>
+                                        {(sig) => renderSignalRow(sig, selectedDbcBusId()!, msg.canId, msg.isExtended, groupSignals(), groupKey)}
                                       </For>
                                     </div>
                                   </Show>
@@ -661,6 +701,8 @@ const AddSignalDialog: Component<AddSignalDialogProps> = (props) => {
                                           : node.messages}
                                         >
                                           {(msg) => {
+                                            const groupSignals = () => matchingSignals(msg.signals);
+                                            const groupKey = `node:${node.name}:${selectedDbcBusId()}:${msg.canId}:${msg.isExtended}`;
                                             return (
                                             <div class="dm-tree-group">
                                               <div
@@ -696,8 +738,8 @@ const AddSignalDialog: Component<AddSignalDialogProps> = (props) => {
                                               </div>
                                               <Show when={expandedMsgs().has(`n:${msg.canId}:${msg.isExtended}`) || signalSearch().trim()}>
                                                 <div class="dm-tree-signals">
-                                                  <For each={matchingSignals(msg.signals)}>
-                                                    {(sig) => renderSignalRow(sig, selectedDbcBusId()!, msg.canId, msg.isExtended)}
+                                                  <For each={groupSignals()}>
+                                                    {(sig) => renderSignalRow(sig, selectedDbcBusId()!, msg.canId, msg.isExtended, groupSignals(), groupKey)}
                                                   </For>
                                                 </div>
                                               </Show>
@@ -729,6 +771,7 @@ const AddSignalDialog: Component<AddSignalDialogProps> = (props) => {
         <div class="add-signal-dialog__footer">
           <span class="add-signal-dialog__footer-info">
             已选中 {selectedSignals().length} 个信号
+            <span class="add-signal-dialog__selection-hint">Ctrl/Cmd 多选，Shift 连选（同一报文内）</span>
           </span>
           <div class="add-signal-dialog__footer-actions">
             <button
