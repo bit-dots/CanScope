@@ -161,8 +161,10 @@ function formatCount(n: number): string {
 
 const SignalChart: Component<SignalChartProps> = (props) => {
   let containerRef!: HTMLDivElement;
+  let plotStageRef!: HTMLDivElement;
   let axisViewportRef!: HTMLDivElement;
   let plot: uPlot | null = null;
+  let plotResizeFrame: number | undefined;
   const [plotArea, setPlotArea] = createSignal({ top: 0, height: 0 });
   const [axisRanges, setAxisRanges] = createSignal<Record<string, { min: number; max: number }>>({});
 
@@ -688,16 +690,21 @@ const SignalChart: Component<SignalChartProps> = (props) => {
     });
 
     const onResize = () => {
-      if (plot && containerRef) {
+      if (plotResizeFrame !== undefined) cancelAnimationFrame(plotResizeFrame);
+      plotResizeFrame = requestAnimationFrame(() => {
+        plotResizeFrame = undefined;
+        if (!plot || !containerRef) return;
         plot.setSize({ width: containerRef.clientWidth, height: containerRef.clientHeight });
         refreshYAxisLayout(plot);
-      }
+      });
     };
     const resizeObserver = new ResizeObserver(onResize);
     resizeObserver.observe(containerRef);
+    resizeObserver.observe(plotStageRef);
     window.addEventListener('resize', onResize);
     onCleanup(() => {
       resizeObserver.disconnect();
+      if (plotResizeFrame !== undefined) cancelAnimationFrame(plotResizeFrame);
       window.removeEventListener('resize', onResize);
       containerRef.removeEventListener('wheel', handleWheelZoom);
       document.removeEventListener('mousedown', closeTimeMenu);
@@ -891,7 +898,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
           <div ref={splitterRef} class="signal-chart__splitter" onMouseDown={onSplitterDown} />
         </Show>
 
-        <div class="signal-chart__plot-stage">
+        <div ref={plotStageRef} class="signal-chart__plot-stage">
           <div ref={containerRef} class="signal-chart__plot">
             <Show when={gridEnabled() && primaryAxisSignal()}>
               {(signal) => (
