@@ -17,6 +17,8 @@ import {
   Check,
   Grid3X3,
   Scaling,
+  Pause,
+  Play,
 } from 'lucide-solid';
 import type { ChartDataPoint, ChartSignal, DbcBinding, PlaylistFileInfo } from '../types';
 import { chartSignalKey } from '../types';
@@ -254,6 +256,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
   const [gridEnabled, setGridEnabled] = createSignal(loadGridEnabled(props.projectName));
   const [yAxisAutoFit, setYAxisAutoFit] = createSignal(loadYAxisAutoFit(props.projectName));
   const [hasManualYOverrides, setHasManualYOverrides] = createSignal(false);
+  const [viewPaused, setViewPaused] = createSignal(false);
   const [isTimeMenuOpen, setIsTimeMenuOpen] = createSignal(false);
   let timeMenuRef!: HTMLDivElement;
   let userZoomedX = false;
@@ -496,6 +499,8 @@ const SignalChart: Component<SignalChartProps> = (props) => {
     saveGridEnabled(props.projectName, enabled);
   };
 
+  const toggleViewPaused = () => setViewPaused((paused) => !paused);
+
   const captureYRanges = (u: uPlot, signals: ChartSignal[]) => {
     for (const signal of signals) {
       const scale = u.scales[`signal:${chartSignalKey(signal)}`];
@@ -504,6 +509,15 @@ const SignalChart: Component<SignalChartProps> = (props) => {
       }
     }
     setHasManualYOverrides(frozenYRanges.size > 0);
+  };
+
+  const enableAutoYRanges = (u: uPlot, signals: ChartSignal[]) => {
+    frozenYRanges.clear();
+    setHasManualYOverrides(false);
+    for (const signal of signals) {
+      const scaleKey = `signal:${chartSignalKey(signal)}`;
+      if (u.scales[scaleKey]) u.scales[scaleKey].auto = true;
+    }
   };
 
   const freezeYRanges = (u: uPlot, signals: ChartSignal[]) => {
@@ -518,14 +532,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
   };
 
   const autoFitYRanges = (u: uPlot, signals: ChartSignal[]) => {
-    for (const signal of signals) {
-      const key = chartSignalKey(signal);
-      const scaleKey = `signal:${key}`;
-      if (!frozenYRanges.has(key) && u.scales[scaleKey]) {
-        u.scales[scaleKey].auto = true;
-      }
-    }
-
+    enableAutoYRanges(u, signals);
     const xMin = u.scales.x.min;
     const xMax = u.scales.x.max;
     const wasProgrammaticScaleChange = programmaticScaleChange;
@@ -863,9 +870,10 @@ const SignalChart: Component<SignalChartProps> = (props) => {
     });
 
     createEffect(() => {
+      const paused = viewPaused();
       const enabled = yAxisAutoFit();
       const signals = visibleSignals();
-      if (!plot) return;
+      if (!plot || paused) return;
 
       if (enabled) {
         autoFitYRanges(plot, signals);
@@ -882,6 +890,15 @@ const SignalChart: Component<SignalChartProps> = (props) => {
       const signalKey = axisColumn?.dataset.signalKey;
 
       if (axisColumn && signalKey && plotStageRef.contains(axisColumn)) {
+        if (
+          !viewPaused() &&
+          dataPointCount() > 0 &&
+          yAxisAutoFit()
+        ) {
+          event.preventDefault();
+          return;
+        }
+
         const overRect = plot.over.getBoundingClientRect();
         if (
           event.deltaY === 0 ||
@@ -984,11 +1001,13 @@ const SignalChart: Component<SignalChartProps> = (props) => {
     });
 
     createEffect(() => {
+      const paused = viewPaused();
       const d = data();
-      if (plot) {
+      if (plot && !paused) {
         const previousMin = plot.scales.x.min;
         const previousMax = plot.scales.x.max;
         const hasData = d[0].length > 0;
+        if (hasData && yAxisAutoFit()) enableAutoYRanges(plot, visibleSignals());
         programmaticScaleChange = true;
         plot.setData(d, true);
         if (
@@ -1105,6 +1124,17 @@ const SignalChart: Component<SignalChartProps> = (props) => {
           aria-pressed={yAxisAutoFit()}
         >
           <Scaling size={14} strokeWidth={2} />
+        </button>
+
+        <button
+          class="signal-chart__tool-btn"
+          classList={{ 'signal-chart__tool-btn--active': viewPaused() }}
+          onClick={toggleViewPaused}
+          title={viewPaused() ? '恢复曲线视图' : '暂停曲线视图'}
+          aria-label={viewPaused() ? '恢复曲线视图' : '暂停曲线视图'}
+          aria-pressed={viewPaused()}
+        >
+          {viewPaused() ? <Play size={14} strokeWidth={2} /> : <Pause size={14} strokeWidth={2} />}
         </button>
 
         <div ref={timeMenuRef} class="signal-chart__time-control">
