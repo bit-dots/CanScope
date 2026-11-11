@@ -300,19 +300,19 @@ const AddSignalDialog: Component<AddSignalDialogProps> = (props) => {
     canId: number,
     isExtended: boolean,
   ) => {
-    const existing = isExisting(busId, canId, isExtended, sig.name);
+    const existing = () => isExisting(busId, canId, isExtended, sig.name);
     return (
       <div
         class="dm-tree-sig"
         classList={{
           'add-signal-dialog__sig--selected': isSelected(busId, canId, isExtended, sig.name),
-          'add-signal-dialog__sig--existing': existing,
+          'add-signal-dialog__sig--existing': existing(),
         }}
         onClick={() => toggleSignal(busId, canId, isExtended, sig.name, sig.unit, sig.min, sig.max)}
       >
         <span class="dm-tree-sig__name">
           <Activity size={12} class="dm-tree-sig__icon" />
-          {existing && <Check size={12} class="add-signal-dialog__sig-status-icon" />}
+          {existing() && <Check size={12} class="add-signal-dialog__sig-status-icon" />}
           <span class="add-signal-dialog__sig-name" title={sig.name}>{sig.name}</span>
         </span>
         <span class="dm-tree-sig__bits">
