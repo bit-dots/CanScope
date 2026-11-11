@@ -447,6 +447,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
           dash: [3, 3],
         },
         ticks: { stroke: '#666', size: 4 },
+        border: { show: true, stroke: '#666', width: 1 },
         font: '10px "JetBrains Mono", monospace',
         stroke: '#888',
         gap: 6,
