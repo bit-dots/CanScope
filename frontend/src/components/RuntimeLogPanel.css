@@ -83,6 +83,8 @@
 }
 
 .runtime-log__tools {
+  position: relative;
+  z-index: 2;
   min-width: 0;
   gap: 6px;
 }
@@ -140,9 +142,42 @@
   color: var(--text-primary);
 }
 
+.runtime-log__clear-action {
+  position: relative;
+  display: flex;
+}
+
 .runtime-log__confirm {
-  color: var(--warning);
-  white-space: nowrap;
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 3;
+  display: flex;
+  width: 240px;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--bg-secondary);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+  color: var(--text-secondary);
+  font-size: 11px;
+}
+
+.runtime-log__confirm strong {
+  color: var(--text-primary);
+  font-size: 12px;
+}
+
+.runtime-log__confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.runtime-log__text-button--danger {
+  color: var(--error);
 }
 
 .runtime-log__body {

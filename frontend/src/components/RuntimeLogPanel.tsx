@@ -127,15 +127,48 @@ const RuntimeLogPanel: Component<RuntimeLogPanelProps> = (props) => {
           <button type="button" class="runtime-log__icon-button" title="导出日志" aria-label="导出日志" onClick={props.onExport}>
             <Download size={14} />
           </button>
-          <Show when={confirmClear} fallback={
-            <button type="button" class="runtime-log__icon-button" title="清空日志" aria-label="清空日志" onClick={() => setConfirmClear(true)}>
+          <div
+            class="runtime-log__clear-action"
+            onKeyDown={(event) => {
+              if (event.key === 'Escape' && confirmClear()) {
+                event.stopPropagation();
+                setConfirmClear(false);
+              }
+            }}
+          >
+            <button
+              type="button"
+              class="runtime-log__icon-button"
+              title="清空日志"
+              aria-label="清空日志"
+              aria-expanded={confirmClear()}
+              aria-controls="runtime-log-clear-confirm"
+              onClick={() => setConfirmClear((open) => !open)}
+            >
               <Eraser size={14} />
             </button>
-          }>
-            <span class="runtime-log__confirm">清空日志？</span>
-            <button type="button" class="runtime-log__text-button" onClick={() => { props.onClear(); setConfirmClear(false); }}>确认</button>
-            <button type="button" class="runtime-log__text-button" onClick={() => setConfirmClear(false)}>取消</button>
-          </Show>
+            <Show when={confirmClear()}>
+              <div
+                id="runtime-log-clear-confirm"
+                class="runtime-log__confirm"
+                role="dialog"
+                aria-labelledby="runtime-log-clear-title"
+              >
+                <strong id="runtime-log-clear-title">清空日志？</strong>
+                <span>仅清空当前会话缓存，不删除日志文件。</span>
+                <div class="runtime-log__confirm-actions">
+                  <button type="button" class="runtime-log__text-button" onClick={() => setConfirmClear(false)}>取消</button>
+                  <button
+                    type="button"
+                    class="runtime-log__text-button runtime-log__text-button--danger"
+                    onClick={() => { props.onClear(); setConfirmClear(false); }}
+                  >
+                    清空
+                  </button>
+                </div>
+              </div>
+            </Show>
+          </div>
           <button type="button" class="runtime-log__icon-button" title="收起日志" aria-label="收起日志" onClick={props.onClose}>
             <X size={15} />
           </button>
