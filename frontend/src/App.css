@@ -893,7 +893,10 @@ select:focus-visible,
 }
 
 /* --- 名称列 --- */
-.frame-table__th--name,
+.frame-table__th--name {
+  color: var(--text-secondary);
+}
+
 .frame-table__td--name {
   font-size: 11px;
   color: var(--text-primary);
