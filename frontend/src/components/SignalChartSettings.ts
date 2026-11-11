@@ -19,12 +19,20 @@ export function loadGridEnabled(projectName: string): boolean {
   return loadSettings(projectName).gridEnabled !== false;
 }
 
+export function loadYAxisAutoFit(projectName: string): boolean {
+  return loadSettings(projectName).yAxisAutoFit !== false;
+}
+
 export function saveTimeFormat(projectName: string, timeFormat: SignalChartTimeFormat): void {
   saveSettings(projectName, { timeFormat });
 }
 
 export function saveGridEnabled(projectName: string, gridEnabled: boolean): void {
   saveSettings(projectName, { gridEnabled });
+}
+
+export function saveYAxisAutoFit(projectName: string, yAxisAutoFit: boolean): void {
+  saveSettings(projectName, { yAxisAutoFit });
 }
 
 function loadSettings(projectName: string): Record<string, unknown> {

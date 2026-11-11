@@ -16,14 +16,17 @@ import {
   ChevronUp,
   Check,
   Grid3X3,
+  Scaling,
 } from 'lucide-solid';
 import type { ChartDataPoint, ChartSignal, DbcBinding, PlaylistFileInfo } from '../types';
 import { chartSignalKey } from '../types';
 import {
   loadGridEnabled,
   loadTimeFormat,
+  loadYAxisAutoFit,
   saveGridEnabled,
   saveTimeFormat,
+  saveYAxisAutoFit,
   type SignalChartTimeFormat,
 } from './SignalChartSettings';
 import AddSignalDialog from './AddSignalDialog';
@@ -172,10 +175,12 @@ const SignalChart: Component<SignalChartProps> = (props) => {
     loadTimeFormat(props.projectName),
   );
   const [gridEnabled, setGridEnabled] = createSignal(loadGridEnabled(props.projectName));
+  const [yAxisAutoFit, setYAxisAutoFit] = createSignal(loadYAxisAutoFit(props.projectName));
   const [isTimeMenuOpen, setIsTimeMenuOpen] = createSignal(false);
   let timeMenuRef!: HTMLDivElement;
   let userZoomedX = false;
   let programmaticScaleChange = false;
+  const frozenYRanges = new Map<string, { min: number; max: number }>();
 
   const visibleSignals = createMemo(() =>
     props.signals.filter(s => s.visible)
@@ -236,6 +241,23 @@ const SignalChart: Component<SignalChartProps> = (props) => {
     const enabled = !gridEnabled();
     setGridEnabled(enabled);
     saveGridEnabled(props.projectName, enabled);
+  };
+
+  const captureYRanges = (u: uPlot, signals: ChartSignal[]) => {
+    for (const signal of signals) {
+      const scale = u.scales[`signal:${chartSignalKey(signal)}`];
+      if (scale.min != null && scale.max != null) {
+        frozenYRanges.set(chartSignalKey(signal), { min: scale.min, max: scale.max });
+      }
+    }
+  };
+
+  const toggleYAxisAutoFit = () => {
+    const enabled = !yAxisAutoFit();
+    if (!enabled && plot) captureYRanges(plot, visibleSignals());
+    if (enabled) frozenYRanges.clear();
+    setYAxisAutoFit(enabled);
+    saveYAxisAutoFit(props.projectName, enabled);
   };
 
   const updateCursorCoordinates = (u: uPlot) => {
@@ -380,7 +402,11 @@ const SignalChart: Component<SignalChartProps> = (props) => {
       const key = chartSignalKey(signal);
       const scale = `signal:${key}`;
       const color = signalColorMap().get(key) ?? '#888';
-      scales[scale] = { auto: true };
+      const frozenRange = frozenYRanges.get(key);
+      scales[scale] = {
+        auto: yAxisAutoFit(),
+        ...(frozenRange ? { min: frozenRange.min, max: frozenRange.max } : {}),
+      };
       axes.push({
         scale,
         side: index % 2 === 0 ? 1 : 3,
@@ -493,6 +519,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
     createEffect(() => {
       setTimeFormat(loadTimeFormat(props.projectName));
       setGridEnabled(loadGridEnabled(props.projectName));
+      setYAxisAutoFit(loadYAxisAutoFit(props.projectName));
       queueMicrotask(() => plot?.redraw());
     });
 
@@ -520,6 +547,29 @@ const SignalChart: Component<SignalChartProps> = (props) => {
         }
       });
       plot.redraw();
+    });
+
+    createEffect(() => {
+      const enabled = yAxisAutoFit();
+      const signals = visibleSignals();
+      if (!plot) return;
+
+      if (enabled) {
+        for (const signal of signals) {
+          const scaleKey = `signal:${chartSignalKey(signal)}`;
+          if (plot.scales[scaleKey]) plot.scales[scaleKey].auto = true;
+        }
+        plot.setData(plot.data, true);
+      } else {
+        captureYRanges(plot, signals);
+        for (const signal of signals) {
+          const scaleKey = `signal:${chartSignalKey(signal)}`;
+          const frozenRange = frozenYRanges.get(chartSignalKey(signal));
+          if (plot.scales[scaleKey]) plot.scales[scaleKey].auto = false;
+          if (frozenRange) plot.setScale(scaleKey, frozenRange);
+        }
+        plot.redraw();
+      }
     });
 
     const handleWheelZoom = (event: WheelEvent) => {
@@ -576,6 +626,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
         programmaticScaleChange = true;
         plot = new uPlot(buildOpts(sigs), initialData, containerRef);
         programmaticScaleChange = false;
+        if (!yAxisAutoFit()) captureYRanges(plot, sigs);
       }
     });
 
@@ -680,6 +731,17 @@ const SignalChart: Component<SignalChartProps> = (props) => {
           aria-pressed={gridEnabled()}
         >
           <Grid3X3 size={14} strokeWidth={2} />
+        </button>
+
+        <button
+          class="signal-chart__tool-btn"
+          classList={{ 'signal-chart__tool-btn--active': yAxisAutoFit() }}
+          onClick={toggleYAxisAutoFit}
+          title={yAxisAutoFit() ? 'Y 轴自适应: 开' : 'Y 轴自适应: 关'}
+          aria-label="Y 轴自适应"
+          aria-pressed={yAxisAutoFit()}
+        >
+          <Scaling size={14} strokeWidth={2} />
         </button>
 
         <div ref={timeMenuRef} class="signal-chart__time-control">
