@@ -509,7 +509,14 @@ const SignalChart: Component<SignalChartProps> = (props) => {
   const toggleViewPaused = () => {
     if (pausedHistory() !== null) {
       setPausedHistory(null);
-      if (yAxisAutoFit() && plot) autoFitYRanges(plot, visibleSignals());
+      if (yAxisAutoFit()) {
+        if (plot) {
+          autoFitYRanges(plot, visibleSignals());
+        } else {
+          frozenYRanges.clear();
+          setHasManualYOverrides(false);
+        }
+      }
       return;
     }
 
@@ -897,8 +904,8 @@ const SignalChart: Component<SignalChartProps> = (props) => {
 
     createEffect(() => {
       const enabled = yAxisAutoFit();
-      const signals = visibleSignals();
       if (!plot) return;
+      const signals = untrack(visibleSignals);
 
       if (enabled) {
         autoFitYRanges(plot, signals);
