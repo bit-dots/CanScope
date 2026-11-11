@@ -116,11 +116,21 @@ function formatHex(id: number): string {
   return '0x' + id.toString(16).toUpperCase();
 }
 
-function getTimePrecision(values: number[]): number {
-  const step = values.slice(1).map((value, index) => Math.abs(value - values[index]))
-    .find((value) => value > 0);
-  if (step === undefined || step >= 1) return 0;
-  return Math.min(3, Math.ceil(-Math.log10(step)));
+const TIME_AXIS_INCREMENTS = [
+  0.001, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5,
+  1, 2, 5, 10, 15, 30,
+  60, 120, 300, 600, 900, 1_800,
+  3_600, 7_200, 10_800, 21_600, 43_200,
+  86_400, 172_800, 432_000, 604_800, 1_209_600,
+  2_592_000, 7_776_000, 15_552_000, 31_536_000,
+];
+const X_AXIS_MIN_LABEL_SPACE = 70;
+
+function getTimePrecision(step: number): number {
+  if (step <= 0 || step >= 1) return 0;
+  const [coefficient, exponent = '0'] = step.toString().toLowerCase().split('e');
+  const decimalPlaces = (coefficient.split('.')[1]?.length ?? 0) - Number(exponent);
+  return Math.min(6, Math.max(0, decimalPlaces));
 }
 
 function formatRelativeSeconds(seconds: number, precision: number): string {
@@ -151,6 +161,16 @@ function formatAbsoluteDate(date: Date): string {
   const seconds = date.getSeconds().toString().padStart(2, '0');
   const milliseconds = date.getMilliseconds().toString().padStart(3, '0');
   return `${year}-${month}-${day} ${hours}:${minutes}:${seconds}.${milliseconds}`;
+}
+
+function formatClockTime(date: Date, precision: number): string {
+  const hours = date.getHours().toString().padStart(2, '0');
+  const minutes = date.getMinutes().toString().padStart(2, '0');
+  const seconds = date.getSeconds().toString().padStart(2, '0');
+  const fraction = precision > 0
+    ? `.${date.getMilliseconds().toString().padStart(3, '0').slice(0, precision)}`
+    : '';
+  return `${hours}:${minutes}:${seconds}${fraction}`;
 }
 
 function formatCount(n: number): string {
@@ -260,6 +280,93 @@ const SignalChart: Component<SignalChartProps> = (props) => {
 
     const fileOffset = file.timestampOrigin + file.playStartOffset + timestamp - file.startOffset;
     return new Date(startTime.getTime() + Math.round(fileOffset * 1000));
+  };
+
+  const formatRelativeDaysTicks = (values: number[], step: number): string[] => {
+    const precision = getTimePrecision(step);
+    return values.map((value, index) => {
+      const currentSeconds = Number(Math.abs(value).toFixed(precision));
+      const previousSeconds = index > 0
+        ? Number(Math.abs(values[index - 1]).toFixed(precision))
+        : null;
+      const days = Math.floor(currentSeconds / 86_400);
+      const hours = Math.floor((currentSeconds % 86_400) / 3_600);
+      const minutes = Math.floor((currentSeconds % 3_600) / 60);
+      const wholeSeconds = Math.floor(currentSeconds % 60);
+      const seconds = `${wholeSeconds.toString().padStart(2, '0')}${
+        precision > 0 ? (currentSeconds % 1).toFixed(precision).slice(1) : ''
+      }`;
+      const sign = value < 0 ? '-' : '';
+
+      if (step >= 86_400) return `${sign}${days}d`;
+      if (step >= 3_600) return `${sign}${days > 0 ? `${days}d ` : ''}${hours}h`;
+      if (step >= 60) {
+        return `${sign}${days > 0 ? `${days}:` : ''}${hours.toString().padStart(2, '0')}:${minutes.toString().padStart(2, '0')}`;
+      }
+
+      const previousDays = previousSeconds === null
+        ? null
+        : Math.floor(previousSeconds / 86_400);
+      const previousHours = previousSeconds === null
+        ? null
+        : Math.floor((previousSeconds % 86_400) / 3_600);
+      const previousMinutes = previousSeconds === null
+        ? null
+        : Math.floor((previousSeconds % 3_600) / 60);
+      if (previousSeconds === null || days !== previousDays) {
+        return `${sign}${days > 0 ? `${days}:` : ''}${hours.toString().padStart(2, '0')}:${minutes.toString().padStart(2, '0')}:${seconds}`;
+      }
+      if (hours !== previousHours) {
+        return `${sign}${hours.toString().padStart(2, '0')}:${minutes.toString().padStart(2, '0')}:${seconds}`;
+      }
+      if (minutes !== previousMinutes) return `${sign}${minutes.toString().padStart(2, '0')}:${seconds}`;
+      return `${sign}${seconds}`;
+    });
+  };
+
+  const formatXAxisTicks = (values: number[], step: number): string[] => {
+    const precision = getTimePrecision(step);
+    switch (timeFormat()) {
+      case 'relative-days':
+        return formatRelativeDaysTicks(values, step);
+      case 'absolute': {
+        let previousDate: Date | null = null;
+        const relativeFallback = formatRelativeDaysTicks(values, step);
+        return values.map((timestamp, index) => {
+          const date = absoluteTimeAt(timestamp);
+          if (!date) return `相对 ${relativeFallback[index]}`;
+
+          const dateChanged = !previousDate ||
+            date.getFullYear() !== previousDate.getFullYear() ||
+            date.getMonth() !== previousDate.getMonth() ||
+            date.getDate() !== previousDate.getDate();
+          const minuteChanged = !previousDate ||
+            date.getHours() !== previousDate.getHours() ||
+            date.getMinutes() !== previousDate.getMinutes();
+          previousDate = date;
+
+          if (dateChanged) {
+            const dateLabel = `${date.getFullYear().toString().padStart(4, '0')}-${(date.getMonth() + 1).toString().padStart(2, '0')}-${date.getDate().toString().padStart(2, '0')}`;
+            if (step >= 60) {
+              return `${dateLabel} ${date.getHours().toString().padStart(2, '0')}:${date.getMinutes().toString().padStart(2, '0')}`;
+            }
+            return `${dateLabel} ${formatClockTime(date, 0)}`;
+          }
+          if (step >= 60) {
+            return `${date.getHours().toString().padStart(2, '0')}:${date.getMinutes().toString().padStart(2, '0')}`;
+          }
+          if (minuteChanged) return formatClockTime(date, precision);
+          return `${date.getSeconds().toString().padStart(2, '0')}${
+            precision > 0
+              ? `.${date.getMilliseconds().toString().padStart(3, '0').slice(0, precision)}`
+              : ''
+          }`;
+        });
+      }
+      case 'relative-seconds':
+      default:
+        return values.map((value) => formatRelativeSeconds(value, precision));
+    }
   };
 
   const formatXAxisValue = (timestamp: number, precision = 3): string => {
@@ -451,10 +558,33 @@ const SignalChart: Component<SignalChartProps> = (props) => {
         font: '10px "JetBrains Mono", monospace',
         stroke: '#888',
         gap: 6,
-        values: (_u, values) => {
-          const precision = getTimePrecision(values);
-          return values.map((value) => formatXAxisValue(value, precision));
+        space: (u, _axisIdx, min, max, plotDim) => {
+          const span = max - min;
+          if (!Number.isFinite(span) || span <= 0 || plotDim <= 0) {
+            return X_AXIS_MIN_LABEL_SPACE;
+          }
+
+          const targetIncrement = span * X_AXIS_MIN_LABEL_SPACE / plotDim;
+          const increment = TIME_AXIS_INCREMENTS.find((value) => value >= targetIncrement)
+            ?? TIME_AXIS_INCREMENTS[TIME_AXIS_INCREMENTS.length - 1];
+          const precision = getTimePrecision(increment);
+          const firstTick = Number((Math.ceil(min / increment) * increment).toFixed(precision));
+          const tickCount = Math.min(128, Math.ceil((max - firstTick) / increment) + 1);
+          const tickValues = Array.from({ length: Math.max(0, tickCount) }, (_, index) =>
+            Number((firstTick + index * increment).toFixed(precision)),
+          ).filter((value) => value <= max + increment * 1e-9);
+          const labels = formatXAxisTicks(tickValues, increment);
+          if (labels.length === 0) return X_AXIS_MIN_LABEL_SPACE;
+
+          u.ctx.save();
+          u.ctx.font = '10px "JetBrains Mono", monospace';
+          const widestLabel = Math.max(...labels.map((label) => u.ctx.measureText(label).width));
+          u.ctx.restore();
+          return Math.max(X_AXIS_MIN_LABEL_SPACE, Math.ceil(widestLabel + 12));
         },
+        incrs: TIME_AXIS_INCREMENTS,
+        values: (_u, values, _axisIdx, _foundSpace, foundIncr) =>
+          formatXAxisTicks(values, foundIncr),
       },
     ];
 
