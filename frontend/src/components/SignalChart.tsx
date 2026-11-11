@@ -537,20 +537,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
     programmaticScaleChange = wasProgrammaticScaleChange;
   };
 
-  const resetManualYOverrides = () => {
-    frozenYRanges.clear();
-    setHasManualYOverrides(false);
-    if (!plot) return;
-
-    autoFitYRanges(plot, visibleSignals());
-  };
-
   const toggleYAxisAutoFit = () => {
-    if (yAxisAutoFit() && hasManualYOverrides()) {
-      resetManualYOverrides();
-      return;
-    }
-
     const enabled = !yAxisAutoFit();
     if (!enabled && plot) captureYRanges(plot, visibleSignals());
     if (enabled) {
@@ -1111,7 +1098,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
           onClick={toggleYAxisAutoFit}
           title={
             yAxisAutoFit()
-              ? hasManualYOverrides() ? '重置手动 Y 轴量程' : 'Y 轴自适应: 开'
+              ? hasManualYOverrides() ? 'Y 轴自适应: 开（含手动量程）' : 'Y 轴自适应: 开'
               : 'Y 轴自适应: 关'
           }
           aria-label="Y 轴自适应"
