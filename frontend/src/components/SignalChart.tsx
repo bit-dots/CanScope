@@ -768,7 +768,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
         auto: !frozenRange,
         range: (u, min, max) => {
           if (u.data[0]?.length === 0) {
-            if (!u.scales[scale]?.auto && min != null && max != null) return [min, max];
+            if (frozenYRanges.has(key) && min != null && max != null) return [min, max];
             return getAutoYAxisRange(Number.NaN, Number.NaN, signal.min, signal.max);
           }
           return getAutoYAxisRange(min, max, signal.min, signal.max);
@@ -928,11 +928,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
         }
 
         const overRect = plot.over.getBoundingClientRect();
-        if (
-          event.deltaY === 0 ||
-          event.clientY < overRect.top ||
-          event.clientY > overRect.bottom
-        ) return;
+        if (event.deltaY === 0) return;
 
         const scaleKey = `signal:${signalKey}`;
         const scale = plot.scales[scaleKey];
