@@ -24,7 +24,6 @@ import type {
   ChartDataPoint,
   ChartSignal,
   DbcBinding,
-  PlaybackState,
   PlaylistFileInfo,
 } from '../types';
 import { chartSignalKey } from '../types';
@@ -46,7 +45,6 @@ interface SignalChartProps {
   cacheWarning: string | null;
   dbcBindings: DbcBinding[];
   projectName: string;
-  playbackState: PlaybackState;
   playbackFiles?: PlaylistFileInfo[];
   onRemoveSignal: (s: ChartSignal) => void;
   onToggleSignalVisibility: (s: ChartSignal) => void;
@@ -511,6 +509,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
   const toggleViewPaused = () => {
     if (pausedHistory() !== null) {
       setPausedHistory(null);
+      if (yAxisAutoFit() && plot) autoFitYRanges(plot, visibleSignals());
       return;
     }
 
@@ -760,10 +759,13 @@ const SignalChart: Component<SignalChartProps> = (props) => {
       const frozenRange = frozenYRanges.get(key);
       scales[scale] = {
         auto: !frozenRange,
-        range: (u, min, max) =>
-          u.data[0]?.length === 0 && min != null && max != null
-            ? [min, max]
-            : getAutoYAxisRange(min, max, signal.min, signal.max),
+        range: (u, min, max) => {
+          if (u.data[0]?.length === 0) {
+            if (!u.scales[scale]?.auto && min != null && max != null) return [min, max];
+            return getAutoYAxisRange(Number.NaN, Number.NaN, signal.min, signal.max);
+          }
+          return getAutoYAxisRange(min, max, signal.min, signal.max);
+        },
         ...(frozenRange ? { min: frozenRange.min, max: frozenRange.max } : {}),
       };
     });
@@ -894,10 +896,9 @@ const SignalChart: Component<SignalChartProps> = (props) => {
     });
 
     createEffect(() => {
-      const paused = viewPaused();
       const enabled = yAxisAutoFit();
       const signals = visibleSignals();
-      if (!plot || paused) return;
+      if (!plot) return;
 
       if (enabled) {
         autoFitYRanges(plot, signals);
@@ -914,12 +915,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
       const signalKey = axisColumn?.dataset.signalKey;
 
       if (axisColumn && signalKey && plotStageRef.contains(axisColumn)) {
-        if (
-          !viewPaused() &&
-          props.playbackState === 'playing' &&
-          dataPointCount() > 0 &&
-          yAxisAutoFit()
-        ) {
+        if (!viewPaused() && yAxisAutoFit()) {
           event.preventDefault();
           return;
         }
