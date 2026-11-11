@@ -130,7 +130,7 @@ function getAutoYAxisRange(
     physicalMin < physicalMax;
 
   if (!Number.isFinite(dataMin) || !Number.isFinite(dataMax)) {
-    return hasPhysicalRange ? [physicalMin, physicalMax] : [null, null];
+    return hasPhysicalRange ? [physicalMin, physicalMax] : [-1, 1];
   }
 
   const min = Math.min(dataMin, dataMax);
