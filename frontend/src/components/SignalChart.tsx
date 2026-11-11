@@ -11,9 +11,14 @@ import {
   Circle,
   Eye,
   EyeOff,
+  ListClock,
+  ChevronDown,
+  ChevronUp,
+  Check,
 } from 'lucide-solid';
-import type { ChartDataPoint, ChartSignal, DbcBinding } from '../types';
+import type { ChartDataPoint, ChartSignal, DbcBinding, PlaylistFileInfo } from '../types';
 import { chartSignalKey } from '../types';
+import { loadTimeFormat, saveTimeFormat, type SignalChartTimeFormat } from './SignalChartSettings';
 import AddSignalDialog from './AddSignalDialog';
 import './SignalChart.css';
 
@@ -22,6 +27,8 @@ interface SignalChartProps {
   history: Record<string, ChartDataPoint[]>;
   cacheWarning: string | null;
   dbcBindings: DbcBinding[];
+  projectName: string;
+  playbackFiles?: PlaylistFileInfo[];
   onRemoveSignal: (s: ChartSignal) => void;
   onToggleSignalVisibility: (s: ChartSignal) => void;
   onAddSignals: (signals: ChartSignal[]) => void;
@@ -99,15 +106,41 @@ function formatHex(id: number): string {
   return '0x' + id.toString(16).toUpperCase();
 }
 
-function formatTimeDelta(seconds: number): string {
-  const h = Math.floor(seconds / 3600);
-  const m = Math.floor((seconds % 3600) / 60);
-  const s = Math.floor(seconds % 60);
-  const ms = Math.floor((seconds % 1) * 1000);
-  if (h > 0) {
-    return `${h}:${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}.${ms.toString().padStart(3, '0')}`;
-  }
-  return `${m}:${s.toString().padStart(2, '0')}.${ms.toString().padStart(3, '0')}`;
+function getTimePrecision(values: number[]): number {
+  const step = values.slice(1).map((value, index) => Math.abs(value - values[index]))
+    .find((value) => value > 0);
+  if (step === undefined || step >= 1) return 0;
+  return Math.min(3, Math.ceil(-Math.log10(step)));
+}
+
+function formatRelativeSeconds(seconds: number, precision: number): string {
+  return seconds.toFixed(precision);
+}
+
+function formatRelativeDays(seconds: number, precision: number): string {
+  const sign = seconds < 0 ? '-' : '';
+  const precisionMs = 10 ** (3 - precision);
+  const totalMs = Math.round(Math.abs(seconds) * 1000 / precisionMs) * precisionMs;
+  const days = Math.floor(totalMs / 86_400_000);
+  const hours = Math.floor((totalMs % 86_400_000) / 3_600_000);
+  const minutes = Math.floor((totalMs % 3_600_000) / 60_000);
+  const wholeSeconds = Math.floor((totalMs % 60_000) / 1000);
+  const milliseconds = totalMs % 1000;
+  const time = `${hours.toString().padStart(2, '0')}:${minutes.toString().padStart(2, '0')}:${wholeSeconds.toString().padStart(2, '0')}`;
+  if (precision === 0) return `${sign}${days}:${time}`;
+  const fraction = (milliseconds / 1000).toFixed(precision).slice(1);
+  return `${sign}${days}:${time}${fraction}`;
+}
+
+function formatAbsoluteDate(date: Date): string {
+  const year = date.getFullYear().toString().padStart(4, '0');
+  const month = (date.getMonth() + 1).toString().padStart(2, '0');
+  const day = date.getDate().toString().padStart(2, '0');
+  const hours = date.getHours().toString().padStart(2, '0');
+  const minutes = date.getMinutes().toString().padStart(2, '0');
+  const seconds = date.getSeconds().toString().padStart(2, '0');
+  const milliseconds = date.getMilliseconds().toString().padStart(3, '0');
+  return `${year}-${month}-${day} ${hours}:${minutes}:${seconds}.${milliseconds}`;
 }
 
 function formatCount(n: number): string {
@@ -128,6 +161,11 @@ const SignalChart: Component<SignalChartProps> = (props) => {
   const [selectedKey, setSelectedKey] = createSignal<string | null>(null);
   const [sidebarWidth, setSidebarWidth] = createSignal(220);
   const [sidebarVisible, setSidebarVisible] = createSignal(true);
+  const [timeFormat, setTimeFormat] = createSignal<SignalChartTimeFormat>(
+    loadTimeFormat(props.projectName),
+  );
+  const [isTimeMenuOpen, setIsTimeMenuOpen] = createSignal(false);
+  let timeMenuRef!: HTMLDivElement;
   let userZoomedX = false;
   let programmaticScaleChange = false;
 
@@ -137,6 +175,54 @@ const SignalChart: Component<SignalChartProps> = (props) => {
   const selectedSignal = createMemo(() =>
     props.signals.find((signal) => chartSignalKey(signal) === selectedKey()) ?? null,
   );
+
+  const absoluteTimeAt = (timestamp: number): Date | null => {
+    const enabledFiles = (props.playbackFiles ?? [])
+      .filter((file) => file.enabled)
+      .slice()
+      .sort((a, b) => a.startOffset - b.startOffset);
+    if (enabledFiles.length === 0) return null;
+
+    let fileIndex = enabledFiles.findIndex((file, index) => {
+      const nextFileStart = enabledFiles[index + 1]?.startOffset;
+      const endOffset = file.endOffset ?? nextFileStart;
+      return timestamp >= file.startOffset && (endOffset === undefined || timestamp < endOffset);
+    });
+    if (fileIndex < 0) {
+      fileIndex = timestamp < enabledFiles[0].startOffset ? 0 : enabledFiles.length - 1;
+    }
+
+    const file = enabledFiles[fileIndex];
+    if (!file.startTime) return null;
+    const startTime = new Date(file.startTime);
+    if (Number.isNaN(startTime.getTime())) return null;
+
+    const fileOffset = file.timestampOrigin + file.playStartOffset + timestamp - file.startOffset;
+    return new Date(startTime.getTime() + Math.round(fileOffset * 1000));
+  };
+
+  const formatXAxisValue = (timestamp: number, precision = 3): string => {
+    switch (timeFormat()) {
+      case 'relative-days':
+        return formatRelativeDays(timestamp, precision);
+      case 'absolute': {
+        const absoluteTime = absoluteTimeAt(timestamp);
+        return absoluteTime
+          ? formatAbsoluteDate(absoluteTime)
+          : `相对 ${formatRelativeDays(timestamp, precision)}`;
+      }
+      case 'relative-seconds':
+      default:
+        return formatRelativeSeconds(timestamp, precision);
+    }
+  };
+
+  const handleTimeFormatSelect = (format: SignalChartTimeFormat) => {
+    setTimeFormat(format);
+    saveTimeFormat(props.projectName, format);
+    setIsTimeMenuOpen(false);
+    plot?.redraw();
+  };
 
   const updateCursorCoordinates = (u: uPlot) => {
     const { left, top } = u.cursor;
@@ -242,7 +328,18 @@ const SignalChart: Component<SignalChartProps> = (props) => {
 
   const buildOpts = (sigs: ChartSignal[]): uPlot.Options => {
     const scales: NonNullable<uPlot.Options['scales']> = {
-      x: { time: false },
+      x: {
+        time: false,
+        range: (_u, min, max) => {
+          const span = max - min;
+          if (span > 86_400) return [max - 86_400, max];
+          if (span < 0.001) {
+            const center = (min + max) / 2;
+            return [center - 0.0005, center + 0.0005];
+          }
+          return [min, max];
+        },
+      },
     };
     const axes: NonNullable<uPlot.Options['axes']> = [
       {
@@ -253,6 +350,10 @@ const SignalChart: Component<SignalChartProps> = (props) => {
         font: '10px "JetBrains Mono", monospace',
         stroke: '#888',
         gap: 6,
+        values: (_u, values) => {
+          const precision = getTimePrecision(values);
+          return values.map((value) => formatXAxisValue(value, precision));
+        },
       },
     ];
 
@@ -366,9 +467,63 @@ const SignalChart: Component<SignalChartProps> = (props) => {
 
   onMount(() => {
     createEffect(() => {
+      setTimeFormat(loadTimeFormat(props.projectName));
+      queueMicrotask(() => plot?.redraw());
+    });
+
+    createEffect(() => {
+      props.playbackFiles;
+      queueMicrotask(() => plot?.redraw());
+    });
+
+    createEffect(() => {
       selectedSignal();
       if (plot) updateCursorCoordinates(plot);
     });
+
+    const handleWheelZoom = (event: WheelEvent) => {
+      if (!plot) return;
+      const plotRect = plot.over.getBoundingClientRect();
+      const legend = plot.root.querySelector('.u-legend');
+      const axisBottom = legend?.getBoundingClientRect().top ?? plot.root.getBoundingClientRect().bottom;
+      if (
+        event.clientX < plotRect.left ||
+        event.clientX > plotRect.right ||
+        event.clientY < plotRect.bottom ||
+        event.clientY >= axisBottom
+      ) return;
+
+      const { min, max } = plot.scales.x;
+      if (min == null || max == null || max <= min) return;
+
+      const pointerX = Math.max(0, Math.min(
+        plot.bbox.width,
+        event.clientX - plot.over.getBoundingClientRect().left,
+      ));
+      const anchor = plot.posToVal(pointerX, 'x');
+      const anchorRatio = Math.max(0, Math.min(1, (anchor - min) / (max - min)));
+      const currentRange = max - min;
+      const nextRange = Math.max(
+        0.001,
+        Math.min(86_400, currentRange * (event.deltaY < 0 ? 0.8 : 1.25)),
+      );
+      const nextMin = anchor - nextRange * anchorRatio;
+      programmaticScaleChange = true;
+      plot.setScale('x', { min: nextMin, max: nextMin + nextRange });
+      programmaticScaleChange = false;
+      userZoomedX = true;
+      event.preventDefault();
+    };
+
+    const closeTimeMenu = (event: MouseEvent) => {
+      if (!timeMenuRef?.contains(event.target as Node)) setIsTimeMenuOpen(false);
+    };
+    const onTimeMenuKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setIsTimeMenuOpen(false);
+    };
+    containerRef.addEventListener('wheel', handleWheelZoom, { passive: false });
+    document.addEventListener('mousedown', closeTimeMenu);
+    document.addEventListener('keydown', onTimeMenuKeyDown);
 
     createEffect(() => {
       const sigs = visibleSignals();
@@ -416,6 +571,9 @@ const SignalChart: Component<SignalChartProps> = (props) => {
     onCleanup(() => {
       resizeObserver.disconnect();
       window.removeEventListener('resize', onResize);
+      containerRef.removeEventListener('wheel', handleWheelZoom);
+      document.removeEventListener('mousedown', closeTimeMenu);
+      document.removeEventListener('keydown', onTimeMenuKeyDown);
       clearPlot();
     });
   });
@@ -471,6 +629,45 @@ const SignalChart: Component<SignalChartProps> = (props) => {
         >
           <PanelLeft size={14} strokeWidth={2} />
         </button>
+
+        <div ref={timeMenuRef} class="signal-chart__time-control">
+          <button
+            class="signal-chart__tool-btn signal-chart__time-button"
+            classList={{ 'signal-chart__tool-btn--active': isTimeMenuOpen() }}
+            title="X 轴时间显示格式"
+            aria-label="X 轴时间显示格式"
+            aria-haspopup="menu"
+            aria-expanded={isTimeMenuOpen()}
+            onClick={() => setIsTimeMenuOpen((open) => !open)}
+          >
+            <ListClock size={14} strokeWidth={2} />
+            {isTimeMenuOpen() ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
+          </button>
+          <Show when={isTimeMenuOpen()}>
+            <div class="signal-chart__time-menu" role="menu" aria-label="X 轴时间格式">
+              <For each={[
+                { value: 'relative-seconds' as const, label: '相对时间（秒）' },
+                { value: 'relative-days' as const, label: '相对时间（日:时:分:秒）' },
+                { value: 'absolute' as const, label: '绝对时间' },
+              ]}>
+                {(option) => (
+                  <button
+                    class="signal-chart__time-menu-item"
+                    classList={{ 'signal-chart__time-menu-item--selected': timeFormat() === option.value }}
+                    role="menuitemradio"
+                    aria-checked={timeFormat() === option.value}
+                    onClick={() => handleTimeFormatSelect(option.value)}
+                  >
+                    <span class="signal-chart__time-menu-check">
+                      {timeFormat() === option.value && <Check size={12} />}
+                    </span>
+                    <span>{option.label}</span>
+                  </button>
+                )}
+              </For>
+            </div>
+          </Show>
+        </div>
       </div>
 
       <Show when={props.cacheWarning}>
@@ -615,7 +812,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
             <span class="signal-chart__status-label">X:</span>
             <span class="signal-chart__status-value">
               {cursorCoordinates().timestamp != null
-                ? formatTimeDelta(cursorCoordinates().timestamp!)
+                ? formatXAxisValue(cursorCoordinates().timestamp!)
                 : '\u2014'}
             </span>
           </div>

@@ -1886,6 +1886,8 @@ function App() {
                         signals={chartSignals()}
                         history={chartHistory()}
                         cacheWarning={chartCacheWarning()}
+                        projectName={project()?.name ?? '未命名'}
+                        playbackFiles={metadata()?.files}
                         dbcBindings={(project()?.dbcBindings ?? []).filter((binding) =>
                           !(project()?.disabledChannelIds ?? []).includes(binding.busId),
                         )}
