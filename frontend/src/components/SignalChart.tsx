@@ -15,10 +15,17 @@ import {
   ChevronDown,
   ChevronUp,
   Check,
+  Grid3X3,
 } from 'lucide-solid';
 import type { ChartDataPoint, ChartSignal, DbcBinding, PlaylistFileInfo } from '../types';
 import { chartSignalKey } from '../types';
-import { loadTimeFormat, saveTimeFormat, type SignalChartTimeFormat } from './SignalChartSettings';
+import {
+  loadGridEnabled,
+  loadTimeFormat,
+  saveGridEnabled,
+  saveTimeFormat,
+  type SignalChartTimeFormat,
+} from './SignalChartSettings';
 import AddSignalDialog from './AddSignalDialog';
 import './SignalChart.css';
 
@@ -164,6 +171,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
   const [timeFormat, setTimeFormat] = createSignal<SignalChartTimeFormat>(
     loadTimeFormat(props.projectName),
   );
+  const [gridEnabled, setGridEnabled] = createSignal(loadGridEnabled(props.projectName));
   const [isTimeMenuOpen, setIsTimeMenuOpen] = createSignal(false);
   let timeMenuRef!: HTMLDivElement;
   let userZoomedX = false;
@@ -222,6 +230,12 @@ const SignalChart: Component<SignalChartProps> = (props) => {
     saveTimeFormat(props.projectName, format);
     setIsTimeMenuOpen(false);
     plot?.redraw();
+  };
+
+  const toggleGrid = () => {
+    const enabled = !gridEnabled();
+    setGridEnabled(enabled);
+    saveGridEnabled(props.projectName, enabled);
   };
 
   const updateCursorCoordinates = (u: uPlot) => {
@@ -345,7 +359,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
       {
         scale: 'x',
         side: 2,
-        grid: { show: true, stroke: 'var(--border)', width: 0.5 },
+        grid: { show: gridEnabled(), stroke: 'var(--border)', width: 0.5 },
         ticks: { stroke: '#666', size: 4 },
         font: '10px "JetBrains Mono", monospace',
         stroke: '#888',
@@ -365,7 +379,11 @@ const SignalChart: Component<SignalChartProps> = (props) => {
       axes.push({
         scale,
         side: index % 2 === 0 ? 1 : 3,
-        grid: { show: false },
+        grid: {
+          show: gridEnabled() && selectedKey() === key,
+          stroke: 'var(--border)',
+          width: 0.5,
+        },
         ticks: { stroke: color, size: 4 },
         font: '10px "JetBrains Mono", monospace',
         stroke: color,
@@ -468,6 +486,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
   onMount(() => {
     createEffect(() => {
       setTimeFormat(loadTimeFormat(props.projectName));
+      setGridEnabled(loadGridEnabled(props.projectName));
       queueMicrotask(() => plot?.redraw());
     });
 
@@ -479,6 +498,22 @@ const SignalChart: Component<SignalChartProps> = (props) => {
     createEffect(() => {
       selectedSignal();
       if (plot) updateCursorCoordinates(plot);
+    });
+
+    createEffect(() => {
+      const enabled = gridEnabled();
+      const selected = selectedKey();
+      const signals = visibleSignals();
+      if (!plot) return;
+
+      plot.axes[0].grid!.show = enabled;
+      signals.forEach((signal, index) => {
+        const axis = plot?.axes[index + 1];
+        if (axis?.grid) {
+          axis.grid.show = enabled && chartSignalKey(signal) === selected;
+        }
+      });
+      plot.redraw();
     });
 
     const handleWheelZoom = (event: WheelEvent) => {
@@ -628,6 +663,17 @@ const SignalChart: Component<SignalChartProps> = (props) => {
           title={sidebarVisible() ? '隐藏侧栏' : '显示侧栏'}
         >
           <PanelLeft size={14} strokeWidth={2} />
+        </button>
+
+        <button
+          class="signal-chart__tool-btn"
+          classList={{ 'signal-chart__tool-btn--active': gridEnabled() }}
+          onClick={toggleGrid}
+          title={gridEnabled() ? '隐藏网格' : '显示网格'}
+          aria-label={gridEnabled() ? '隐藏网格' : '显示网格'}
+          aria-pressed={gridEnabled()}
+        >
+          <Grid3X3 size={14} strokeWidth={2} />
         </button>
 
         <div ref={timeMenuRef} class="signal-chart__time-control">
