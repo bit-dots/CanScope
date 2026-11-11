@@ -156,6 +156,16 @@ function getAutoYAxisRange(
   return [center - halfSpan, center + halfSpan];
 }
 
+function getNiceYAxisStep(rawStep: number): number {
+  if (!Number.isFinite(rawStep) || rawStep <= 0) return 1;
+
+  const magnitude = 10 ** Math.floor(Math.log10(rawStep));
+  const normalized = rawStep / magnitude;
+  const multiplier = normalized <= 1 ? 1 : normalized <= 2 ? 2 : normalized <= 5 ? 5 : 10;
+  const step = multiplier * magnitude;
+  return Number.isFinite(step) && step > 0 ? step : rawStep;
+}
+
 const TIME_AXIS_INCREMENTS = [
   0.001, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5,
   1, 2, 5, 10, 15, 30,
@@ -243,6 +253,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
   );
   const [gridEnabled, setGridEnabled] = createSignal(loadGridEnabled(props.projectName));
   const [yAxisAutoFit, setYAxisAutoFit] = createSignal(loadYAxisAutoFit(props.projectName));
+  const [hasManualYOverrides, setHasManualYOverrides] = createSignal(false);
   const [isTimeMenuOpen, setIsTimeMenuOpen] = createSignal(false);
   let timeMenuRef!: HTMLDivElement;
   let userZoomedX = false;
@@ -287,14 +298,25 @@ const SignalChart: Component<SignalChartProps> = (props) => {
   const axisTicks = (signal: ChartSignal) => {
     const key = chartSignalKey(signal);
     const range = axisRanges()[key];
-    if (!range) return [];
+    if (!range || !Number.isFinite(range.min) || !Number.isFinite(range.max)) return [];
+
+    const span = range.max - range.min;
+    if (!Number.isFinite(span) || span <= 0) return [];
+
+    const intervalCount = Math.max(1, Math.floor(plotArea().height / 44));
+    const step = getNiceYAxisStep(span / intervalCount);
+    const firstIndex = Math.ceil(range.min / step - 1e-10);
+    const lastIndex = Math.floor(range.max / step + 1e-10);
+    const tickCount = Math.min(128, lastIndex - firstIndex + 1);
+    if (tickCount <= 0) return [];
+
     const scale = `signal:${key}`;
-    return Array.from({ length: 5 }, (_, index) => {
-      const ratio = index / 4;
-      const value = range.max - (range.max - range.min) * ratio;
+    const precision = Math.max(0, Math.min(12, Math.ceil(-Math.log10(step))));
+    return Array.from({ length: tickCount }, (_, index) => {
+      const value = Number(((firstIndex + index) * step).toFixed(precision));
       const position = plot?.valToPos(value, scale) ?? 0;
       return {
-        value: Number(value.toPrecision(5)).toString(),
+        value: value.toString(),
         position,
       };
     });
@@ -481,6 +503,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
         frozenYRanges.set(chartSignalKey(signal), { min: scale.min, max: scale.max });
       }
     }
+    setHasManualYOverrides(frozenYRanges.size > 0);
   };
 
   const freezeYRanges = (u: uPlot, signals: ChartSignal[]) => {
@@ -494,10 +517,30 @@ const SignalChart: Component<SignalChartProps> = (props) => {
     }
   };
 
+  const resetManualYOverrides = () => {
+    frozenYRanges.clear();
+    setHasManualYOverrides(false);
+    if (!plot) return;
+
+    for (const signal of visibleSignals()) {
+      const scaleKey = `signal:${chartSignalKey(signal)}`;
+      if (plot.scales[scaleKey]) plot.scales[scaleKey].auto = true;
+    }
+    plot.setData(plot.data, true);
+  };
+
   const toggleYAxisAutoFit = () => {
+    if (yAxisAutoFit() && hasManualYOverrides()) {
+      resetManualYOverrides();
+      return;
+    }
+
     const enabled = !yAxisAutoFit();
     if (!enabled && plot) captureYRanges(plot, visibleSignals());
-    if (enabled) frozenYRanges.clear();
+    if (enabled) {
+      frozenYRanges.clear();
+      setHasManualYOverrides(false);
+    }
     setYAxisAutoFit(enabled);
     saveYAxisAutoFit(props.projectName, enabled);
   };
@@ -682,7 +725,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
       const scale = `signal:${key}`;
       const frozenRange = frozenYRanges.get(key);
       scales[scale] = {
-        auto: yAxisAutoFit() || !frozenRange,
+        auto: !frozenRange,
         range: (_u, min, max) => getAutoYAxisRange(min, max, signal.min, signal.max),
         ...(frozenRange ? { min: frozenRange.min, max: frozenRange.max } : {}),
       };
@@ -820,8 +863,11 @@ const SignalChart: Component<SignalChartProps> = (props) => {
 
       if (enabled) {
         for (const signal of signals) {
-          const scaleKey = `signal:${chartSignalKey(signal)}`;
-          if (plot.scales[scaleKey]) plot.scales[scaleKey].auto = true;
+          const key = chartSignalKey(signal);
+          const scaleKey = `signal:${key}`;
+          if (!frozenYRanges.has(key) && plot.scales[scaleKey]) {
+            plot.scales[scaleKey].auto = true;
+          }
         }
         plot.setData(plot.data, true);
       } else {
@@ -832,6 +878,54 @@ const SignalChart: Component<SignalChartProps> = (props) => {
 
     const handleWheelZoom = (event: WheelEvent) => {
       if (!plot) return;
+      const target = event.target instanceof Element ? event.target : null;
+      const axisColumn = target?.closest<HTMLElement>('.signal-chart__y-axis-column');
+      const signalKey = axisColumn?.dataset.signalKey;
+
+      if (axisColumn && signalKey && plotStageRef.contains(axisColumn)) {
+        const overRect = plot.over.getBoundingClientRect();
+        if (
+          event.deltaY === 0 ||
+          event.clientY < overRect.top ||
+          event.clientY > overRect.bottom
+        ) return;
+
+        const scaleKey = `signal:${signalKey}`;
+        const scale = plot.scales[scaleKey];
+        if (scale?.min == null || scale.max == null) return;
+
+        const currentRange = scale.max - scale.min;
+        if (!Number.isFinite(currentRange) || currentRange <= 0) return;
+
+        const pointerY = Math.max(
+          0,
+          Math.min(plot.bbox.height, event.clientY - overRect.top),
+        );
+        const anchor = plot.posToVal(pointerY, scaleKey);
+        const anchorRatio = Math.max(0, Math.min(1, (anchor - scale.min) / currentRange));
+        const minRange = Math.max(
+          Number.MIN_VALUE,
+          Math.max(Math.abs(anchor), currentRange) * Number.EPSILON * 16,
+        );
+        const nextRange = Math.max(
+          minRange,
+          currentRange * (event.deltaY < 0 ? 0.8 : 1.25),
+        );
+        const nextMin = anchor - nextRange * anchorRatio;
+        const nextMax = nextMin + nextRange;
+        if (!Number.isFinite(nextMin) || !Number.isFinite(nextMax)) return;
+
+        frozenYRanges.set(signalKey, { min: nextMin, max: nextMax });
+        setHasManualYOverrides(true);
+        scale.auto = false;
+        programmaticScaleChange = true;
+        plot.setScale(scaleKey, { min: nextMin, max: nextMax });
+        programmaticScaleChange = false;
+        event.preventDefault();
+        return;
+      }
+
+      if (!target || !containerRef.contains(target)) return;
       const plotRect = plot.over.getBoundingClientRect();
       const legend = plot.root.querySelector('.u-legend');
       const axisBottom = legend?.getBoundingClientRect().top ?? plot.root.getBoundingClientRect().bottom;
@@ -870,7 +964,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
     const onTimeMenuKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') setIsTimeMenuOpen(false);
     };
-    containerRef.addEventListener('wheel', handleWheelZoom, { passive: false });
+    plotStageRef.addEventListener('wheel', handleWheelZoom, { passive: false });
     document.addEventListener('mousedown', closeTimeMenu);
     document.addEventListener('keydown', onTimeMenuKeyDown);
 
@@ -929,7 +1023,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
       resizeObserver.disconnect();
       if (plotResizeFrame !== undefined) cancelAnimationFrame(plotResizeFrame);
       window.removeEventListener('resize', onResize);
-      containerRef.removeEventListener('wheel', handleWheelZoom);
+      plotStageRef.removeEventListener('wheel', handleWheelZoom);
       document.removeEventListener('mousedown', closeTimeMenu);
       document.removeEventListener('keydown', onTimeMenuKeyDown);
       clearPlot();
@@ -1003,7 +1097,11 @@ const SignalChart: Component<SignalChartProps> = (props) => {
           class="signal-chart__tool-btn"
           classList={{ 'signal-chart__tool-btn--active': yAxisAutoFit() }}
           onClick={toggleYAxisAutoFit}
-          title={yAxisAutoFit() ? 'Y 轴自适应: 开' : 'Y 轴自适应: 关'}
+          title={
+            yAxisAutoFit()
+              ? hasManualYOverrides() ? '重置手动 Y 轴量程' : 'Y 轴自适应: 开'
+              : 'Y 轴自适应: 关'
+          }
           aria-label="Y 轴自适应"
           aria-pressed={yAxisAutoFit()}
         >
@@ -1230,8 +1328,9 @@ const SignalChart: Component<SignalChartProps> = (props) => {
                       <div
                         class="signal-chart__y-axis-column"
                         classList={{ 'signal-chart__y-axis-column--primary': index() === 0 }}
+                        data-signal-key={key}
                         style={{ color }}
-                        title={`CAN ${signal.busId + 1} ${signal.signalName}`}
+                        title={`CAN ${signal.busId + 1} ${signal.signalName}（滚轮缩放 Y 轴）`}
                       >
                         <div
                           class="signal-chart__y-axis-track"

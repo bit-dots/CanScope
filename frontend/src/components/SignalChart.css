@@ -437,6 +437,7 @@
   flex: 0 0 64px;
   height: 100%;
   overflow: hidden;
+  cursor: ns-resize;
   color: var(--text-secondary);
   font-family: var(--font-mono);
   font-size: 9px;
