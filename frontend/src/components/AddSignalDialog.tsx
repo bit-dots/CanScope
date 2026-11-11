@@ -1,6 +1,6 @@
 import { Component, createSignal, For, Show } from 'solid-js';
 import { invoke } from '@tauri-apps/api/core';
-import { X, ChevronRight, ChevronDown, File, Layers, Mail, Cpu, Activity } from 'lucide-solid';
+import { X, ChevronRight, ChevronDown, File, Layers, Mail, Cpu, Activity, Search } from 'lucide-solid';
 import type { DbcBinding, ChartSignal } from '../types';
 import { chartSignalKey } from '../types';
 import './AddSignalDialog.css';
@@ -81,6 +81,7 @@ const AddSignalDialog: Component<AddSignalDialogProps> = (props) => {
   const [expandedSection, setExpandedSection] = createSignal<Set<string>>(new Set());
   const [expandedMsgs, setExpandedMsgs] = createSignal<Set<string>>(new Set());
   const [expandedNodes, setExpandedNodes] = createSignal<Set<string>>(new Set());
+  const [signalSearch, setSignalSearch] = createSignal('');
 
   // ---- DBC 根节点展开/折叠 ----
   const [dbcExpanded, setDbcExpanded] = createSignal(true);
@@ -112,6 +113,7 @@ const AddSignalDialog: Component<AddSignalDialogProps> = (props) => {
     setSelectedDbcPath(path);
     setSelectedDbcBusId(busId);
     setSelectedSignals([]);
+    setSignalSearch('');
     setDbcDetail(null);
     setLoadingDbc(true);
     try {
@@ -137,6 +139,16 @@ const AddSignalDialog: Component<AddSignalDialogProps> = (props) => {
     selectedSignals().some((s) =>
       chartSignalKey(s) === chartSignalKey({ busId, canId, isExtended, signalName: sigName }),
     );
+
+  const matchingSignals = (signals: DbcSignalDetail[]) => {
+    const query = signalSearch().trim().toLocaleLowerCase();
+    return query
+      ? signals.filter((signal) => signal.name.toLocaleLowerCase().includes(query))
+      : signals;
+  };
+
+  const hasMatchingSignals = (message: DbcMessageDetail) =>
+    matchingSignals(message.signals).length > 0;
 
   const toggleSignal = (
     busId: number,
@@ -324,14 +336,47 @@ const AddSignalDialog: Component<AddSignalDialogProps> = (props) => {
                 }
               >
                 {(detail) => (
-                  <div class="add-signal-dialog__right-tree">
+                  <>
+                    <div class="add-signal-dialog__search">
+                      <Search size={14} class="add-signal-dialog__search-icon" />
+                      <input
+                        class="add-signal-dialog__search-input"
+                        type="search"
+                        aria-label="搜索当前 DBC 中的信号"
+                        placeholder="搜索当前 DBC 中的信号"
+                        value={signalSearch()}
+                        onInput={(event) => setSignalSearch(event.currentTarget.value)}
+                      />
+                      <Show when={signalSearch()}>
+                        <button
+                          class="add-signal-dialog__search-clear"
+                          type="button"
+                          aria-label="清空信号搜索"
+                          title="清空搜索"
+                          onClick={() => setSignalSearch('')}
+                        >
+                          <X size={13} />
+                        </button>
+                      </Show>
+                    </div>
+                    <Show
+                      when={!signalSearch().trim() ||
+                        detail().messages.some(hasMatchingSignals) ||
+                        detail().nodes.some((node) => node.messages.some(hasMatchingSignals))}
+                      fallback={
+                        <div class="add-signal-dialog__search-empty">没有匹配的信号</div>
+                      }
+                    >
+                    <div class="add-signal-dialog__right-tree">
                       {/* ---- DBC 根节点 ---- */}
                       <div
                         class="add-signal-dialog__dbc-root"
-                        onClick={() => setDbcExpanded((v) => !v)}
+                        onClick={() => {
+                          if (!signalSearch().trim()) setDbcExpanded((v) => !v);
+                        }}
                       >
                         <span class="dm-tree-arrow">
-                          {dbcExpanded()
+                          {dbcExpanded() || signalSearch().trim()
                             ? <ChevronDown size={12} />
                             : <ChevronRight size={12} />}
                         </span>
@@ -342,13 +387,14 @@ const AddSignalDialog: Component<AddSignalDialogProps> = (props) => {
                       </div>
 
                       {/* ---- DBC 子级（Messages + Network Nodes） ---- */}
-                      <Show when={dbcExpanded()}>
+                      <Show when={dbcExpanded() || signalSearch().trim()}>
                       <div class="add-signal-dialog__dbc-children">
                         {/* ---- Messages 区块 ---- */}
                         <div class="dm-tree-section">
                           <div
                             class="dm-tree-section__header"
                             onClick={() => {
+                              if (signalSearch().trim()) return;
                               const key = 'messages';
                               setExpandedSection((prev) => {
                                 const next = new Set<string>(prev);
@@ -359,18 +405,23 @@ const AddSignalDialog: Component<AddSignalDialogProps> = (props) => {
                             }}
                           >
                             <span class="dm-tree-arrow">
-                              {expandedSection().has('messages')
+                              {expandedSection().has('messages') || signalSearch().trim()
                                 ? <ChevronDown size={12} />
                                 : <ChevronRight size={12} />}
                             </span>
                             <Layers size={12} class="dm-tree-section__icon" />
                             <span class="dm-tree-section__label">Messages</span>
                             <span class="dm-tree-section__count">
-                              {detail().messages.length}
+                              {signalSearch().trim()
+                                ? detail().messages.filter(hasMatchingSignals).length
+                                : detail().messages.length}
                             </span>
                           </div>
-                          <Show when={expandedSection().has('messages')}>
-                            <For each={detail().messages}>
+                          <Show when={expandedSection().has('messages') || signalSearch().trim()}>
+                            <For each={signalSearch().trim()
+                              ? detail().messages.filter(hasMatchingSignals)
+                              : detail().messages}
+                            >
                               {(msg) => {
                                 selectedSignals();
                                 return (
@@ -378,6 +429,7 @@ const AddSignalDialog: Component<AddSignalDialogProps> = (props) => {
                                   <div
                                     class="dm-tree-msg"
                                     onClick={() => {
+                                      if (signalSearch().trim()) return;
                                       setExpandedMsgs((prev) => {
                                         const next = new Set<string>(prev);
                                         const key = `m:${msg.canId}:${msg.isExtended}`;
@@ -389,7 +441,7 @@ const AddSignalDialog: Component<AddSignalDialogProps> = (props) => {
                                   >
                                     <span class="dm-tree-arrow">
                                       {msg.signalCount > 0
-                                        ? (expandedMsgs().has(`m:${msg.canId}:${msg.isExtended}`)
+                                        ? (signalSearch().trim() || expandedMsgs().has(`m:${msg.canId}:${msg.isExtended}`)
                                           ? <ChevronDown size={12} />
                                           : <ChevronRight size={12} />)
                                         : null}
@@ -405,9 +457,9 @@ const AddSignalDialog: Component<AddSignalDialogProps> = (props) => {
                                       dlc:{msg.dlc} {msg.sender}
                                     </span>
                                   </div>
-                                  <Show when={expandedMsgs().has(`m:${msg.canId}:${msg.isExtended}`)}>
+                                  <Show when={expandedMsgs().has(`m:${msg.canId}:${msg.isExtended}`) || signalSearch().trim()}>
                                     <div class="dm-tree-signals">
-                                      <For each={msg.signals}>
+                                      <For each={matchingSignals(msg.signals)}>
                                         {(sig) => renderSignalRow(sig, selectedDbcBusId()!, msg.canId, msg.isExtended)}
                                       </For>
                                     </div>
@@ -425,6 +477,7 @@ const AddSignalDialog: Component<AddSignalDialogProps> = (props) => {
                             <div
                               class="dm-tree-section__header"
                               onClick={() => {
+                                if (signalSearch().trim()) return;
                                 const key = 'nodes';
                                 setExpandedSection((prev) => {
                                   const next = new Set<string>(prev);
@@ -435,18 +488,27 @@ const AddSignalDialog: Component<AddSignalDialogProps> = (props) => {
                               }}
                             >
                               <span class="dm-tree-arrow">
-                                {expandedSection().has('nodes')
+                                {expandedSection().has('nodes') || signalSearch().trim()
                                   ? <ChevronDown size={12} />
                                   : <ChevronRight size={12} />}
                               </span>
                               <Layers size={12} class="dm-tree-section__icon" />
                               <span class="dm-tree-section__label">Network nodes</span>
                               <span class="dm-tree-section__count">
-                                {detail().nodes.length}
+                                {signalSearch().trim()
+                                  ? detail().nodes.filter((node) =>
+                                      node.messages.some(hasMatchingSignals),
+                                    ).length
+                                  : detail().nodes.length}
                               </span>
                             </div>
-                            <Show when={expandedSection().has('nodes')}>
-                              <For each={detail().nodes}>
+                            <Show when={expandedSection().has('nodes') || signalSearch().trim()}>
+                              <For each={signalSearch().trim()
+                                ? detail().nodes.filter((node) =>
+                                    node.messages.some(hasMatchingSignals),
+                                  )
+                                : detail().nodes}
+                              >
                                 {(node) => {
                                   selectedSignals();
                                   return (
@@ -454,6 +516,7 @@ const AddSignalDialog: Component<AddSignalDialogProps> = (props) => {
                                     <div
                                       class="dm-tree-node"
                                       onClick={() => {
+                                        if (signalSearch().trim()) return;
                                         setExpandedNodes((prev) => {
                                           const next = new Set<string>(prev);
                                           if (next.has(node.name)) next.delete(node.name);
@@ -474,12 +537,20 @@ const AddSignalDialog: Component<AddSignalDialogProps> = (props) => {
                                         {' '}{node.name}
                                       </span>
                                       <span class="dm-tree-node__meta">
-                                        {node.messageCount} msgs · {node.signalCount} sigs
+                                        {signalSearch().trim()
+                                          ? `${node.messages.filter(hasMatchingSignals).length} msgs · ${node.messages.reduce(
+                                              (count, message) => count + matchingSignals(message.signals).length,
+                                              0,
+                                            )} sigs`
+                                          : `${node.messageCount} msgs · ${node.signalCount} sigs`}
                                       </span>
                                     </div>
-                                    <Show when={expandedNodes().has(node.name)}>
+                                    <Show when={expandedNodes().has(node.name) || signalSearch().trim()}>
                                       <div class="dm-tree-node-messages">
-                                        <For each={node.messages}>
+                                        <For each={signalSearch().trim()
+                                          ? node.messages.filter(hasMatchingSignals)
+                                          : node.messages}
+                                        >
                                           {(msg) => {
                                             selectedSignals();
                                             return (
@@ -487,6 +558,7 @@ const AddSignalDialog: Component<AddSignalDialogProps> = (props) => {
                                               <div
                                                 class="dm-tree-msg dm-tree-msg--nested"
                                                 onClick={() => {
+                                                  if (signalSearch().trim()) return;
                                                   setExpandedMsgs((prev) => {
                                                     const next = new Set<string>(prev);
                                                     const key = `n:${msg.canId}:${msg.isExtended}`;
@@ -498,7 +570,7 @@ const AddSignalDialog: Component<AddSignalDialogProps> = (props) => {
                                               >
                                                 <span class="dm-tree-arrow">
                                                   {msg.signalCount > 0
-                                                    ? (expandedMsgs().has(`n:${msg.canId}:${msg.isExtended}`)
+                                                    ? (signalSearch().trim() || expandedMsgs().has(`n:${msg.canId}:${msg.isExtended}`)
                                                       ? <ChevronDown size={12} />
                                                       : <ChevronRight size={12} />)
                                                     : null}
@@ -514,9 +586,9 @@ const AddSignalDialog: Component<AddSignalDialogProps> = (props) => {
                                                   dlc:{msg.dlc}
                                                 </span>
                                               </div>
-                                              <Show when={expandedMsgs().has(`n:${msg.canId}:${msg.isExtended}`)}>
+                                              <Show when={expandedMsgs().has(`n:${msg.canId}:${msg.isExtended}`) || signalSearch().trim()}>
                                                 <div class="dm-tree-signals">
-                                                  <For each={msg.signals}>
+                                                  <For each={matchingSignals(msg.signals)}>
                                                     {(sig) => renderSignalRow(sig, selectedDbcBusId()!, msg.canId, msg.isExtended)}
                                                   </For>
                                                 </div>
@@ -536,7 +608,9 @@ const AddSignalDialog: Component<AddSignalDialogProps> = (props) => {
                         </Show>
                       </div>
                     </Show>
-                  </div>
+                    </div>
+                    </Show>
+                  </>
                 )}
               </Show>
             </Show>
