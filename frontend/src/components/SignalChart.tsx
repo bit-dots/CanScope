@@ -517,16 +517,32 @@ const SignalChart: Component<SignalChartProps> = (props) => {
     }
   };
 
+  const autoFitYRanges = (u: uPlot, signals: ChartSignal[]) => {
+    for (const signal of signals) {
+      const key = chartSignalKey(signal);
+      const scaleKey = `signal:${key}`;
+      if (!frozenYRanges.has(key) && u.scales[scaleKey]) {
+        u.scales[scaleKey].auto = true;
+      }
+    }
+
+    const xMin = u.scales.x.min;
+    const xMax = u.scales.x.max;
+    const wasProgrammaticScaleChange = programmaticScaleChange;
+    programmaticScaleChange = true;
+    u.batch(() => {
+      u.setData(u.data, true);
+      if (xMin != null && xMax != null) u.setScale('x', { min: xMin, max: xMax });
+    });
+    programmaticScaleChange = wasProgrammaticScaleChange;
+  };
+
   const resetManualYOverrides = () => {
     frozenYRanges.clear();
     setHasManualYOverrides(false);
     if (!plot) return;
 
-    for (const signal of visibleSignals()) {
-      const scaleKey = `signal:${chartSignalKey(signal)}`;
-      if (plot.scales[scaleKey]) plot.scales[scaleKey].auto = true;
-    }
-    plot.setData(plot.data, true);
+    autoFitYRanges(plot, visibleSignals());
   };
 
   const toggleYAxisAutoFit = () => {
@@ -865,14 +881,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
       if (!plot) return;
 
       if (enabled) {
-        for (const signal of signals) {
-          const key = chartSignalKey(signal);
-          const scaleKey = `signal:${key}`;
-          if (!frozenYRanges.has(key) && plot.scales[scaleKey]) {
-            plot.scales[scaleKey].auto = true;
-          }
-        }
-        plot.setData(plot.data, true);
+        autoFitYRanges(plot, signals);
       } else {
         freezeYRanges(plot, signals);
         plot.redraw();
