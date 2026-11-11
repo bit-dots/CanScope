@@ -1,6 +1,6 @@
 import { Component, createSignal, For, Show } from 'solid-js';
 import { invoke } from '@tauri-apps/api/core';
-import { X, ChevronRight, ChevronDown, File, Layers, Mail, Cpu, Activity, Search } from 'lucide-solid';
+import { X, ChevronRight, ChevronDown, File, Layers, Mail, Cpu, Activity, Search, Check } from 'lucide-solid';
 import type { DbcBinding, ChartSignal } from '../types';
 import { chartSignalKey } from '../types';
 import './AddSignalDialog.css';
@@ -206,7 +206,7 @@ const AddSignalDialog: Component<AddSignalDialogProps> = (props) => {
       >
         <span class="dm-tree-sig__name">
           <Activity size={12} class="dm-tree-sig__icon" />
-          {' '}{existing ? '✓ ' : ''}{sig.name}
+          {' '}{existing && <Check size={12} />}{' '}{sig.name}
         </span>
         <span class="dm-tree-sig__bits">
           [{sig.startBit}|{sig.bitLength}]
