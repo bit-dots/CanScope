@@ -161,7 +161,10 @@ function formatCount(n: number): string {
 
 const SignalChart: Component<SignalChartProps> = (props) => {
   let containerRef!: HTMLDivElement;
+  let axisViewportRef!: HTMLDivElement;
   let plot: uPlot | null = null;
+  const [plotArea, setPlotArea] = createSignal({ top: 0, height: 0 });
+  const [axisRanges, setAxisRanges] = createSignal<Record<string, { min: number; max: number }>>({});
 
   const [cursorCoordinates, setCursorCoordinates] = createSignal<CursorCoordinates>({
     timestamp: null,
@@ -188,6 +191,49 @@ const SignalChart: Component<SignalChartProps> = (props) => {
   const selectedSignal = createMemo(() =>
     props.signals.find((signal) => chartSignalKey(signal) === selectedKey()) ?? null,
   );
+  const primaryAxisSignal = createMemo(() => {
+    const signals = visibleSignals();
+    return signals.find((signal) => chartSignalKey(signal) === selectedKey()) ?? signals[0] ?? null;
+  });
+  const axisSignals = createMemo(() => {
+    const signals = visibleSignals();
+    const primary = primaryAxisSignal();
+    return primary
+      ? [primary, ...signals.filter((signal) => chartSignalKey(signal) !== chartSignalKey(primary))]
+      : [];
+  });
+
+  const refreshYAxisLayout = (u: uPlot) => {
+    const plotRect = containerRef.getBoundingClientRect();
+    const overRect = u.over.getBoundingClientRect();
+    setPlotArea({ top: overRect.top - plotRect.top, height: overRect.height });
+
+    const ranges: Record<string, { min: number; max: number }> = {};
+    for (const signal of axisSignals()) {
+      const key = chartSignalKey(signal);
+      const scale = u.scales[`signal:${key}`];
+      if (scale.min != null && scale.max != null) {
+        ranges[key] = { min: scale.min, max: scale.max };
+      }
+    }
+    setAxisRanges(ranges);
+  };
+
+  const axisTicks = (signal: ChartSignal) => {
+    const key = chartSignalKey(signal);
+    const range = axisRanges()[key];
+    if (!range) return [];
+    const scale = `signal:${key}`;
+    return Array.from({ length: 5 }, (_, index) => {
+      const ratio = index / 4;
+      const value = range.max - (range.max - range.min) * ratio;
+      const position = plot?.valToPos(value, scale) ?? 0;
+      return {
+        value: Number(value.toPrecision(5)).toString(),
+        position,
+      };
+    });
+  };
 
   const absoluteTimeAt = (timestamp: number): Date | null => {
     const enabledFiles = (props.playbackFiles ?? [])
@@ -249,6 +295,17 @@ const SignalChart: Component<SignalChartProps> = (props) => {
       if (scale.min != null && scale.max != null) {
         frozenYRanges.set(chartSignalKey(signal), { min: scale.min, max: scale.max });
       }
+    }
+  };
+
+  const freezeYRanges = (u: uPlot, signals: ChartSignal[]) => {
+    captureYRanges(u, signals);
+    for (const signal of signals) {
+      const key = chartSignalKey(signal);
+      const scaleKey = `signal:${key}`;
+      const frozenRange = frozenYRanges.get(key);
+      if (u.scales[scaleKey]) u.scales[scaleKey].auto = false;
+      if (frozenRange) u.setScale(scaleKey, frozenRange);
     }
   };
 
@@ -398,30 +455,14 @@ const SignalChart: Component<SignalChartProps> = (props) => {
       },
     ];
 
-    sigs.forEach((signal, index) => {
+    sigs.forEach((signal) => {
       const key = chartSignalKey(signal);
       const scale = `signal:${key}`;
-      const color = signalColorMap().get(key) ?? '#888';
       const frozenRange = frozenYRanges.get(key);
       scales[scale] = {
-        auto: yAxisAutoFit(),
+        auto: yAxisAutoFit() || !frozenRange,
         ...(frozenRange ? { min: frozenRange.min, max: frozenRange.max } : {}),
       };
-      axes.push({
-        scale,
-        side: index % 2 === 0 ? 1 : 3,
-        grid: {
-          show: gridEnabled() && selectedKey() === key,
-          stroke: 'rgba(161, 168, 165, 0.22)',
-          width: 0.7,
-          dash: [3, 3],
-        },
-        ticks: { stroke: color, size: 4 },
-        font: '10px "JetBrains Mono", monospace',
-        stroke: color,
-        size: 42,
-        gap: 6,
-      });
     });
 
     return {
@@ -479,7 +520,9 @@ const SignalChart: Component<SignalChartProps> = (props) => {
             },
             setScale: (_u: uPlot, key: string) => {
               if (key === 'x' && !programmaticScaleChange) userZoomedX = true;
+              refreshYAxisLayout(_u);
             },
+            draw: (u: uPlot) => refreshYAxisLayout(u),
           },
         },
       ],
@@ -535,18 +578,16 @@ const SignalChart: Component<SignalChartProps> = (props) => {
 
     createEffect(() => {
       const enabled = gridEnabled();
-      const selected = selectedKey();
-      const signals = visibleSignals();
       if (!plot) return;
 
       plot.axes[0].grid!.show = enabled;
-      signals.forEach((signal, index) => {
-        const axis = plot?.axes[index + 1];
-        if (axis?.grid) {
-          axis.grid.show = enabled && chartSignalKey(signal) === selected;
-        }
-      });
       plot.redraw();
+    });
+
+    createEffect(() => {
+      axisSignals();
+      if (axisViewportRef) axisViewportRef.scrollLeft = 0;
+      if (plot) refreshYAxisLayout(plot);
     });
 
     createEffect(() => {
@@ -561,13 +602,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
         }
         plot.setData(plot.data, true);
       } else {
-        captureYRanges(plot, signals);
-        for (const signal of signals) {
-          const scaleKey = `signal:${chartSignalKey(signal)}`;
-          const frozenRange = frozenYRanges.get(chartSignalKey(signal));
-          if (plot.scales[scaleKey]) plot.scales[scaleKey].auto = false;
-          if (frozenRange) plot.setScale(scaleKey, frozenRange);
-        }
+        freezeYRanges(plot, signals);
         plot.redraw();
       }
     });
@@ -626,7 +661,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
         programmaticScaleChange = true;
         plot = new uPlot(buildOpts(sigs), initialData, containerRef);
         programmaticScaleChange = false;
-        if (!yAxisAutoFit()) captureYRanges(plot, sigs);
+        if (!yAxisAutoFit()) freezeYRanges(plot, sigs);
       }
     });
 
@@ -655,6 +690,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
     const onResize = () => {
       if (plot && containerRef) {
         plot.setSize({ width: containerRef.clientWidth, height: containerRef.clientHeight });
+        refreshYAxisLayout(plot);
       }
     };
     const resizeObserver = new ResizeObserver(onResize);
@@ -855,67 +891,132 @@ const SignalChart: Component<SignalChartProps> = (props) => {
           <div ref={splitterRef} class="signal-chart__splitter" onMouseDown={onSplitterDown} />
         </Show>
 
-        <div ref={containerRef} class="signal-chart__plot">
-          {visibleSignals().length === 0 && props.signals.length > 0 && (
-            <div class="signal-chart__empty">
-              <svg
-                width="48"
-                height="48"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="1.5"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-                class="signal-chart__empty-icon"
+        <div class="signal-chart__plot-stage">
+          <div ref={containerRef} class="signal-chart__plot">
+            <Show when={gridEnabled() && primaryAxisSignal()}>
+              {(signal) => (
+                <div class="signal-chart__grid-overlay" aria-hidden="true">
+                  <For each={axisTicks(signal())}>
+                    {(tick) => (
+                      <div
+                        class="signal-chart__grid-line"
+                        style={{ top: `${plotArea().top + tick.position}px` }}
+                      />
+                    )}
+                  </For>
+                </div>
+              )}
+            </Show>
+            {visibleSignals().length === 0 && props.signals.length > 0 && (
+              <div class="signal-chart__empty">
+                <svg
+                  width="48"
+                  height="48"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.5"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  class="signal-chart__empty-icon"
+                >
+                  <polyline points="22 12 18 12 15 21 9 3 6 12 2 12" />
+                </svg>
+                <span class="signal-chart__empty-title">所有信号已隐藏</span>
+              </div>
+            )}
+            {visibleSignals().length > 0 && dataPointCount() === 0 && (
+              <div class="signal-chart__empty">
+                <svg
+                  width="48"
+                  height="48"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.5"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  class="signal-chart__empty-icon"
+                >
+                  <polyline points="22 12 18 12 15 21 9 3 6 12 2 12" />
+                </svg>
+                <span class="signal-chart__empty-title">等待播放数据</span>
+                <span class="signal-chart__empty-desc">
+                  播放报文后，所选信号将逐步绘制
+                </span>
+              </div>
+            )}
+            {props.signals.length === 0 && (
+              <div class="signal-chart__empty">
+                <svg
+                  width="48"
+                  height="48"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.5"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  class="signal-chart__empty-icon"
+                >
+                  <polyline points="22 12 18 12 15 21 9 3 6 12 2 12" />
+                </svg>
+                <span class="signal-chart__empty-title">暂无信号</span>
+                <span class="signal-chart__empty-desc">
+                  从信号树或“添加信号”中选择需要绘制的信号
+                </span>
+              </div>
+            )}
+          </div>
+          <Show when={axisSignals().length > 0}>
+            <div
+              ref={axisViewportRef}
+              class="signal-chart__y-axis-viewport"
+              style={{ width: `${Math.min(axisSignals().length * 64, 200)}px` }}
+              aria-label="信号 Y 轴"
+            >
+              <div
+                class="signal-chart__y-axis-content"
+                style={{ width: `${axisSignals().length * 64}px` }}
               >
-                <polyline points="22 12 18 12 15 21 9 3 6 12 2 12" />
-              </svg>
-              <span class="signal-chart__empty-title">所有信号已隐藏</span>
+                <For each={axisSignals()}>
+                  {(signal, index) => {
+                    const key = chartSignalKey(signal);
+                    const color = signalColorMap().get(key) ?? '#888';
+                    return (
+                      <div
+                        class="signal-chart__y-axis-column"
+                        classList={{ 'signal-chart__y-axis-column--primary': index() === 0 }}
+                        style={{ color }}
+                        title={`CAN ${signal.busId + 1} ${signal.signalName}`}
+                      >
+                        <div
+                          class="signal-chart__y-axis-track"
+                          style={{
+                            top: `${plotArea().top}px`,
+                            height: `${plotArea().height}px`,
+                            'border-color': color,
+                          }}
+                        >
+                          <For each={axisTicks(signal)}>
+                            {(tick) => (
+                              <span
+                                class="signal-chart__y-axis-tick"
+                                style={{ top: `${tick.position}px` }}
+                              >
+                                {tick.value}
+                              </span>
+                            )}
+                          </For>
+                          <span class="signal-chart__y-axis-name">{signal.signalName}</span>
+                        </div>
+                      </div>
+                    );
+                  }}
+                </For>
+              </div>
             </div>
-          )}
-          {visibleSignals().length > 0 && dataPointCount() === 0 && (
-            <div class="signal-chart__empty">
-              <svg
-                width="48"
-                height="48"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="1.5"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-                class="signal-chart__empty-icon"
-              >
-                <polyline points="22 12 18 12 15 21 9 3 6 12 2 12" />
-              </svg>
-              <span class="signal-chart__empty-title">等待播放数据</span>
-              <span class="signal-chart__empty-desc">
-                播放报文后，所选信号将逐步绘制
-              </span>
-            </div>
-          )}
-          {props.signals.length === 0 && (
-            <div class="signal-chart__empty">
-              <svg
-                width="48"
-                height="48"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="1.5"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-                class="signal-chart__empty-icon"
-              >
-                <polyline points="22 12 18 12 15 21 9 3 6 12 2 12" />
-              </svg>
-              <span class="signal-chart__empty-title">暂无信号</span>
-              <span class="signal-chart__empty-desc">
-                从信号树或“添加信号”中选择需要绘制的信号
-              </span>
-            </div>
-          )}
+          </Show>
         </div>
       </div>
 

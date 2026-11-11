@@ -354,11 +354,120 @@
 /* ============================================
    图形区 — uPlot 渲染容器
    ============================================ */
-.signal-chart__plot {
+.signal-chart__plot-stage {
   flex: 1;
   overflow: hidden;
-  position: relative;
+  display: flex;
   min-width: 0;
+  min-height: 0;
+}
+
+.signal-chart__plot {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.signal-chart__plot > .uplot {
+  position: relative;
+  z-index: 1;
+}
+
+.signal-chart__grid-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+}
+
+.signal-chart__grid-line {
+  position: absolute;
+  left: 0;
+  right: 0;
+  border-top: 1px dashed rgba(161, 168, 165, 0.22);
+}
+
+.signal-chart__y-axis-viewport {
+  position: relative;
+  flex: 0 0 auto;
+  height: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  border-left: 1px solid var(--border);
+  background: var(--bg-primary);
+  scrollbar-color: var(--border) var(--bg-secondary);
+  scrollbar-width: thin;
+}
+
+.signal-chart__y-axis-viewport::-webkit-scrollbar {
+  height: 8px;
+}
+
+.signal-chart__y-axis-viewport::-webkit-scrollbar-track {
+  background: var(--bg-secondary);
+}
+
+.signal-chart__y-axis-viewport::-webkit-scrollbar-thumb {
+  background: var(--border);
+  border-radius: 4px;
+}
+
+.signal-chart__y-axis-content {
+  position: relative;
+  display: flex;
+  height: 100%;
+}
+
+.signal-chart__y-axis-column {
+  position: relative;
+  flex: 0 0 64px;
+  height: 100%;
+  overflow: hidden;
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-variant-numeric: tabular-nums;
+}
+
+.signal-chart__y-axis-track {
+  position: absolute;
+  inset-inline: 0;
+  border-left: 1px solid;
+}
+
+.signal-chart__y-axis-tick {
+  position: absolute;
+  left: 0;
+  width: 100%;
+  padding: 0 13px 0 4px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  transform: translateY(-50%);
+  line-height: 1.2;
+}
+
+.signal-chart__y-axis-name {
+  position: absolute;
+  top: 50%;
+  right: 1px;
+  max-height: 92%;
+  overflow: hidden;
+  color: inherit;
+  font-size: 9px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  writing-mode: vertical-rl;
+  transform: translateY(-50%) rotate(180deg);
+}
+
+.signal-chart__y-axis-column--primary {
+  background: color-mix(in srgb, var(--accent) 4%, transparent);
+}
+
+.signal-chart__empty {
+  z-index: 2;
 }
 
 /* ============================================
