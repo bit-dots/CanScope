@@ -195,27 +195,18 @@ const AddSignalDialog: Component<AddSignalDialogProps> = (props) => {
     isExtended: boolean,
   ) => {
     const existing = isExisting(busId, canId, isExtended, sig.name);
-    const selected = isSelected(busId, canId, isExtended, sig.name);
     return (
       <div
         class="dm-tree-sig"
         classList={{
-          'add-signal-dialog__sig--selected': selected,
+          'add-signal-dialog__sig--selected': isSelected(busId, canId, isExtended, sig.name),
           'add-signal-dialog__sig--existing': existing,
         }}
-        style={selected ? {
-          background: 'color-mix(in srgb, var(--accent) 25%, transparent)',
-          'border-left': '4px solid var(--accent)',
-          'border-radius': '0 3px 3px 0',
-        } : undefined}
         onClick={() => toggleSignal(busId, canId, isExtended, sig.name, sig.unit, sig.min, sig.max)}
       >
-        <span
-          class="dm-tree-sig__name"
-          style={selected ? { color: 'var(--accent-hover)', 'font-weight': '600' } : undefined}
-        >
+        <span class="dm-tree-sig__name">
           <Activity size={12} class="dm-tree-sig__icon" />
-          {' '}{existing ? '✓ ' : selected ? '● ' : ''}{sig.name}
+          {' '}{existing ? '✓ ' : isSelected(busId, canId, isExtended, sig.name) ? '● ' : ''}{sig.name}
         </span>
         <span class="dm-tree-sig__bits">
           [{sig.startBit}|{sig.bitLength}]
@@ -423,7 +414,6 @@ const AddSignalDialog: Component<AddSignalDialogProps> = (props) => {
                               : detail().messages}
                             >
                               {(msg) => {
-                                selectedSignals();
                                 return (
                                 <div class="dm-tree-group">
                                   <div
@@ -510,7 +500,6 @@ const AddSignalDialog: Component<AddSignalDialogProps> = (props) => {
                                 : detail().nodes}
                               >
                                 {(node) => {
-                                  selectedSignals();
                                   return (
                                   <div class="dm-tree-group">
                                     <div
@@ -552,7 +541,6 @@ const AddSignalDialog: Component<AddSignalDialogProps> = (props) => {
                                           : node.messages}
                                         >
                                           {(msg) => {
-                                            selectedSignals();
                                             return (
                                             <div class="dm-tree-group">
                                               <div
