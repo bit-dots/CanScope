@@ -1,4 +1,4 @@
-import { Component, createSignal, For, Show } from 'solid-js';
+import { Component, createSignal, For, onCleanup, onMount, Show } from 'solid-js';
 import { invoke } from '@tauri-apps/api/core';
 import { X, ChevronRight, ChevronDown, File, Layers, Mail, Cpu, Activity, Search, Check } from 'lucide-solid';
 import type { DbcBinding, ChartSignal } from '../types';
@@ -63,12 +63,118 @@ function getFileName(path: string): string {
   return parts[parts.length - 1] || path;
 }
 
+const DIALOG_SIZE_KEY = 'canscope.add-signal-dialog.size';
+const DEFAULT_DIALOG_SIZE = { width: 720, height: 520 };
+
+function clampDialogSize(width: number, height: number) {
+  const maxWidth = Math.max(1, window.innerWidth - 32);
+  const maxHeight = Math.max(1, window.innerHeight - 32);
+  return {
+    width: Math.min(Math.max(width, Math.min(560, maxWidth)), maxWidth),
+    height: Math.min(Math.max(height, Math.min(360, maxHeight)), maxHeight),
+  };
+}
+
+function loadDialogSize() {
+  try {
+    const stored = localStorage.getItem(DIALOG_SIZE_KEY);
+    if (!stored) return DEFAULT_DIALOG_SIZE;
+    const parsed: unknown = JSON.parse(stored);
+    if (
+      !parsed ||
+      typeof parsed !== 'object' ||
+      !('width' in parsed) ||
+      !('height' in parsed) ||
+      typeof parsed.width !== 'number' ||
+      typeof parsed.height !== 'number' ||
+      !Number.isFinite(parsed.width) ||
+      !Number.isFinite(parsed.height)
+    ) {
+      return DEFAULT_DIALOG_SIZE;
+    }
+    return clampDialogSize(parsed.width, parsed.height);
+  } catch {
+    return DEFAULT_DIALOG_SIZE;
+  }
+}
+
 /* ============================================
    Component
    ============================================ */
 
 const AddSignalDialog: Component<AddSignalDialogProps> = (props) => {
   const [closing, setClosing] = createSignal(false);
+  const [dialogSize, setDialogSize] = createSignal(loadDialogSize());
+  const [dialogOffset, setDialogOffset] = createSignal({ x: 0, y: 0 });
+  let dialogElement!: HTMLDivElement;
+  let resizeObserver: ResizeObserver | undefined;
+  let saveSizeTimeout: number | undefined;
+  let dragStart: { pointerId: number; x: number; y: number; offsetX: number; offsetY: number } | undefined;
+
+  const keepDialogInViewport = () => {
+    if (!dialogElement) return;
+    const rect = dialogElement.getBoundingClientRect();
+    const offset = dialogOffset();
+    const x = offset.x + Math.max(8 - rect.left, Math.min(0, window.innerWidth - 8 - rect.right));
+    const y = offset.y + Math.max(8 - rect.top, Math.min(0, window.innerHeight - 8 - rect.bottom));
+    if (x !== offset.x || y !== offset.y) setDialogOffset({ x, y });
+  };
+
+  onMount(() => {
+    resizeObserver = new ResizeObserver(() => {
+      const size = clampDialogSize(dialogElement.offsetWidth, dialogElement.offsetHeight);
+      setDialogSize(size);
+      keepDialogInViewport();
+      if (saveSizeTimeout !== undefined) window.clearTimeout(saveSizeTimeout);
+      saveSizeTimeout = window.setTimeout(() => {
+        try {
+          localStorage.setItem(DIALOG_SIZE_KEY, JSON.stringify(size));
+        } catch {
+          // Storage may be unavailable.
+        }
+      }, 180);
+    });
+    resizeObserver.observe(dialogElement);
+    window.addEventListener('resize', keepDialogInViewport);
+  });
+
+  onCleanup(() => {
+    resizeObserver?.disconnect();
+    window.removeEventListener('resize', keepDialogInViewport);
+    if (saveSizeTimeout !== undefined) window.clearTimeout(saveSizeTimeout);
+  });
+
+  const startDialogDrag = (event: PointerEvent & { currentTarget: HTMLDivElement }) => {
+    if (event.button !== 0 || (event.target as HTMLElement).closest('button')) return;
+    event.preventDefault();
+    const offset = dialogOffset();
+    dragStart = {
+      pointerId: event.pointerId,
+      x: event.clientX,
+      y: event.clientY,
+      offsetX: offset.x,
+      offsetY: offset.y,
+    };
+    event.currentTarget.setPointerCapture(event.pointerId);
+  };
+
+  const moveDialog = (event: PointerEvent) => {
+    if (!dragStart || event.pointerId !== dragStart.pointerId) return;
+    const offset = dialogOffset();
+    const rect = dialogElement.getBoundingClientRect();
+    const x = dragStart.offsetX + event.clientX - dragStart.x;
+    const y = dragStart.offsetY + event.clientY - dragStart.y;
+    const deltaX = x - offset.x;
+    const deltaY = y - offset.y;
+    setDialogOffset({
+      x: x + Math.max(8 - rect.left - deltaX, Math.min(0, window.innerWidth - 8 - rect.right - deltaX)),
+      y: y + Math.max(8 - rect.top - deltaY, Math.min(0, window.innerHeight - 8 - rect.bottom - deltaY)),
+    });
+  };
+
+  const stopDialogDrag = (event: PointerEvent) => {
+    if (dragStart?.pointerId === event.pointerId) dragStart = undefined;
+  };
 
   // ---- 左栏：通道展开 & DBC 选中 ----
   const [expandedChannels, setExpandedChannels] = createSignal<Set<number>>(new Set());
@@ -232,10 +338,23 @@ const AddSignalDialog: Component<AddSignalDialogProps> = (props) => {
       {/* eslint-disable-next-line jsx-a11y/no-static-element-interactions */}
       <div
         class="add-signal-dialog"
+        ref={dialogElement}
+        style={{
+          width: `${dialogSize().width}px`,
+          height: `${dialogSize().height}px`,
+          left: `calc(50% + ${dialogOffset().x}px)`,
+          top: `calc(50% + ${dialogOffset().y}px)`,
+        }}
         onClick={(e) => e.stopPropagation()}
       >
         {/* ---- 标题栏 ---- */}
-        <div class="add-signal-dialog__header">
+        <div
+          class="add-signal-dialog__header"
+          onPointerDown={startDialogDrag}
+          onPointerMove={moveDialog}
+          onPointerUp={stopDialogDrag}
+          onPointerCancel={stopDialogDrag}
+        >
           <span class="add-signal-dialog__title">添加信号</span>
           <button class="add-signal-dialog__close" onClick={handleClose}>
             <X size={14} strokeWidth={2} />

@@ -30,23 +30,30 @@
 }
 
 .add-signal-dialog {
+  position: fixed;
+  left: 50%;
+  top: 50%;
   display: flex;
   flex-direction: column;
   width: 720px;
-  max-width: 95vw;
+  min-width: min(560px, calc(100vw - 16px));
+  max-width: calc(100vw - 16px);
   height: 520px;
-  max-height: 85vh;
+  min-height: min(360px, calc(100vh - 16px));
+  max-height: calc(100vh - 16px);
+  resize: both;
   background: var(--bg-primary);
   border: 1px solid var(--border);
   border-radius: 6px;
   box-shadow: 0 16px 48px rgba(0, 0, 0, 0.4);
   overflow: hidden;
+  transform: translate(-50%, -50%);
   animation: add-signal-scale-in 0.15s ease;
 }
 
 @keyframes add-signal-scale-in {
-  from { transform: scale(0.95); opacity: 0; }
-  to { transform: scale(1); opacity: 1; }
+  from { transform: translate(-50%, -50%) scale(0.95); opacity: 0; }
+  to { transform: translate(-50%, -50%) scale(1); opacity: 1; }
 }
 
 .add-signal-overlay--closing .add-signal-dialog {
@@ -54,8 +61,8 @@
 }
 
 @keyframes add-signal-scale-out {
-  from { transform: scale(1); opacity: 1; }
-  to { transform: scale(0.95); opacity: 0; }
+  from { transform: translate(-50%, -50%) scale(1); opacity: 1; }
+  to { transform: translate(-50%, -50%) scale(0.95); opacity: 0; }
 }
 
 /* ---- 标题栏 ---- */
@@ -68,6 +75,13 @@
   background: var(--bg-secondary);
   border-bottom: 1px solid var(--border);
   flex-shrink: 0;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+
+.add-signal-dialog__header:active {
+  cursor: grabbing;
 }
 
 .add-signal-dialog__title {
