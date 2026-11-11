@@ -186,7 +186,9 @@ const SignalChart: Component<SignalChartProps> = (props) => {
   let plot: uPlot | null = null;
   let plotResizeFrame: number | undefined;
   const [plotArea, setPlotArea] = createSignal({ top: 0, height: 0 });
+  const [xAxisContext, setXAxisContext] = createSignal({ text: '', left: 0, top: 0 });
   const [axisRanges, setAxisRanges] = createSignal<Record<string, { min: number; max: number }>>({});
+  let xAxisIncrement = 0;
 
   const [cursorCoordinates, setCursorCoordinates] = createSignal<CursorCoordinates>({
     timestamp: null,
@@ -239,6 +241,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
       }
     }
     setAxisRanges(ranges);
+    refreshXAxisContext(u);
   };
 
   const axisTicks = (signal: ChartSignal) => {
@@ -282,91 +285,124 @@ const SignalChart: Component<SignalChartProps> = (props) => {
     return new Date(startTime.getTime() + Math.round(fileOffset * 1000));
   };
 
-  const formatRelativeDaysTicks = (values: number[], step: number): string[] => {
-    const precision = getTimePrecision(step);
-    return values.map((value, index) => {
-      const currentSeconds = Number(Math.abs(value).toFixed(precision));
-      const previousSeconds = index > 0
-        ? Number(Math.abs(values[index - 1]).toFixed(precision))
-        : null;
-      const days = Math.floor(currentSeconds / 86_400);
-      const hours = Math.floor((currentSeconds % 86_400) / 3_600);
-      const minutes = Math.floor((currentSeconds % 3_600) / 60);
-      const wholeSeconds = Math.floor(currentSeconds % 60);
-      const seconds = `${wholeSeconds.toString().padStart(2, '0')}${
-        precision > 0 ? (currentSeconds % 1).toFixed(precision).slice(1) : ''
-      }`;
-      const sign = value < 0 ? '-' : '';
+  const formatRelativeContext = (
+    timestamp: number,
+    step: number,
+    format: SignalChartTimeFormat = timeFormat(),
+  ): string => {
+    const sign = timestamp < 0 ? '-' : '';
+    const absolute = Math.abs(timestamp);
+    const days = Math.floor(absolute / 86_400);
+    const hours = Math.floor((absolute % 86_400) / 3_600);
+    const minutes = Math.floor((absolute % 3_600) / 60);
 
-      if (step >= 86_400) return `${sign}${days}d`;
-      if (step >= 3_600) return `${sign}${days > 0 ? `${days}d ` : ''}${hours}h`;
-      if (step >= 60) {
-        return `${sign}${days > 0 ? `${days}:` : ''}${hours.toString().padStart(2, '0')}:${minutes.toString().padStart(2, '0')}`;
-      }
-
-      const previousDays = previousSeconds === null
-        ? null
-        : Math.floor(previousSeconds / 86_400);
-      const previousHours = previousSeconds === null
-        ? null
-        : Math.floor((previousSeconds % 86_400) / 3_600);
-      const previousMinutes = previousSeconds === null
-        ? null
-        : Math.floor((previousSeconds % 3_600) / 60);
-      if (previousSeconds === null || days !== previousDays) {
-        return `${sign}${days > 0 ? `${days}:` : ''}${hours.toString().padStart(2, '0')}:${minutes.toString().padStart(2, '0')}:${seconds}`;
-      }
-      if (hours !== previousHours) {
-        return `${sign}${hours.toString().padStart(2, '0')}:${minutes.toString().padStart(2, '0')}:${seconds}`;
-      }
-      if (minutes !== previousMinutes) return `${sign}${minutes.toString().padStart(2, '0')}:${seconds}`;
-      return `${sign}${seconds}`;
-    });
-  };
-
-  const formatXAxisTicks = (values: number[], step: number): string[] => {
-    const precision = getTimePrecision(step);
-    switch (timeFormat()) {
+    switch (format) {
       case 'relative-days':
-        return formatRelativeDaysTicks(values, step);
+        if (step >= 86_400) return '';
+        if (step >= 3_600) return `${sign}${days}:`;
+        if (step >= 60) return `${sign}${days}:${hours.toString().padStart(2, '0')}:`;
+        if (step >= 1) {
+          return `${sign}${days}:${hours.toString().padStart(2, '0')}:${minutes.toString().padStart(2, '0')}:`;
+        }
+        const wholeSeconds = Math.floor(absolute);
+        const wholeDays = Math.floor(wholeSeconds / 86_400);
+        const wholeHours = Math.floor((wholeSeconds % 86_400) / 3_600);
+        const wholeMinutes = Math.floor((wholeSeconds % 3_600) / 60);
+        const wholeSecondPart = (wholeSeconds % 60).toString().padStart(2, '0');
+        return `${sign}${wholeDays}:${wholeHours.toString().padStart(2, '0')}:${wholeMinutes.toString().padStart(2, '0')}:${wholeSecondPart}.`;
       case 'absolute': {
-        let previousDate: Date | null = null;
-        const relativeFallback = formatRelativeDaysTicks(values, step);
-        return values.map((timestamp, index) => {
-          const date = absoluteTimeAt(timestamp);
-          if (!date) return `相对 ${relativeFallback[index]}`;
-
-          const dateChanged = !previousDate ||
-            date.getFullYear() !== previousDate.getFullYear() ||
-            date.getMonth() !== previousDate.getMonth() ||
-            date.getDate() !== previousDate.getDate();
-          const minuteChanged = !previousDate ||
-            date.getHours() !== previousDate.getHours() ||
-            date.getMinutes() !== previousDate.getMinutes();
-          previousDate = date;
-
-          if (dateChanged) {
-            const dateLabel = `${date.getFullYear().toString().padStart(4, '0')}-${(date.getMonth() + 1).toString().padStart(2, '0')}-${date.getDate().toString().padStart(2, '0')}`;
-            if (step >= 60) {
-              return `${dateLabel} ${date.getHours().toString().padStart(2, '0')}:${date.getMinutes().toString().padStart(2, '0')}`;
-            }
-            return `${dateLabel} ${formatClockTime(date, 0)}`;
-          }
-          if (step >= 60) {
-            return `${date.getHours().toString().padStart(2, '0')}:${date.getMinutes().toString().padStart(2, '0')}`;
-          }
-          if (minuteChanged) return formatClockTime(date, precision);
-          return `${date.getSeconds().toString().padStart(2, '0')}${
-            precision > 0
-              ? `.${date.getMilliseconds().toString().padStart(3, '0').slice(0, precision)}`
-              : ''
-          }`;
-        });
+        const date = absoluteTimeAt(timestamp);
+        if (!date) {
+          return step >= 86_400 ? '' : `相对 ${formatRelativeContext(timestamp, step, 'relative-days')}`;
+        }
+        if (step >= 86_400) return '';
+        const dateLabel = `${date.getFullYear().toString().padStart(4, '0')}-${(date.getMonth() + 1).toString().padStart(2, '0')}-${date.getDate().toString().padStart(2, '0')}`;
+        if (step >= 3_600) return `${dateLabel} `;
+        if (step >= 60) return `${dateLabel} ${date.getHours().toString().padStart(2, '0')}:`;
+        if (step >= 1) {
+          return `${dateLabel} ${date.getHours().toString().padStart(2, '0')}:${date.getMinutes().toString().padStart(2, '0')}:`;
+        }
+        return `${dateLabel} ${formatClockTime(date, 0)}.`;
       }
       case 'relative-seconds':
       default:
-        return values.map((value) => formatRelativeSeconds(value, precision));
+        if (step >= 86_400) return '';
+        if (step >= 3_600) return `${sign}${days}d:`;
+        if (step >= 60) return `${sign}${Math.floor(absolute / 3_600)}h:`;
+        if (step >= 1) return `${sign}${Math.floor(absolute / 60)}m:`;
+        return `${sign}${Math.floor(absolute)}.`;
     }
+  };
+
+  const formatRelativeTickPart = (timestamp: number, step: number): string => {
+    const absolute = Math.abs(timestamp);
+    const sign = timestamp < 0 ? '-' : '';
+    if (step >= 86_400) return `${sign}${Math.floor(absolute / 86_400)}d`;
+    if (step >= 3_600) {
+      return (Math.floor(absolute / 3_600) % 24).toString().padStart(2, '0');
+    }
+    if (step >= 60) {
+      return (Math.floor(absolute / 60) % 60).toString().padStart(2, '0');
+    }
+    if (step >= 1) {
+      return (Math.floor(absolute) % 60).toString().padStart(2, '0');
+    }
+    const milliseconds = Math.round((absolute - Math.floor(absolute)) * 1000) % 1000;
+    return milliseconds.toString().padStart(3, '0');
+  };
+
+  const formatXAxisTicks = (values: (number | null)[], step: number): (string | null)[] => {
+    return values.map((timestamp) => {
+      if (timestamp === null) return null;
+      if (timeFormat() !== 'absolute') return formatRelativeTickPart(timestamp, step);
+
+      const date = absoluteTimeAt(timestamp);
+      if (!date) return formatRelativeTickPart(timestamp, step);
+      if (step >= 86_400) {
+        return `${date.getFullYear().toString().padStart(4, '0')}-${(date.getMonth() + 1).toString().padStart(2, '0')}-${date.getDate().toString().padStart(2, '0')}`;
+      }
+      if (step >= 3_600) {
+        return `${date.getHours().toString().padStart(2, '0')}:${date.getMinutes().toString().padStart(2, '0')}`;
+      }
+      if (step >= 60) return date.getMinutes().toString().padStart(2, '0');
+      if (step >= 1) return date.getSeconds().toString().padStart(2, '0');
+      return date.getMilliseconds().toString().padStart(3, '0');
+    });
+  };
+
+  const measureXAxisText = (u: uPlot, text: string): number => {
+    u.ctx.save();
+    u.ctx.font = '10px "JetBrains Mono", monospace';
+    const width = u.ctx.measureText(text).width;
+    u.ctx.restore();
+    return width;
+  };
+
+  const refreshXAxisContext = (u: uPlot) => {
+    const min = u.scales.x.min;
+    if (min == null || xAxisIncrement <= 0) {
+      setXAxisContext((previous) => previous.text ? { text: '', left: 0, top: 0 } : previous);
+      return;
+    }
+
+    const text = formatRelativeContext(min, xAxisIncrement);
+    if (!text) {
+      setXAxisContext((previous) => previous.text ? { text: '', left: 0, top: 0 } : previous);
+      return;
+    }
+
+    const containerRect = containerRef.getBoundingClientRect();
+    const overRect = u.over.getBoundingClientRect();
+    const legendRect = u.root.querySelector('.u-legend')?.getBoundingClientRect();
+    const axisBottom = legendRect?.top ?? u.root.getBoundingClientRect().bottom;
+    const left = overRect.left - containerRect.left;
+    const top = (overRect.bottom + axisBottom) / 2 - containerRect.top - 6;
+
+    setXAxisContext((previous) =>
+      previous.text === text && Math.abs(previous.left - left) < 0.5 && Math.abs(previous.top - top) < 0.5
+        ? previous
+        : { text, left, top },
+    );
   };
 
   const formatXAxisValue = (timestamp: number, precision = 3): string => {
@@ -576,15 +612,28 @@ const SignalChart: Component<SignalChartProps> = (props) => {
           const labels = formatXAxisTicks(tickValues, increment);
           if (labels.length === 0) return X_AXIS_MIN_LABEL_SPACE;
 
-          u.ctx.save();
-          u.ctx.font = '10px "JetBrains Mono", monospace';
-          const widestLabel = Math.max(...labels.map((label) => u.ctx.measureText(label).width));
-          u.ctx.restore();
+          const widestLabel = Math.max(
+            ...labels
+              .filter((label): label is string => label !== null)
+              .map((label) => measureXAxisText(u, label)),
+          );
           return Math.max(X_AXIS_MIN_LABEL_SPACE, Math.ceil(widestLabel + 12));
         },
         incrs: TIME_AXIS_INCREMENTS,
-        values: (_u, values, _axisIdx, _foundSpace, foundIncr) =>
-          formatXAxisTicks(values, foundIncr),
+        filter: (u, splits, _axisIdx, _foundSpace, foundIncr) => {
+          const min = u.scales.x.min;
+          if (min == null) return splits;
+          const context = formatRelativeContext(min, foundIncr);
+          if (!context) return splits;
+          const contextWidth = measureXAxisText(u, context) + 12 + X_AXIS_MIN_LABEL_SPACE / 2;
+          return splits.map((split) =>
+            u.valToPos(split, 'x') < contextWidth ? null : split,
+          );
+        },
+        values: (_u, values, _axisIdx, _foundSpace, foundIncr) => {
+          xAxisIncrement = foundIncr;
+          return formatXAxisTicks(values, foundIncr);
+        },
       },
     ];
 
@@ -788,6 +837,8 @@ const SignalChart: Component<SignalChartProps> = (props) => {
       const sigs = visibleSignals();
       const initialData = untrack(data);
       clearPlot();
+      xAxisIncrement = 0;
+      setXAxisContext((previous) => previous.text ? { text: '', left: 0, top: 0 } : previous);
       userZoomedX = false;
       setCursorCoordinates({ timestamp: null, value: null });
       if (sigs.length > 0) {
@@ -1031,6 +1082,19 @@ const SignalChart: Component<SignalChartProps> = (props) => {
 
         <div ref={plotStageRef} class="signal-chart__plot-stage">
           <div ref={containerRef} class="signal-chart__plot">
+            <Show when={xAxisContext().text}>
+              {(context) => (
+                <div
+                  class="signal-chart__x-axis-context"
+                  style={{
+                    left: `${xAxisContext().left}px`,
+                    top: `${xAxisContext().top}px`,
+                  }}
+                >
+                  {context()}
+                </div>
+              )}
+            </Show>
             <Show when={gridEnabled() && primaryAxisSignal()}>
               {(signal) => (
                 <div class="signal-chart__grid-overlay" aria-hidden="true">

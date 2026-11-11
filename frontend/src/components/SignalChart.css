@@ -374,6 +374,19 @@
   z-index: 1;
 }
 
+.signal-chart__x-axis-context {
+  position: absolute;
+  z-index: 2;
+  padding: 1px 3px;
+  color: var(--text-secondary);
+  background: var(--bg-primary);
+  font-family: "JetBrains Mono", monospace;
+  font-size: 10px;
+  line-height: 12px;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
 .signal-chart__grid-overlay {
   position: absolute;
   inset: 0;
