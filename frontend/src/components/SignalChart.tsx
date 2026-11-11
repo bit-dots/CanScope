@@ -116,6 +116,46 @@ function formatHex(id: number): string {
   return '0x' + id.toString(16).toUpperCase();
 }
 
+function getAutoYAxisRange(
+  dataMin: number,
+  dataMax: number,
+  physicalMin: number | null,
+  physicalMax: number | null,
+): uPlot.Range.MinMax {
+  const hasPhysicalRange =
+    physicalMin != null &&
+    physicalMax != null &&
+    Number.isFinite(physicalMin) &&
+    Number.isFinite(physicalMax) &&
+    physicalMin < physicalMax;
+
+  if (!Number.isFinite(dataMin) || !Number.isFinite(dataMax)) {
+    return hasPhysicalRange ? [physicalMin, physicalMax] : [null, null];
+  }
+
+  const min = Math.min(dataMin, dataMax);
+  const max = Math.max(dataMin, dataMax);
+  const span = max - min;
+  if (!Number.isFinite(span)) return [min, max];
+
+  const center = min + span / 2;
+  let halfSpan = span > 0
+    ? span
+    : center === 0
+      ? 0.5
+      : Math.abs(center) * 0.25;
+
+  if (hasPhysicalRange) {
+    halfSpan = Math.max(
+      halfSpan,
+      Math.abs(center - physicalMin),
+      Math.abs(physicalMax - center),
+    );
+  }
+
+  return [center - halfSpan, center + halfSpan];
+}
+
 const TIME_AXIS_INCREMENTS = [
   0.001, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5,
   1, 2, 5, 10, 15, 30,
@@ -643,6 +683,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
       const frozenRange = frozenYRanges.get(key);
       scales[scale] = {
         auto: yAxisAutoFit() || !frozenRange,
+        range: (_u, min, max) => getAutoYAxisRange(min, max, signal.min, signal.max),
         ...(frozenRange ? { min: frozenRange.min, max: frozenRange.max } : {}),
       };
     });
