@@ -206,7 +206,8 @@ const AddSignalDialog: Component<AddSignalDialogProps> = (props) => {
       >
         <span class="dm-tree-sig__name">
           <Activity size={12} class="dm-tree-sig__icon" />
-          {' '}{existing && <Check size={12} />}{' '}{sig.name}
+          {existing && <Check size={12} class="add-signal-dialog__sig-status-icon" />}
+          <span class="add-signal-dialog__sig-name" title={sig.name}>{sig.name}</span>
         </span>
         <span class="dm-tree-sig__bits">
           [{sig.startBit}|{sig.bitLength}]

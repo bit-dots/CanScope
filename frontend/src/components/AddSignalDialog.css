@@ -378,6 +378,30 @@
   cursor: pointer;
 }
 
+.add-signal-dialog__right-tree .dm-tree-sig__name {
+  display: flex;
+  align-items: center;
+  flex: 1 1 160px;
+  min-width: 0;
+  gap: 4px;
+  white-space: nowrap;
+}
+
+.add-signal-dialog__right-tree .dm-tree-sig__icon {
+  margin-right: 0;
+}
+
+.add-signal-dialog__sig-status-icon {
+  flex: none;
+}
+
+.add-signal-dialog__sig-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .add-signal-dialog__sig--selected {
   background: color-mix(in srgb, var(--accent) 25%, var(--bg-primary)) !important;
   box-shadow: inset 4px 0 0 var(--accent);
