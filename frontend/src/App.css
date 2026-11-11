@@ -513,7 +513,7 @@ select:focus-visible,
   box-sizing: border-box;
   padding: 6px 10px;
   text-align: left;
-  font-size: 13px;
+  font-size: 11px;
   font-weight: 600;
   background-color: var(--bg-secondary);
   border-bottom: 2px solid var(--border);
@@ -859,10 +859,6 @@ select:focus-visible,
 /* 列宽由 colgroup 动态控制，CSS 仅保留字体/颜色/大小 */
 
 /* --- 时间列 --- */
-.frame-table__th--time {
-  font-size: 11px;
-}
-
 .frame-table__td--time {
   font-family: var(--font-mono);
   font-size: 11px;
@@ -870,7 +866,6 @@ select:focus-visible,
 
 /* --- 通道列 --- */
 .frame-table__th--channel {
-  font-size: 10.5px;
   color: var(--text-secondary);
 }
 
@@ -882,7 +877,6 @@ select:focus-visible,
 
 /* --- ID 列 --- */
 .frame-table__th--canid {
-  font-size: 11px;
   font-weight: 600;
 }
 
@@ -904,31 +898,21 @@ select:focus-visible,
 
 /* --- 类型列 --- */
 .frame-table__th--type {
-  font-size: 10px;
   font-weight: 600;
 }
 
 /* --- 方向列 --- */
 .frame-table__th--direction {
-  font-size: 10px;
   font-weight: 600;
 }
 
 /* --- 长度列 --- */
-.frame-table__th--dlc {
-  font-size: 11px;
-}
-
 .frame-table__td--dlc {
   font-family: var(--font-mono);
   font-size: 11px;
 }
 
 /* --- 数据列（th 用系统字体，td 保持等宽） --- */
-.frame-table__th--data {
-  font-size: 10.5px;
-}
-
 .frame-table__td--data {
   font-family: var(--font-mono);
   font-size: 10.5px;
