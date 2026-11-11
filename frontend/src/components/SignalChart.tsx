@@ -359,7 +359,12 @@ const SignalChart: Component<SignalChartProps> = (props) => {
       {
         scale: 'x',
         side: 2,
-        grid: { show: gridEnabled(), stroke: 'var(--border)', width: 0.5 },
+        grid: {
+          show: gridEnabled(),
+          stroke: 'rgba(161, 168, 165, 0.22)',
+          width: 0.7,
+          dash: [3, 3],
+        },
         ticks: { stroke: '#666', size: 4 },
         font: '10px "JetBrains Mono", monospace',
         stroke: '#888',
@@ -381,8 +386,9 @@ const SignalChart: Component<SignalChartProps> = (props) => {
         side: index % 2 === 0 ? 1 : 3,
         grid: {
           show: gridEnabled() && selectedKey() === key,
-          stroke: 'var(--border)',
-          width: 0.5,
+          stroke: 'rgba(161, 168, 165, 0.22)',
+          width: 0.7,
+          dash: [3, 3],
         },
         ticks: { stroke: color, size: 4 },
         font: '10px "JetBrains Mono", monospace',
