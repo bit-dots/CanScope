@@ -20,7 +20,13 @@ import {
   Pause,
   Play,
 } from 'lucide-solid';
-import type { ChartDataPoint, ChartSignal, DbcBinding, PlaylistFileInfo } from '../types';
+import type {
+  ChartDataPoint,
+  ChartSignal,
+  DbcBinding,
+  PlaybackState,
+  PlaylistFileInfo,
+} from '../types';
 import { chartSignalKey } from '../types';
 import {
   loadGridEnabled,
@@ -40,6 +46,7 @@ interface SignalChartProps {
   cacheWarning: string | null;
   dbcBindings: DbcBinding[];
   projectName: string;
+  playbackState: PlaybackState;
   playbackFiles?: PlaylistFileInfo[];
   onRemoveSignal: (s: ChartSignal) => void;
   onToggleSignalVisibility: (s: ChartSignal) => void;
@@ -256,7 +263,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
   const [gridEnabled, setGridEnabled] = createSignal(loadGridEnabled(props.projectName));
   const [yAxisAutoFit, setYAxisAutoFit] = createSignal(loadYAxisAutoFit(props.projectName));
   const [hasManualYOverrides, setHasManualYOverrides] = createSignal(false);
-  const [viewPaused, setViewPaused] = createSignal(false);
+  const [pausedHistory, setPausedHistory] = createSignal<Record<string, ChartDataPoint[]> | null>(null);
   const [isTimeMenuOpen, setIsTimeMenuOpen] = createSignal(false);
   let timeMenuRef!: HTMLDivElement;
   let userZoomedX = false;
@@ -499,7 +506,22 @@ const SignalChart: Component<SignalChartProps> = (props) => {
     saveGridEnabled(props.projectName, enabled);
   };
 
-  const toggleViewPaused = () => setViewPaused((paused) => !paused);
+  const viewPaused = () => pausedHistory() !== null;
+  const historyForView = () => pausedHistory() ?? props.history;
+  const toggleViewPaused = () => {
+    if (pausedHistory() !== null) {
+      setPausedHistory(null);
+      return;
+    }
+
+    const snapshot = Object.fromEntries(
+      Object.entries(props.history).map(([key, points]) => [
+        key,
+        points.map((point) => ({ ...point })),
+      ]),
+    );
+    setPausedHistory(snapshot);
+  };
 
   const captureYRanges = (u: uPlot, signals: ChartSignal[]) => {
     for (const signal of signals) {
@@ -586,10 +608,11 @@ const SignalChart: Component<SignalChartProps> = (props) => {
 
   const data = createMemo<uPlot.AlignedData>(() => {
     const sigs = visibleSignals();
+    const history = historyForView();
     const pointsByTime = new Map<number, Map<string, number>>();
     for (const signal of sigs) {
       const key = chartSignalKey(signal);
-      for (const point of props.history[key] ?? []) {
+      for (const point of history[key] ?? []) {
         const values = pointsByTime.get(point.timestamp) ?? new Map<string, number>();
         values.set(key, point.value);
         pointsByTime.set(point.timestamp, values);
@@ -600,7 +623,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
     const series = sigs.map((signal) => {
       const key = chartSignalKey(signal);
       const pointsByTimestamp = new Map(
-        (props.history[key] ?? []).map((point) => [point.timestamp, point.value]),
+        (history[key] ?? []).map((point) => [point.timestamp, point.value]),
       );
       return timestamps.map((timestamp) => pointsByTimestamp.get(timestamp) ?? null);
     });
@@ -610,8 +633,9 @@ const SignalChart: Component<SignalChartProps> = (props) => {
 
   const latestValues = createMemo(() => {
     const values = new Map<string, LatestValue>();
+    const history = historyForView();
     for (const signal of props.signals) {
-      const points = props.history[chartSignalKey(signal)] ?? [];
+      const points = history[chartSignalKey(signal)] ?? [];
       const latest = points[points.length - 1];
       if (latest) values.set(chartSignalKey(signal), latest);
     }
@@ -892,6 +916,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
       if (axisColumn && signalKey && plotStageRef.contains(axisColumn)) {
         if (
           !viewPaused() &&
+          props.playbackState === 'playing' &&
           dataPointCount() > 0 &&
           yAxisAutoFit()
         ) {
