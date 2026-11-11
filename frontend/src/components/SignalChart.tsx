@@ -726,7 +726,10 @@ const SignalChart: Component<SignalChartProps> = (props) => {
       const frozenRange = frozenYRanges.get(key);
       scales[scale] = {
         auto: !frozenRange,
-        range: (_u, min, max) => getAutoYAxisRange(min, max, signal.min, signal.max),
+        range: (u, min, max) =>
+          u.data[0]?.length === 0 && min != null && max != null
+            ? [min, max]
+            : getAutoYAxisRange(min, max, signal.min, signal.max),
         ...(frozenRange ? { min: frozenRange.min, max: frozenRange.max } : {}),
       };
     });
