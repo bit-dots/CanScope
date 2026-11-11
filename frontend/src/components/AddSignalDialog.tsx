@@ -206,7 +206,7 @@ const AddSignalDialog: Component<AddSignalDialogProps> = (props) => {
       >
         <span class="dm-tree-sig__name">
           <Activity size={12} class="dm-tree-sig__icon" />
-          {' '}{existing ? '✓ ' : isSelected(busId, canId, isExtended, sig.name) ? '● ' : ''}{sig.name}
+          {' '}{existing ? '✓ ' : ''}{sig.name}
         </span>
         <span class="dm-tree-sig__bits">
           [{sig.startBit}|{sig.bitLength}]
