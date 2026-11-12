@@ -128,7 +128,7 @@ function getAutoYAxisRange(
   dataMax: number,
   physicalMin: number | null,
   physicalMax: number | null,
-): uPlot.Range.MinMax {
+): [number, number] {
   const hasPhysicalRange =
     physicalMin != null &&
     physicalMax != null &&
@@ -561,6 +561,17 @@ const SignalChart: Component<SignalChartProps> = (props) => {
 
   const autoFitYRanges = (u: uPlot, signals: ChartSignal[]) => {
     enableAutoYRanges(u, signals);
+    if (u.data[0]?.length === 0) {
+      u.batch(() => {
+        for (const signal of signals) {
+          const scaleKey = `signal:${chartSignalKey(signal)}`;
+          const [min, max] = getAutoYAxisRange(Number.NaN, Number.NaN, signal.min, signal.max);
+          u.setScale(scaleKey, { min, max });
+        }
+      });
+      return;
+    }
+
     const xMin = u.scales.x.min;
     const xMax = u.scales.x.max;
     const wasProgrammaticScaleChange = programmaticScaleChange;
