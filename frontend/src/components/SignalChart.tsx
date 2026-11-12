@@ -308,7 +308,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
     setPlotArea({ top: overRect.top - plotRect.top, height: overRect.height });
 
     const ranges: Record<string, { min: number; max: number }> = {};
-    for (const signal of axisSignals()) {
+    for (const signal of visibleSignals()) {
       const key = chartSignalKey(signal);
       const scale = u.scales[`signal:${key}`];
       if (scale.min != null && scale.max != null) {
@@ -1000,7 +1000,6 @@ const SignalChart: Component<SignalChartProps> = (props) => {
     createEffect(() => {
       axisSignals();
       if (axisViewportRef) axisViewportRef.scrollLeft = 0;
-      if (plot) refreshYAxisLayout(plot);
     });
 
     createEffect(() => {
@@ -1122,7 +1121,8 @@ const SignalChart: Component<SignalChartProps> = (props) => {
         plot = new uPlot(buildOpts(sigs), initialData, containerRef);
         initializeYAxisRanges(plot, sigs);
         programmaticScaleChange = false;
-        if (!yAxisAutoFit()) freezeYRanges(plot, sigs);
+        if (yAxisAutoFit()) autoFitYRanges(plot, sigs);
+        else freezeYRanges(plot, sigs);
       }
     });
 
