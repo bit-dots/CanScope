@@ -435,7 +435,8 @@
 
 .signal-chart__y-axis-column {
   position: relative;
-  flex: 0 0 64px;
+  flex: 0 0 auto;
+  width: 64px;
   height: 100%;
   overflow: hidden;
   cursor: default;

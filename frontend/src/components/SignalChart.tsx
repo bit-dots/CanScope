@@ -299,7 +299,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
   const clampYAxisViewportWidth = (width: number) =>
     Math.round(Math.max(64, Math.min(width, maxYAxisViewportWidth())));
   const getYAxisViewportWidth = () => {
-    const defaultWidth = Math.min(axisSignals().length * 64, 200);
+    const defaultWidth = Math.min(Math.max(64, getYAxisContentWidth()), 200);
     const override = yAxisViewportWidthOverride();
     return override === null ? defaultWidth : clampYAxisViewportWidth(override);
   };
@@ -406,6 +406,37 @@ const SignalChart: Component<SignalChartProps> = (props) => {
       };
     });
   };
+
+  const measureYAxisText = (text: string) => {
+    if (!plot) return text.length * 9;
+    plot.ctx.save();
+    plot.ctx.font = '9px "JetBrains Mono", monospace';
+    const width = plot.ctx.measureText(text).width;
+    plot.ctx.restore();
+    return width;
+  };
+
+  const axisColumnWidths = createMemo<number[]>((previous = []) => {
+    const widths = axisSignals().map((signal) => {
+      const labelWidth = axisTicks(signal).reduce(
+        (widest, tick) => Math.max(widest, measureYAxisText(tick.value)),
+        0,
+      );
+      return Math.max(64, Math.ceil(labelWidth + 17));
+    });
+    return widths.length === previous.length
+      && widths.every((width, index) => width === previous[index])
+      ? previous
+      : widths;
+  }, []);
+
+  const getYAxisContentWidth = () =>
+    axisColumnWidths().reduce((total, width) => total + width, 0);
+
+  createEffect(() => {
+    getYAxisViewportWidth();
+    schedulePlotResize();
+  });
 
   const absoluteTimeAt = (timestamp: number): Date | null => {
     const enabledFiles = (props.playbackFiles ?? [])
@@ -1446,7 +1477,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
               >
                 <div
                   class="signal-chart__y-axis-content"
-                  style={{ width: `${axisSignals().length * 64}px` }}
+                  style={{ width: `${getYAxisContentWidth()}px` }}
                 >
                   <For each={axisSignals()}>
                     {(signal, index) => {
@@ -1457,7 +1488,10 @@ const SignalChart: Component<SignalChartProps> = (props) => {
                           class="signal-chart__y-axis-column"
                           classList={{ 'signal-chart__y-axis-column--primary': index() === 0 }}
                           data-signal-key={key}
-                          style={{ color }}
+                          style={{
+                            color,
+                            width: `${axisColumnWidths()[index()] ?? 64}px`,
+                          }}
                           title={`CAN ${signal.busId + 1} ${signal.signalName}（滚轮缩放 Y 轴）`}
                         >
                           <div
