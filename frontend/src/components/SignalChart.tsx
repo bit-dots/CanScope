@@ -305,6 +305,22 @@ const SignalChart: Component<SignalChartProps> = (props) => {
     refreshXAxisContext(u);
   };
 
+  const schedulePlotResize = () => {
+    if (plotResizeFrame !== undefined) return;
+    plotResizeFrame = requestAnimationFrame(() => {
+      plotResizeFrame = undefined;
+      if (!plot || !containerRef) return;
+      plot.setSize({ width: containerRef.clientWidth, height: containerRef.clientHeight });
+      refreshYAxisLayout(plot);
+    });
+  };
+
+  createEffect(() => {
+    const width = props.panelWidth;
+    const height = props.panelHeight;
+    if (width > 0 && height > 0) schedulePlotResize();
+  });
+
   const axisTicks = (signal: ChartSignal) => {
     const key = chartSignalKey(signal);
     const range = axisRanges()[key];
@@ -546,7 +562,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
     setHasManualYOverrides(false);
     for (const signal of signals) {
       const scaleKey = `signal:${chartSignalKey(signal)}`;
-      if (u.scales[scaleKey]) u.scales[scaleKey].auto = true;
+      if (u.scales[scaleKey]) u.scales[scaleKey].auto = () => true;
     }
   };
 
@@ -556,7 +572,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
       const key = chartSignalKey(signal);
       const scaleKey = `signal:${key}`;
       const frozenRange = frozenYRanges.get(key);
-      if (u.scales[scaleKey]) u.scales[scaleKey].auto = false;
+      if (u.scales[scaleKey]) u.scales[scaleKey].auto = () => false;
       if (frozenRange) u.setScale(scaleKey, frozenRange);
     }
   };
@@ -704,14 +720,18 @@ const SignalChart: Component<SignalChartProps> = (props) => {
     const scales: NonNullable<uPlot.Options['scales']> = {
       x: {
         time: false,
-        range: (_u, min, max) => {
-          const span = max - min;
-          if (span > 86_400) return [max - 86_400, max];
+        range: (u, min, max) => {
+          const xData = u.data[0];
+          const dataMin = xData.length > 0 ? xData[0] : min;
+          const dataMax = xData.length > 0 ? xData[xData.length - 1] : max;
+          if (dataMin == null || dataMax == null) return [min ?? 0, max ?? 1];
+          const span = dataMax - dataMin;
+          if (span > 86_400) return [dataMax - 86_400, dataMax];
           if (span < 0.001) {
-            const center = (min + max) / 2;
+            const center = (dataMin + dataMax) / 2;
             return [center - 0.0005, center + 0.0005];
           }
-          return [min, max];
+          return [dataMin, dataMax];
         },
       },
     };
@@ -970,7 +990,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
 
         frozenYRanges.set(signalKey, { min: nextMin, max: nextMax });
         setHasManualYOverrides(true);
-        scale.auto = false;
+        scale.auto = () => false;
         programmaticScaleChange = true;
         plot.setScale(scaleKey, { min: nextMin, max: nextMax });
         programmaticScaleChange = false;
@@ -1061,20 +1081,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
       }
     });
 
-    const onResize = () => {
-      if (plotResizeFrame !== undefined) cancelAnimationFrame(plotResizeFrame);
-      plotResizeFrame = requestAnimationFrame(() => {
-        plotResizeFrame = undefined;
-        if (!plot || !containerRef) return;
-        plot.setSize({ width: containerRef.clientWidth, height: containerRef.clientHeight });
-        refreshYAxisLayout(plot);
-      });
-    };
-    createEffect(() => {
-      props.panelWidth;
-      props.panelHeight;
-      onResize();
-    });
+    const onResize = schedulePlotResize;
     const resizeObserver = new ResizeObserver(onResize);
     resizeObserver.observe(containerRef);
     resizeObserver.observe(plotStageRef);
