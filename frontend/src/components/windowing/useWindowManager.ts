@@ -215,22 +215,15 @@ export function useWindowManager(
         height: workspace.height,
       }, 101);
     } else if (template === 'dbc-signal-analysis') {
-      const treeWidth = Math.min(320, Math.max(MIN_WINDOW_WIDTH, (workspace.width - 280) / 2));
-      setTemplatePanel('dbc-tree', {
+      setTemplatePanel('chart', {
         x: 280,
         y: 0,
-        width: treeWidth,
+        width: Math.max(MIN_WINDOW_WIDTH, workspace.width - 280),
         height: workspace.height,
       }, 101);
-      setTemplatePanel('chart', {
-        x: 280 + treeWidth,
-        y: 0,
-        width: Math.max(MIN_WINDOW_WIDTH, workspace.width - 280 - treeWidth),
-        height: workspace.height,
-      }, 102);
     }
 
-    setState('nextZIndex', template === 'dbc-signal-analysis' ? 103 : 102);
+    setState('nextZIndex', 102);
     setLayoutRevision(v => v + 1);
   }
 
@@ -252,17 +245,10 @@ export function useWindowManager(
         height: workspace.height,
       });
     } else if (template === 'dbc-signal-analysis') {
-      const treeWidth = Math.min(320, Math.max(MIN_WINDOW_WIDTH, (workspace.width - 280) / 2));
-      setState('panels', 'dbc-tree', 'window', 'rect', {
+      setState('panels', 'chart', 'window', 'rect', {
         x: 280,
         y: 0,
-        width: treeWidth,
-        height: workspace.height,
-      });
-      setState('panels', 'chart', 'window', 'rect', {
-        x: 280 + treeWidth,
-        y: 0,
-        width: Math.max(MIN_WINDOW_WIDTH, workspace.width - 280 - treeWidth),
+        width: Math.max(MIN_WINDOW_WIDTH, workspace.width - 280),
         height: workspace.height,
       });
     }

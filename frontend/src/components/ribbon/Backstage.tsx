@@ -39,7 +39,7 @@ const PROJECT_TEMPLATES: Array<{
   {
     id: 'dbc-signal-analysis',
     name: 'DBC 信号分析',
-    description: '并排打开 DBC 信号树和曲线面板，适合信号查看与分析。',
+    description: '打开曲线面板，通过添加信号选择 DBC 信号进行分析。',
     icon: Database,
   },
   {

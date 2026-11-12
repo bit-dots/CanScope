@@ -7,7 +7,6 @@ interface PanelPopoutProps {
 }
 
 const panelTitles: Record<string, string> = {
-  'dbc-tree': 'DBC 信号树',
   'signal-decode': '信号解析',
   'frame-monitor': '报文监控',
   'chart': '图形曲线',

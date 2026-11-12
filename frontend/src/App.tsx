@@ -3,7 +3,6 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 
 import Ribbon from './components/ribbon/Ribbon';
-import SignalTree from './components/SignalTree';
 import FrameTable from './components/FrameTable';
 import SignalChart from './components/SignalChart';
 import StatusBar from './components/StatusBar';
@@ -120,7 +119,6 @@ function App() {
   const [logPanelOpen, setLogPanelOpen] = createSignal(false);
   const [filter, setFilter] = createSignal<FilterConfig>({ canId: '', timeStart: '', timeEnd: '' });
   const [dbcTree, setDbcTree] = createSignal<DbcTreeInfo | null>(null);
-  const [selectedCanId, setSelectedCanId] = createSignal<number | null>(null);
   const [chartSignals, setChartSignals] = createSignal<ChartSignal[]>([]);
   const [chartHistory, setChartHistory] = createSignal<Record<string, ChartDataPoint[]>>({});
   const [chartCacheWarning, setChartCacheWarning] = createSignal<string | null>(null);
@@ -441,7 +439,6 @@ function App() {
 
   const PANEL_DEFS = [
     { id: 'resource-manager', title: '资源管理器', defaultVisible: true, defaultPosition: { x: 0, y: 0, width: 280, height: 600 } },
-    { id: 'dbc-tree', title: 'DBC 信号树', defaultVisible: false, defaultPosition: { x: 340, y: 20, width: 300, height: 400 } },
     { id: 'signal-decode', title: '信号解析', defaultVisible: false, defaultPosition: { x: 340, y: 20, width: 300, height: 400 } },
     { id: 'frame-monitor', title: '报文监控', defaultVisible: false, defaultPosition: { x: 300, y: 0, width: 600, height: 400 } },
     { id: 'chart', title: '图形曲线', defaultVisible: false, defaultPosition: { x: 300, y: 24, width: 960, height: 540 } },
@@ -911,7 +908,6 @@ function App() {
       setPlaybackState('stopped');
       setLoopEnabled(false);
       setDbcTree(null);
-      setSelectedCanId(null);
       setChartSignals([]);
       clearChartHistory();
       setFilter({ canId: '', timeStart: '', timeEnd: '' });
@@ -979,7 +975,6 @@ function App() {
     resetMonitorCounters();
     setTraceMode(false);
     setDbcTree(null);
-    setSelectedCanId(null);
     setChartSignals([]);
     clearChartHistory();
     stopPolling();
@@ -1185,7 +1180,6 @@ function App() {
     setCurrentTime(0);
     setPlaybackState('stopped');
     setDbcTree(null);
-    setSelectedCanId(null);
     setChartSignals([]);
     clearChartHistory();
     setError(null);
@@ -1328,7 +1322,6 @@ function App() {
 
   const handleSelectMessage = (canId: number | null) => {
     setTraceMode(false);
-    setSelectedCanId(canId);
     if (canId !== null) {
       setFilter({ canId: '0x' + canId.toString(16).toUpperCase(), timeStart: '', timeEnd: '' });
     } else {
@@ -1338,14 +1331,6 @@ function App() {
       setError(String(e));
       console.error('Failed to query filtered frames:', e);
     });
-  };
-
-  const handleAddSignal = (s: ChartSignal) => {
-    setChartSignals((previous) =>
-      previous.some((signal) => chartSignalKey(signal) === chartSignalKey(s))
-        ? previous
-        : [...previous, s],
-    );
   };
 
   const handleAddSignals = (signals: ChartSignal[]) => {
@@ -1831,17 +1816,6 @@ function App() {
                         minimizedPanels={windowManager.minimizedPanels()}
                         onSelectMessage={handleSelectMessage}
                         onActivatePanel={(id) => windowManager.setActivePanel(id)}
-                      />
-                    );
-                  case 'dbc-tree':
-                    return (
-                      <SignalTree
-                        tree={dbcTree()}
-                        onSelectMessage={handleSelectMessage}
-                        selectedCanId={selectedCanId()}
-                        onSelectSignal={handleAddSignal}
-                        onRemoveSignal={handleRemoveSignal}
-                        chartSignals={chartSignals()}
                       />
                     );
                   case 'signal-decode':
