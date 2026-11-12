@@ -23,6 +23,13 @@ export function loadYAxisAutoFit(projectName: string): boolean {
   return loadSettings(projectName).yAxisAutoFit !== false;
 }
 
+export function loadYAxisViewportWidth(projectName: string): number | null {
+  const width = loadSettings(projectName).yAxisViewportWidth;
+  return typeof width === 'number' && Number.isFinite(width) && width >= 64 && width <= 400
+    ? width
+    : null;
+}
+
 export function saveTimeFormat(projectName: string, timeFormat: SignalChartTimeFormat): void {
   saveSettings(projectName, { timeFormat });
 }
@@ -33,6 +40,10 @@ export function saveGridEnabled(projectName: string, gridEnabled: boolean): void
 
 export function saveYAxisAutoFit(projectName: string, yAxisAutoFit: boolean): void {
   saveSettings(projectName, { yAxisAutoFit });
+}
+
+export function saveYAxisViewportWidth(projectName: string, yAxisViewportWidth: number): void {
+  saveSettings(projectName, { yAxisViewportWidth });
 }
 
 function loadSettings(projectName: string): Record<string, unknown> {

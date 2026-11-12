@@ -31,9 +31,11 @@ import {
   loadGridEnabled,
   loadTimeFormat,
   loadYAxisAutoFit,
+  loadYAxisViewportWidth,
   saveGridEnabled,
   saveTimeFormat,
   saveYAxisAutoFit,
+  saveYAxisViewportWidth,
   type SignalChartTimeFormat,
 } from './SignalChartSettings';
 import AddSignalDialog from './AddSignalDialog';
@@ -257,7 +259,9 @@ const SignalChart: Component<SignalChartProps> = (props) => {
   const [selectedKey, setSelectedKey] = createSignal<string | null>(null);
   const [sidebarWidth, setSidebarWidth] = createSignal(220);
   const [sidebarVisible, setSidebarVisible] = createSignal(true);
-  const [yAxisViewportWidthOverride, setYAxisViewportWidthOverride] = createSignal<number | null>(null);
+  const [yAxisViewportWidthOverride, setYAxisViewportWidthOverride] = createSignal<number | null>(
+    loadYAxisViewportWidth(props.projectName),
+  );
   const [timeFormat, setTimeFormat] = createSignal<SignalChartTimeFormat>(
     loadTimeFormat(props.projectName),
   );
@@ -289,9 +293,9 @@ const SignalChart: Component<SignalChartProps> = (props) => {
       : [];
   });
   const maxYAxisViewportWidth = () =>
-    Math.max(64, Math.min(400, (plotStageRef?.clientWidth ?? 800) / 2));
+    Math.max(64, Math.min(400, Math.floor((plotStageRef?.clientWidth ?? 800) / 2)));
   const clampYAxisViewportWidth = (width: number) =>
-    Math.max(64, Math.min(width, maxYAxisViewportWidth()));
+    Math.round(Math.max(64, Math.min(width, maxYAxisViewportWidth())));
   const getYAxisViewportWidth = () => {
     const defaultWidth = Math.min(axisSignals().length * 64, 200);
     const override = yAxisViewportWidthOverride();
@@ -941,15 +945,19 @@ const SignalChart: Component<SignalChartProps> = (props) => {
     e.preventDefault();
     const startX = e.clientX;
     const startWidth = getYAxisViewportWidth();
+    const projectName = props.projectName;
+    let resizedWidth = startWidth;
+    let didResize = false;
     document.body.style.cursor = 'col-resize';
     document.body.style.userSelect = 'none';
 
     const onMove = (event: MouseEvent) => {
-      setYAxisViewportWidthOverride(
-        clampYAxisViewportWidth(startWidth - (event.clientX - startX)),
-      );
+      didResize = true;
+      resizedWidth = clampYAxisViewportWidth(startWidth - (event.clientX - startX));
+      setYAxisViewportWidthOverride(resizedWidth);
     };
     const onUp = () => {
+      if (didResize) saveYAxisViewportWidth(projectName, resizedWidth);
       document.body.style.cursor = '';
       document.body.style.userSelect = '';
       document.removeEventListener('mousemove', onMove);
@@ -967,6 +975,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
       setTimeFormat(loadTimeFormat(props.projectName));
       setGridEnabled(loadGridEnabled(props.projectName));
       setYAxisAutoFit(loadYAxisAutoFit(props.projectName));
+      setYAxisViewportWidthOverride(loadYAxisViewportWidth(props.projectName));
       queueMicrotask(() => plot?.redraw());
     });
 
