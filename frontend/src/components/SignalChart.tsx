@@ -986,15 +986,19 @@ const SignalChart: Component<SignalChartProps> = (props) => {
 
     createEffect(() => {
       selectedSignal();
-      if (plot) updateCursorCoordinates(plot);
+      const activePlot = plot;
+      if (activePlot) untrack(() => updateCursorCoordinates(activePlot));
     });
 
     createEffect(() => {
       const enabled = gridEnabled();
-      if (!plot) return;
+      const activePlot = plot;
+      if (!activePlot) return;
 
-      plot.axes[0].grid!.show = enabled;
-      plot.redraw();
+      untrack(() => {
+        activePlot.axes[0].grid!.show = enabled;
+        activePlot.redraw();
+      });
     });
 
     createEffect(() => {
@@ -1004,15 +1008,18 @@ const SignalChart: Component<SignalChartProps> = (props) => {
 
     createEffect(() => {
       const enabled = yAxisAutoFit();
-      if (!plot) return;
+      const activePlot = plot;
+      if (!activePlot) return;
       const signals = untrack(visibleSignals);
 
-      if (enabled) {
-        autoFitYRanges(plot, signals);
-      } else {
-        freezeYRanges(plot, signals);
-        plot.redraw();
-      }
+      untrack(() => {
+        if (enabled) {
+          autoFitYRanges(activePlot, signals);
+        } else {
+          freezeYRanges(activePlot, signals);
+          activePlot.redraw();
+        }
+      });
     });
 
     const handleWheelZoom = (event: WheelEvent) => {
@@ -1110,44 +1117,50 @@ const SignalChart: Component<SignalChartProps> = (props) => {
 
     createEffect(() => {
       const sigs = visibleSignals();
-      const initialData = untrack(data);
-      clearPlot();
-      xAxisIncrement = 0;
-      setXAxisContext((previous) => previous.text ? { text: '', left: 0, top: 0 } : previous);
-      userZoomedX = false;
-      setCursorCoordinates({ timestamp: null, value: null });
-      if (sigs.length > 0) {
-        programmaticScaleChange = true;
-        plot = new uPlot(buildOpts(sigs), initialData, containerRef);
-        initializeYAxisRanges(plot, sigs);
-        programmaticScaleChange = false;
-        if (yAxisAutoFit()) autoFitYRanges(plot, sigs);
-        else freezeYRanges(plot, sigs);
-      }
+      untrack(() => {
+        const initialData = data();
+        const autoFitEnabled = yAxisAutoFit();
+        clearPlot();
+        xAxisIncrement = 0;
+        setXAxisContext((previous) => previous.text ? { text: '', left: 0, top: 0 } : previous);
+        userZoomedX = false;
+        setCursorCoordinates({ timestamp: null, value: null });
+        if (sigs.length > 0) {
+          programmaticScaleChange = true;
+          plot = new uPlot(buildOpts(sigs), initialData, containerRef);
+          initializeYAxisRanges(plot, sigs);
+          programmaticScaleChange = false;
+          if (autoFitEnabled) autoFitYRanges(plot, sigs);
+          else freezeYRanges(plot, sigs);
+        }
+      });
     });
 
     createEffect(() => {
       const paused = viewPaused();
       const d = data();
-      if (plot && !paused) {
-        const previousMin = plot.scales.x.min;
-        const previousMax = plot.scales.x.max;
+      const activePlot = plot;
+      if (!activePlot || paused) return;
+
+      untrack(() => {
+        const previousMin = activePlot.scales.x.min;
+        const previousMax = activePlot.scales.x.max;
         const hasData = d[0].length > 0;
-        if (hasData && yAxisAutoFit()) enableAutoYRanges(plot, visibleSignals());
+        if (hasData && yAxisAutoFit()) enableAutoYRanges(activePlot, visibleSignals());
         programmaticScaleChange = true;
-        plot.setData(d, true);
+        activePlot.setData(d, true);
         if (
           hasData &&
           userZoomedX &&
           previousMin != null &&
           previousMax != null
         ) {
-          plot.setScale('x', { min: previousMin, max: previousMax });
+          activePlot.setScale('x', { min: previousMin, max: previousMax });
         }
         if (!hasData) userZoomedX = false;
         programmaticScaleChange = false;
-        plot.setSize({ width: containerRef.clientWidth, height: containerRef.clientHeight });
-      }
+        activePlot.setSize({ width: containerRef.clientWidth, height: containerRef.clientHeight });
+      });
     });
 
     const onResize = schedulePlotResize;
