@@ -305,6 +305,29 @@ const SignalChart: Component<SignalChartProps> = (props) => {
     refreshXAxisContext(u);
   };
 
+  const initializeYAxisRanges = (u: uPlot, signals: ChartSignal[]) => {
+    u.batch(() => {
+      for (const signal of signals) {
+        const key = chartSignalKey(signal);
+        const scaleKey = `signal:${key}`;
+        const scale = u.scales[scaleKey];
+        if (
+          scale?.min != null &&
+          scale.max != null &&
+          Number.isFinite(scale.min) &&
+          Number.isFinite(scale.max) &&
+          scale.min < scale.max
+        ) {
+          continue;
+        }
+
+        const [min, max] = getAutoYAxisRange(Number.NaN, Number.NaN, signal.min, signal.max);
+        u.setScale(scaleKey, { min, max });
+      }
+    });
+    refreshYAxisLayout(u);
+  };
+
   const schedulePlotResize = () => {
     if (plotResizeFrame !== undefined) return;
     plotResizeFrame = requestAnimationFrame(() => {
@@ -330,7 +353,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
     if (!Number.isFinite(span) || span <= 0) return [];
 
     const intervalCount = Math.max(1, Math.floor(plotArea().height / 44));
-    const step = getNiceYAxisStep(span / intervalCount);
+    const step = Math.min(getNiceYAxisStep(span / intervalCount), span);
     const firstIndex = Math.ceil(range.min / step - 1e-10);
     const lastIndex = Math.floor(range.max / step + 1e-10);
     const tickCount = Math.min(128, lastIndex - firstIndex + 1);
@@ -1052,6 +1075,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
       if (sigs.length > 0) {
         programmaticScaleChange = true;
         plot = new uPlot(buildOpts(sigs), initialData, containerRef);
+        initializeYAxisRanges(plot, sigs);
         programmaticScaleChange = false;
         if (!yAxisAutoFit()) freezeYRanges(plot, sigs);
       }
