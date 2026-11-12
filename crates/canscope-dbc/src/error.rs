@@ -27,6 +27,13 @@ pub enum DbcError {
     #[error("line {line}: invalid SG_ definition: '{text}'")]
     InvalidSignal { line: usize, text: String },
 
+    #[error("message {msg_id} signal '{signal}' has invalid layout: {reason}")]
+    InvalidSignalLayout {
+        msg_id: u32,
+        signal: String,
+        reason: String,
+    },
+
     #[error("line {line}: SG_ defined without parent BO_: '{text}'")]
     OrphanSignal { line: usize, text: String },
 
@@ -42,4 +49,7 @@ pub enum DbcError {
         signal: String,
         reason: String,
     },
+
+    #[error("frame {can_id}: decode error: {reason}")]
+    InvalidFrameData { can_id: u32, reason: String },
 }

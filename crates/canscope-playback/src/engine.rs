@@ -91,7 +91,11 @@ impl<S: CanFrameStream> PlaybackEngine<S> {
         self.channel_mapping = mapping;
     }
 
-    pub fn remap_playback_frame(&self, frame: &mut PlaybackFrame, logical_bus_id: u8) {
+    pub fn remap_playback_frame(
+        &self,
+        frame: &mut PlaybackFrame,
+        logical_bus_id: u8,
+    ) -> Result<(), PlaybackError> {
         frame.bus_id = logical_bus_id;
         let can_frame = CanFrame {
             timestamp: frame.timestamp,
@@ -107,10 +111,11 @@ impl<S: CanFrameStream> PlaybackEngine<S> {
             data: *frame.data,
         };
         let dbc = self.dbcs.get(&logical_bus_id).filter(|_| !frame.is_error);
-        frame.signals = dbc.and_then(|dbc| dbc.decode_frame(&can_frame).ok());
+        frame.signals = dbc.map(|dbc| dbc.decode_frame(&can_frame)).transpose()?;
         frame.message_name = dbc
             .and_then(|dbc| dbc.get_message_for_frame(frame.can_id, frame.is_extended))
             .map(|message| message.name.clone());
+        Ok(())
     }
 
     pub fn state(&self) -> PlaybackState {
@@ -222,7 +227,7 @@ impl<S: CanFrameStream> PlaybackEngine<S> {
         self.frame_count = self.frame_count.saturating_sub(1);
 
         let dbc = self.dbcs.get(&frame.bus_id).filter(|_| !frame.is_error);
-        let signals = dbc.and_then(|dbc| dbc.decode_frame(&frame).ok());
+        let signals = dbc.map(|dbc| dbc.decode_frame(&frame)).transpose()?;
         let message_name = dbc
             .and_then(|dbc| dbc.get_message_for_frame(frame.can_id, frame.is_extended))
             .map(|message| message.name.clone());
@@ -276,7 +281,7 @@ impl<S: CanFrameStream> PlaybackEngine<S> {
                     self.frame_count += 1;
 
                     let dbc = self.dbcs.get(&frame.bus_id).filter(|_| !frame.is_error);
-                    let signals = dbc.and_then(|dbc| dbc.decode_frame(&frame).ok());
+                    let signals = dbc.map(|dbc| dbc.decode_frame(&frame)).transpose()?;
                     let message_name = dbc
                         .and_then(|dbc| dbc.get_message_for_frame(frame.can_id, frame.is_extended))
                         .map(|message| message.name.clone());

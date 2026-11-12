@@ -125,12 +125,12 @@ pub fn parse_dbc(path: impl AsRef<Path>) -> Result<Dbc, DbcError> {
         }
     }
 
-    post_process(&mut dbc);
+    post_process(&mut dbc)?;
 
     Ok(dbc)
 }
 
-fn post_process(dbc: &mut Dbc) {
+fn post_process(dbc: &mut Dbc) -> Result<(), DbcError> {
     for msg in &mut dbc.messages {
         if let Some(comment) = dbc
             .comments
@@ -164,6 +164,65 @@ fn post_process(dbc: &mut Dbc) {
             }
         }
     }
+
+    for msg in &dbc.messages {
+        for sig in &msg.signals {
+            if let Some(val_type) = sig.val_type {
+                let expected_length = match val_type {
+                    SigValType::Integer => None,
+                    SigValType::Float32 => Some(32),
+                    SigValType::Double64 => Some(64),
+                };
+                if let Some(expected_length) = expected_length {
+                    if sig.bit_length != expected_length {
+                        return Err(DbcError::InvalidSignalLayout {
+                            msg_id: msg.can_id,
+                            signal: sig.name.clone(),
+                            reason: format!(
+                                "{val_type:?} requires {expected_length} bits, found {}",
+                                sig.bit_length,
+                            ),
+                        });
+                    }
+                }
+            }
+
+            if signal_last_byte(sig) >= msg.dlc as u32 {
+                return Err(DbcError::InvalidSignalLayout {
+                    msg_id: msg.can_id,
+                    signal: sig.name.clone(),
+                    reason: format!(
+                        "signal extends beyond the message payload of {} bytes",
+                        msg.dlc
+                    ),
+                });
+            }
+        }
+    }
+
+    Ok(())
+}
+
+fn signal_last_byte(signal: &DbcSignal) -> u32 {
+    let mut byte = signal.start_bit as u32 / 8;
+    let mut bit = signal.start_bit as u32 % 8;
+    for _ in 1..signal.bit_length {
+        match signal.byte_order {
+            ByteOrder::Motorola if bit == 0 => {
+                byte += 1;
+                bit = 7;
+            }
+            ByteOrder::Motorola => bit -= 1,
+            ByteOrder::Intel => {
+                bit += 1;
+                if bit == 8 {
+                    byte += 1;
+                    bit = 0;
+                }
+            }
+        }
+    }
+    byte
 }
 
 fn normalize_can_id(raw_can_id: u32) -> (u32, bool) {
@@ -195,6 +254,9 @@ fn parse_bo(s: &str, line_num: usize) -> Result<DbcMessage, DbcError> {
     let (id_str, rest) = rest.split_once(' ').ok_or_else(err)?;
     let raw_can_id = u32::from_str_radix(id_str, 10).map_err(|_| err())?;
     let (can_id, is_extended) = normalize_can_id(raw_can_id);
+    if (!is_extended && can_id > 0x7FF) || can_id > 0x1FFF_FFFF {
+        return Err(err());
+    }
 
     let (name, rest) = rest.split_once(':').ok_or_else(err)?;
     let name = name.trim().to_string();
@@ -205,6 +267,9 @@ fn parse_bo(s: &str, line_num: usize) -> Result<DbcMessage, DbcError> {
     }
 
     let dlc: u8 = parts[0].parse().map_err(|_| err())?;
+    if dlc > 64 {
+        return Err(err());
+    }
     let sender = parts[1].to_string();
 
     Ok(DbcMessage {
@@ -260,15 +325,15 @@ fn parse_sg(s: &str, line_num: usize) -> Result<DbcSignal, DbcError> {
     let (len_str, rest_part) = rest_part.split_once('@').ok_or_else(err)?;
     let bit_length: u8 = len_str.parse().map_err(|_| err())?;
 
-    let byte_order = if rest_part.starts_with('0') {
-        ByteOrder::Motorola
-    } else {
-        ByteOrder::Intel
-    };
-    let value_type = if rest_part.ends_with('-') {
-        SigValueType::Signed
-    } else {
-        SigValueType::Unsigned
+    if !(1..=64).contains(&bit_length) {
+        return Err(err());
+    }
+    let (byte_order, value_type) = match rest_part {
+        "0+" => (ByteOrder::Motorola, SigValueType::Unsigned),
+        "0-" => (ByteOrder::Motorola, SigValueType::Signed),
+        "1+" => (ByteOrder::Intel, SigValueType::Unsigned),
+        "1-" => (ByteOrder::Intel, SigValueType::Signed),
+        _ => return Err(err()),
     };
 
     let rest = rest.trim();
@@ -460,15 +525,12 @@ fn parse_sig_valtype(
     };
 
     let s = s.strip_suffix(';').unwrap_or(s).trim();
-    let parts: Vec<&str> = s.splitn(3, ' ').collect();
-    if parts.len() < 3 {
-        return Err(err());
-    }
-
-    let raw_can_id: u32 = parts[0].parse().map_err(|_| err())?;
+    let (raw_can_id, rest) = s.split_once(' ').ok_or_else(err)?;
+    let raw_can_id: u32 = raw_can_id.parse().map_err(|_| err())?;
     let msg_key = normalize_can_id(raw_can_id);
-    let signal_name = parts[1].to_string();
-    let valtype_num: u32 = parts[2].parse().map_err(|_| err())?;
+    let (signal_name, valtype_num) = rest.split_once(':').ok_or_else(err)?;
+    let signal_name = signal_name.trim().to_string();
+    let valtype_num: u32 = valtype_num.trim().parse().map_err(|_| err())?;
 
     let valtype = match valtype_num {
         0 => SigValType::Integer,
@@ -722,4 +784,37 @@ BO_ 256 MuxMsg: 8 BCM
         assert_eq!(msg.signals[1].multiplexer, Multiplexer::Multiplexed(0));
         assert_eq!(msg.signals[2].multiplexer, Multiplexer::Multiplexed(1));
     }
+
+    #[test]
+    fn rejects_signals_outside_declared_message_payload() {
+        let content = "BO_ 256 Msg: 1 ECU\n SG_ Value : 8|1@1+ (1,0) [0|1] \"\" ECU\n";
+        let error = parse_dbc(&write_temp_dbc("signal_outside_message", content)).unwrap_err();
+
+        assert!(matches!(error, DbcError::InvalidSignalLayout { .. }));
+    }
+
+    #[test]
+    fn rejects_invalid_signal_width_and_byte_order() {
+        for (name, signal) in [
+            ("zero_width", " SG_ Value : 0|0@1+ (1,0) [0|0] \"\" ECU"),
+            ("wide_signal", " SG_ Value : 0|65@1+ (1,0) [0|0] \"\" ECU"),
+            (
+                "bad_byte_order",
+                " SG_ Value : 0|8@2+ (1,0) [0|255] \"\" ECU",
+            ),
+        ] {
+            let content = format!("BO_ 256 Msg: 8 ECU\n{signal}\n");
+            let result = parse_dbc(&write_temp_dbc(name, &content));
+            assert!(matches!(result, Err(DbcError::InvalidSignal { .. })));
+        }
+    }
+
+    #[test]
+    fn rejects_float_signals_with_the_wrong_bit_width() {
+        let content = "BO_ 256 Msg: 8 ECU\n SG_ Value : 0|16@1+ (1,0) [0|0] \"\" ECU\nSIG_VALTYPE_ 256 Value : 1;\n";
+        let error = parse_dbc(&write_temp_dbc("float_wrong_width", content)).unwrap_err();
+
+        assert!(matches!(error, DbcError::InvalidSignalLayout { .. }));
+    }
+
 }

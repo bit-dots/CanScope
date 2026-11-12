@@ -19,7 +19,33 @@ const MONTH_NAMES: [&str; 12] = [
 ];
 const READ_PAGE_SIZE: usize = 512;
 const MAX_PAGE_SIZE: usize = 4096;
-const INDEX_SCHEMA_VERSION: i64 = 3;
+const INDEX_SCHEMA_VERSION: i64 = 4;
+
+fn parse_asc_can_id(value: &str) -> Result<(u32, bool), ()> {
+    let (digits, explicit_extended) = value
+        .strip_suffix('x')
+        .or_else(|| value.strip_suffix('X'))
+        .map_or((value, false), |digits| (digits, true));
+    let can_id = u32::from_str_radix(digits, 16).map_err(|_| ())?;
+    if can_id > 0x1FFF_FFFF {
+        return Err(());
+    }
+    Ok((can_id, explicit_extended || can_id > 0x7FF))
+}
+
+fn canfd_byte_count(dlc: u8) -> Option<usize> {
+    match dlc {
+        0..=8 => Some(dlc as usize),
+        9 => Some(12),
+        10 => Some(16),
+        11 => Some(20),
+        12 => Some(24),
+        13 => Some(32),
+        14 => Some(48),
+        15 => Some(64),
+        _ => None,
+    }
+}
 
 /// 将 ASC 文件头部的 date 字符串（如 `Sun Oct 17 14:30:00.000 2026`）
 /// 转换为 ISO 8601 格式（`2026-10-17T14:30:00.000`）。
@@ -502,6 +528,9 @@ impl AscReader {
         }
 
         let timestamp: f64 = parts[0].parse().map_err(|_| ())?;
+        if !timestamp.is_finite() {
+            return Err(());
+        }
 
         if parts
             .get(4)
@@ -525,17 +554,14 @@ impl AscReader {
     fn parse_standard_can_line(timestamp: f64, parts: &[&str]) -> Result<CanFrame, ()> {
         let bus_id: u8 = parts[1].parse::<u8>().map_err(|_| ())?.saturating_sub(1);
 
-        let can_id_str = parts[2];
-        let (can_id, is_extended) = if let Some(ext_id) = can_id_str.strip_suffix('x') {
-            (u32::from_str_radix(ext_id, 16).map_err(|_| ())?, true)
-        } else {
-            let id = u32::from_str_radix(can_id_str, 16).map_err(|_| ())?;
-            let is_ext = id > 0x7FF;
-            (id, is_ext)
-        };
+        let (can_id, is_extended) = parse_asc_can_id(parts[2])?;
 
         let direction = parts[3];
-        let is_tx = direction.eq_ignore_ascii_case("Tx");
+        let is_tx = match direction.to_ascii_lowercase().as_str() {
+            "tx" => true,
+            "rx" => false,
+            _ => return Err(()),
+        };
 
         let (is_remote, _is_fd) = match parts[4] {
             "d" => (false, false),
@@ -544,6 +570,9 @@ impl AscReader {
         };
 
         let dlc: u8 = parts[5].parse().map_err(|_| ())?;
+        if dlc > 8 {
+            return Err(());
+        }
         let dlc_usize = dlc as usize;
 
         let expected_data_parts = if is_remote { 0 } else { dlc_usize };
@@ -585,28 +614,41 @@ impl AscReader {
 
         let bus_id: u8 = parts[2].parse::<u8>().map_err(|_| ())?.saturating_sub(1);
 
-        let can_id_str = parts[3];
-        let (can_id, is_extended) = if let Some(ext_id) = can_id_str.strip_suffix('x') {
-            (u32::from_str_radix(ext_id, 16).map_err(|_| ())?, true)
-        } else {
-            let id = u32::from_str_radix(can_id_str, 16).map_err(|_| ())?;
-            let is_ext = id > 0x7FF;
-            (id, is_ext)
-        };
+        let (can_id, is_extended) = parse_asc_can_id(parts[3])?;
 
         let direction = parts[4];
-        let is_tx = direction.eq_ignore_ascii_case("Tx");
+        let is_tx = match direction.to_ascii_lowercase().as_str() {
+            "tx" => true,
+            "rx" => false,
+            _ => return Err(()),
+        };
         let is_brs = match parts[5] {
             "0" => false,
             "1" => true,
             _ => return Err(()),
         };
 
-        let is_remote = parts[7].eq_ignore_ascii_case("r");
+        match parts[6] {
+            "0" | "1" => {}
+            _ => return Err(()),
+        }
+        let is_remote = match parts[7].to_ascii_lowercase().as_str() {
+            "d" => false,
+            "r" => true,
+            _ => return Err(()),
+        };
+        if is_remote {
+            return Err(());
+        }
 
+        let dlc: u8 = parts[8].parse().map_err(|_| ())?;
+        let expected_byte_count = canfd_byte_count(dlc).ok_or(())?;
         let byte_count: usize = parts[9].parse().map_err(|_| ())?;
+        if byte_count != expected_byte_count {
+            return Err(());
+        }
 
-        let expected_data_parts = if is_remote { 0 } else { byte_count };
+        let expected_data_parts = byte_count;
         let data_start = 10;
 
         if parts.len() < data_start + expected_data_parts {
@@ -936,6 +978,43 @@ End Triggerblock
 
         assert!(reader.next().unwrap().unwrap().is_brs);
         assert!(!reader.next().unwrap().unwrap().is_brs);
+    }
+
+    #[test]
+    fn parses_canfd_dlc_as_actual_payload_length() {
+        for (dlc, byte_count) in [
+            (0, 0),
+            (8, 8),
+            (9, 12),
+            (10, 16),
+            (11, 20),
+            (12, 24),
+            (13, 32),
+            (14, 48),
+            (15, 64),
+        ] {
+            let data = vec!["00"; byte_count].join(" ");
+            let line = format!("0 CANFD 1 100 Rx 0 0 d {dlc} {byte_count} {data}");
+            let frame = AscReader::parse_frame_line(&line).unwrap();
+
+            assert!(frame.is_fd);
+            assert_eq!(frame.dlc as usize, byte_count);
+            assert_eq!(frame.payload().len(), byte_count);
+        }
+    }
+
+    #[test]
+    fn rejects_invalid_asc_payload_lengths_and_flags() {
+        let invalid_lines = [
+            "0 1 100 Rx d 9 00 00 00 00 00 00 00 00 00",
+            "0 CANFD 1 100 Rx 0 0 d 15 65",
+            "0 CANFD 1 100 Rx 0 0 d 10 8 00 00 00 00 00 00 00 00",
+            "0 CANFD 1 100 Rx 0 2 d 8 8 00 00 00 00 00 00 00 00",
+            "0 CANFD 1 100 Rx 0 0 r 8 8",
+        ];
+        for line in invalid_lines {
+            assert!(AscReader::parse_frame_line(line).is_err(), "{line}");
+        }
     }
 
     #[test]

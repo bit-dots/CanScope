@@ -5,6 +5,24 @@ use crate::types::{ByteOrder, Dbc, DbcMessage, DecodedSignal, SigValType, SigVal
 
 impl Dbc {
     pub fn decode_frame(&self, frame: &CanFrame) -> Result<Vec<DecodedSignal>, DbcError> {
+        if frame.dlc > 64 || (!frame.is_fd && frame.dlc > 8) {
+            return Err(DbcError::InvalidFrameData {
+                can_id: frame.can_id,
+                reason: format!("invalid payload length {} for frame", frame.dlc),
+            });
+        }
+
+        if frame.is_fd && frame.is_remote {
+            return Err(DbcError::InvalidFrameData {
+                can_id: frame.can_id,
+                reason: "CAN FD does not support remote frames".to_string(),
+            });
+        }
+
+        if frame.is_remote || frame.is_error {
+            return Ok(Vec::new());
+        }
+
         let msg = match self.message_index.get(&(frame.can_id, frame.is_extended)) {
             Some(&idx) => &self.messages[idx],
             None => return Ok(Vec::new()),
@@ -42,14 +60,17 @@ impl Dbc {
 fn decode_message(msg: &DbcMessage, frame: &CanFrame) -> Result<Vec<DecodedSignal>, DbcError> {
     let mut result = Vec::with_capacity(msg.signals.len());
 
-    let mux_val = resolve_multiplexor(msg, frame);
+    let payload = frame.payload();
+    let mux_val = resolve_multiplexor(msg, payload);
 
     for sig in &msg.signals {
         if !should_decode(&sig.multiplexer, mux_val) {
             continue;
         }
 
-        let raw = extract_raw(frame, sig);
+        let Some(raw) = extract_raw(payload, sig) else {
+            continue;
+        };
 
         let physical = raw_to_physical(raw, sig);
 
@@ -73,10 +94,10 @@ fn decode_message(msg: &DbcMessage, frame: &CanFrame) -> Result<Vec<DecodedSigna
     Ok(result)
 }
 
-fn resolve_multiplexor(msg: &DbcMessage, frame: &CanFrame) -> Option<u32> {
+fn resolve_multiplexor(msg: &DbcMessage, payload: &[u8]) -> Option<u32> {
     for sig in &msg.signals {
         if sig.multiplexer == crate::types::Multiplexer::Multiplexor {
-            let raw = extract_raw(frame, sig);
+            let raw = extract_raw(payload, sig)?;
             let mask = if sig.bit_length >= 64 {
                 u64::MAX
             } else {
@@ -95,7 +116,7 @@ fn should_decode(mux: &crate::types::Multiplexer, mux_val: Option<u32>) -> bool 
     }
 }
 
-fn extract_raw(frame: &CanFrame, sig: &crate::types::DbcSignal) -> u64 {
+fn extract_raw(payload: &[u8], sig: &crate::types::DbcSignal) -> Option<u64> {
     let bit_sequence = match sig.byte_order {
         ByteOrder::Motorola => motorola_bit_sequence(sig.start_bit as u32, sig.bit_length as u32),
         ByteOrder::Intel => intel_bit_sequence(sig.start_bit as u32, sig.bit_length as u32),
@@ -103,11 +124,7 @@ fn extract_raw(frame: &CanFrame, sig: &crate::types::DbcSignal) -> u64 {
 
     let mut raw = 0u64;
     for (i, &(byte_idx, bit_idx)) in bit_sequence.iter().enumerate() {
-        let bit_val = if byte_idx < frame.data.len() {
-            (frame.data[byte_idx] >> bit_idx) & 1
-        } else {
-            0
-        };
+        let bit_val = (payload.get(byte_idx)? >> bit_idx) & 1;
         match sig.byte_order {
             ByteOrder::Motorola => raw = (raw << 1) | bit_val as u64,
             ByteOrder::Intel => raw |= (bit_val as u64) << i,
@@ -115,9 +132,9 @@ fn extract_raw(frame: &CanFrame, sig: &crate::types::DbcSignal) -> u64 {
     }
 
     if sig.value_type == SigValueType::Signed {
-        sign_extend(raw, sig.bit_length)
+        Some(sign_extend(raw, sig.bit_length))
     } else {
-        raw
+        Some(raw)
     }
 }
 
@@ -172,7 +189,7 @@ fn raw_to_physical(raw: u64, sig: &crate::types::DbcSignal) -> f64 {
         (Some(SigValType::Float32), _) => {
             f32::from_bits(raw as u32) as f64 * sig.factor + sig.offset
         }
-        (Some(SigValType::Double64), _) => (raw as f64) * sig.factor + sig.offset,
+        (Some(SigValType::Double64), _) => f64::from_bits(raw) * sig.factor + sig.offset,
         _ => {
             let base = match sig.value_type {
                 SigValueType::Unsigned => raw as f64,
@@ -249,6 +266,106 @@ BO_ 256 EngineData: 8 BCM
         assert_eq!(temp.raw_value, 0x64);
         assert!((temp.physical_value - 60.0).abs() < 0.01);
         assert_eq!(temp.unit, "degC");
+    }
+
+    #[test]
+    fn decode_intel_signal_across_byte_boundary() {
+        let dbc_content = r#"BO_ 256 Msg: 2 ECU
+ SG_ Value : 4|12@1+ (1,0) [0|4095] "" ECU
+"#;
+        let dbc = parse_dbc(&write_temp_dbc("intel_cross_byte", dbc_content)).unwrap();
+        let signals = dbc.decode_frame(&make_frame(256, &[0xA0, 0xBC])).unwrap();
+
+        assert_eq!(signals[0].raw_value, 0xBCA);
+    }
+
+    #[test]
+    fn does_not_decode_bits_beyond_the_actual_payload() {
+        let dbc_content = r#"BO_ 256 Msg: 2 ECU
+ SG_ Present : 0|8@1+ (1,0) [0|255] "" ECU
+ SG_ Missing : 8|8@1+ (1,0) [0|255] "" ECU
+"#;
+        let dbc = parse_dbc(&write_temp_dbc("truncated_payload", dbc_content)).unwrap();
+        let signals = dbc.decode_frame(&make_frame(256, &[0x5A])).unwrap();
+
+        assert_eq!(signals.len(), 1);
+        assert_eq!(signals[0].name, "Present");
+        assert_eq!(signals[0].raw_value, 0x5A);
+    }
+
+    #[test]
+    fn decodes_ieee754_float32_and_float64() {
+        let dbc_content = r#"BO_ 256 Msg: 12 ECU
+ SG_ Single : 0|32@1+ (1,0) [-1|1] "" ECU
+ SG_ Double : 32|64@1+ (1,0) [-1|1] "" ECU
+SIG_VALTYPE_ 256 Single : 1;
+SIG_VALTYPE_ 256 Double : 2;
+"#;
+        let dbc = parse_dbc(&write_temp_dbc("float_types", dbc_content)).unwrap();
+        let mut bytes = [0u8; 12];
+        bytes[..4].copy_from_slice(&12.5f32.to_bits().to_le_bytes());
+        bytes[4..].copy_from_slice(&(-123.25f64).to_bits().to_le_bytes());
+        let mut frame = make_frame(256, &bytes);
+        frame.is_fd = true;
+        let signals = dbc.decode_frame(&frame).unwrap();
+
+        assert_eq!(signals[0].physical_value, 12.5);
+        assert_eq!(signals[1].physical_value, -123.25);
+    }
+
+    #[test]
+    fn decodes_signed_motorola_signal_across_byte_boundary() {
+        let dbc_content = r#"BO_ 256 Msg: 2 ECU
+ SG_ Value : 7|12@0- (1,0) [-2048|2047] "" ECU
+"#;
+        let dbc = parse_dbc(&write_temp_dbc("signed_motorola_cross_byte", dbc_content)).unwrap();
+        let signals = dbc.decode_frame(&make_frame(256, &[0xFF, 0xF0])).unwrap();
+
+        assert_eq!(signals[0].raw_value as i64, -1);
+        assert_eq!(signals[0].physical_value, -1.0);
+    }
+
+    #[test]
+    fn does_not_select_a_multiplexed_signal_when_mux_is_truncated() {
+        let dbc_content = r#"BO_ 256 Msg: 2 ECU
+ SG_ Mux M : 0|4@1+ (1,0) [0|15] "" ECU
+ SG_ Value m0 : 8|8@1+ (1,0) [0|255] "" ECU
+"#;
+        let dbc = parse_dbc(&write_temp_dbc("truncated_mux", dbc_content)).unwrap();
+        let signals = dbc.decode_frame(&make_frame(256, &[])).unwrap();
+
+        assert!(signals.is_empty());
+    }
+
+    #[test]
+    fn does_not_decode_remote_frames_as_zero_data() {
+        let dbc_content = r#"BO_ 256 Msg: 1 ECU
+ SG_ Value : 0|8@1+ (1,0) [0|255] "" ECU
+"#;
+        let dbc = parse_dbc(&write_temp_dbc("remote_frame", dbc_content)).unwrap();
+        let mut frame = make_frame(256, &[]);
+        frame.is_remote = true;
+
+        assert!(dbc.decode_frame(&frame).unwrap().is_empty());
+    }
+
+    #[test]
+    fn rejects_invalid_frame_lengths_and_canfd_remote_frames() {
+        let dbc = parse_dbc(&write_temp_dbc("invalid_frame", "BO_ 256 Msg: 8 ECU\n")).unwrap();
+        let mut frame = make_frame(256, &[]);
+        frame.dlc = 9;
+        assert!(matches!(
+            dbc.decode_frame(&frame),
+            Err(crate::error::DbcError::InvalidFrameData { .. })
+        ));
+
+        frame.dlc = 0;
+        frame.is_fd = true;
+        frame.is_remote = true;
+        assert!(matches!(
+            dbc.decode_frame(&frame),
+            Err(crate::error::DbcError::InvalidFrameData { .. })
+        ));
     }
 
     #[test]

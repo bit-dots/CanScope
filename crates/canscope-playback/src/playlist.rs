@@ -120,9 +120,9 @@ impl<S: CanFrameStream> PlaylistEngine<S> {
         self.loop_scope = scope;
     }
 
-    pub fn set_dbcs(&mut self, dbcs: HashMap<u8, Dbc>) {
+    pub fn set_dbcs(&mut self, dbcs: HashMap<u8, Dbc>) -> Result<(), PlaybackError> {
         if self.dbcs == dbcs {
-            return;
+            return Ok(());
         }
         self.dbcs = dbcs.clone();
         for entry in &mut self.entries {
@@ -133,13 +133,18 @@ impl<S: CanFrameStream> PlaylistEngine<S> {
             if let Some(index) = frame.source_index {
                 if let Some(entry) = self.entries.get(index) {
                     let logical_bus_id = frame.bus_id;
-                    entry.engine.remap_playback_frame(frame, logical_bus_id);
+                    entry.engine.remap_playback_frame(frame, logical_bus_id)?;
                 }
             }
         }
+        Ok(())
     }
 
-    pub fn set_file_channel_mapping(&mut self, file_path: &str, mut mapping: HashMap<u8, u8>) {
+    pub fn set_file_channel_mapping(
+        &mut self,
+        file_path: &str,
+        mut mapping: HashMap<u8, u8>,
+    ) -> Result<(), PlaybackError> {
         mapping.retain(|source_bus_id, logical_bus_id| source_bus_id != logical_bus_id);
         self.channel_mappings
             .insert(file_path.to_string(), mapping.clone());
@@ -163,9 +168,10 @@ impl<S: CanFrameStream> PlaylistEngine<S> {
                     .unwrap_or(frame.source_bus_id);
                 self.entries[index]
                     .engine
-                    .remap_playback_frame(frame, logical_bus_id);
+                    .remap_playback_frame(frame, logical_bus_id)?;
             }
         }
+        Ok(())
     }
 
     pub fn file_channel_mapping(&self, file_path: &str) -> HashMap<u8, u8> {
@@ -1494,7 +1500,9 @@ mod tests {
             play_start_offset: 0.0,
             play_end_offset: None,
         });
-        engine.set_file_channel_mapping("a.asc", HashMap::from([(0, 2)]));
+        engine
+            .set_file_channel_mapping("a.asc", HashMap::from([(0, 2)]))
+            .unwrap();
         engine.play().unwrap();
 
         let start = Instant::now();
@@ -1506,7 +1514,9 @@ mod tests {
         assert!(engine.next_batch_timed(1, start).unwrap().is_empty());
         assert!(engine.pending_frame.as_ref().unwrap().signals.is_none());
 
-        engine.set_dbcs(HashMap::from([(2, make_test_dbc())]));
+        engine
+            .set_dbcs(HashMap::from([(2, make_test_dbc())]))
+            .unwrap();
 
         let pending = engine.pending_frame.as_ref().unwrap();
         assert_eq!(pending.bus_id, 2);
@@ -1568,7 +1578,9 @@ mod tests {
     fn file_channel_mapping_is_applied_to_playback_frames() {
         let mut engine = PlaylistEngine::new();
         engine.add_entry(make_entry("capture.asc", "2026-01-01T10:00:00", 0x100, 2));
-        engine.set_file_channel_mapping("capture.asc", HashMap::from([(0, 2)]));
+        engine
+            .set_file_channel_mapping("capture.asc", HashMap::from([(0, 2)]))
+            .unwrap();
         engine.play().unwrap();
 
         let batch = engine.next_batch(2).unwrap();
@@ -1581,7 +1593,9 @@ mod tests {
     fn identity_mapping_is_not_saved_and_preserves_source_channel() {
         let mut engine = PlaylistEngine::new();
         engine.add_entry(make_entry("capture.asc", "2026-01-01T10:00:00", 0x100, 0));
-        engine.set_file_channel_mapping("capture.asc", HashMap::from([(0, 0)]));
+        engine
+            .set_file_channel_mapping("capture.asc", HashMap::from([(0, 0)]))
+            .unwrap();
         engine.play().unwrap();
 
         assert!(engine.file_channel_mapping("capture.asc").is_empty());
@@ -1592,14 +1606,18 @@ mod tests {
     fn changing_mapping_remaps_a_buffered_playback_frame() {
         let mut engine = PlaylistEngine::new();
         engine.add_entry(make_entry("capture.asc", "2026-01-01T10:00:00", 0x100, 2));
-        engine.set_file_channel_mapping("capture.asc", HashMap::from([(0, 1)]));
+        engine
+            .set_file_channel_mapping("capture.asc", HashMap::from([(0, 1)]))
+            .unwrap();
         engine.play().unwrap();
         let now = Instant::now();
 
         assert_eq!(engine.next_batch_timed(1, now).unwrap()[0].bus_id, 1);
         assert!(engine.next_batch_timed(1, now).unwrap().is_empty());
 
-        engine.set_file_channel_mapping("capture.asc", HashMap::from([(0, 2)]));
+        engine
+            .set_file_channel_mapping("capture.asc", HashMap::from([(0, 2)]))
+            .unwrap();
 
         let batch = engine
             .next_batch_timed(1, now + Duration::from_secs(2))

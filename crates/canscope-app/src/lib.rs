@@ -771,7 +771,9 @@ fn get_batch(app: tauri::AppHandle, state: State<AppState>) -> Result<Vec<FrameI
     let dbc_map = state.dbc_map.lock().map_err(|e| e.to_string())?;
 
     if let Some(ref mut playlist) = *engine_guard {
-        playlist.set_dbcs(dbc_map.clone());
+        playlist
+            .set_dbcs(dbc_map.clone())
+            .map_err(|e| e.to_string())?;
         let was_playing = playlist.state() == PlaybackState::Playing;
         let batch = playlist
             .next_batch_timed(1024, Instant::now())
@@ -1037,7 +1039,9 @@ fn get_frame_page(
                     if total_count >= offset && frames.len() < limit {
                         let decoded = dbc
                             .filter(|_| !frame.is_error)
-                            .and_then(|dbc| dbc.decode_frame(&frame).ok());
+                            .map(|dbc| dbc.decode_frame(&frame))
+                            .transpose()
+                            .map_err(|e| e.to_string())?;
                         let message_name = message_name.map(str::to_owned);
                         let playback_frame = PlaybackFrame {
                             timestamp,
@@ -1153,39 +1157,43 @@ fn get_frame_page(
     let mut previous_timestamp = preceding_timestamp;
     let frames = frames
         .iter()
-        .map(|(frame, source_index, source_bus_id)| {
-            let dbc = dbc_map.get(&frame.bus_id);
-            let decoded = dbc
-                .filter(|_| !frame.is_error)
-                .and_then(|dbc| dbc.decode_frame(frame).ok());
-            let message_name = dbc
-                .filter(|_| !frame.is_error)
-                .and_then(|dbc| dbc.get_message_for_frame(frame.can_id, frame.is_extended))
-                .map(|message| message.name.clone());
-            let playback_frame = PlaybackFrame {
-                timestamp: frame.timestamp,
-                source_index: Some(*source_index),
-                source_bus_id: *source_bus_id,
-                bus_id: frame.bus_id,
-                can_id: frame.can_id,
-                is_extended: frame.is_extended,
-                is_remote: frame.is_remote,
-                is_fd: frame.is_fd,
-                is_brs: frame.is_brs,
-                is_error: frame.is_error,
-                is_tx: frame.is_tx,
-                dlc: frame.dlc,
-                data: std::sync::Arc::new(frame.data),
-                message_name,
-                signals: decoded,
-            };
-            let mut frame_info = frame_to_info(&playback_frame);
-            frame_info.relative_time =
-                Some(previous_timestamp.map_or(0.0, |previous| frame.timestamp - previous));
-            previous_timestamp = Some(frame.timestamp);
-            frame_info
-        })
-        .collect();
+        .map(
+            |(frame, source_index, source_bus_id)| -> Result<_, String> {
+                let dbc = dbc_map.get(&frame.bus_id);
+                let decoded = dbc
+                    .filter(|_| !frame.is_error)
+                    .map(|dbc| dbc.decode_frame(frame))
+                    .transpose()
+                    .map_err(|e| e.to_string())?;
+                let message_name = dbc
+                    .filter(|_| !frame.is_error)
+                    .and_then(|dbc| dbc.get_message_for_frame(frame.can_id, frame.is_extended))
+                    .map(|message| message.name.clone());
+                let playback_frame = PlaybackFrame {
+                    timestamp: frame.timestamp,
+                    source_index: Some(*source_index),
+                    source_bus_id: *source_bus_id,
+                    bus_id: frame.bus_id,
+                    can_id: frame.can_id,
+                    is_extended: frame.is_extended,
+                    is_remote: frame.is_remote,
+                    is_fd: frame.is_fd,
+                    is_brs: frame.is_brs,
+                    is_error: frame.is_error,
+                    is_tx: frame.is_tx,
+                    dlc: frame.dlc,
+                    data: std::sync::Arc::new(frame.data),
+                    message_name,
+                    signals: decoded,
+                };
+                let mut frame_info = frame_to_info(&playback_frame);
+                frame_info.relative_time =
+                    Some(previous_timestamp.map_or(0.0, |previous| frame.timestamp - previous));
+                previous_timestamp = Some(frame.timestamp);
+                Ok(frame_info)
+            },
+        )
+        .collect::<Result<Vec<_>, _>>()?;
     Ok(FramePage {
         offset: page_offset,
         total_count,
@@ -1253,12 +1261,12 @@ fn get_chart_data(
                 if exact_signal_indexes.is_none() && any_channel_signal_indexes.is_none() {
                     return Ok(());
                 }
-                let Some(decoded_signals) = dbc_map
-                    .get(&frame.bus_id)
-                    .and_then(|dbc| dbc.decode_frame(&frame).ok())
-                else {
+                let Some(dbc) = dbc_map.get(&frame.bus_id) else {
                     return Ok(());
                 };
+                let decoded_signals = dbc
+                    .decode_frame(&frame)
+                    .map_err(|error| error.to_string())?;
                 for signal_index in exact_signal_indexes
                     .into_iter()
                     .chain(any_channel_signal_indexes)
@@ -1600,10 +1608,12 @@ fn playlist_add(
             return Err(format!("文件已存在：{}", path));
         }
         let was_playing = playlist.state() == PlaybackState::Playing;
-        playlist.set_file_channel_mapping(
-            &canonical_path.to_string_lossy(),
-            saved_channel_mapping.clone(),
-        );
+        playlist
+            .set_file_channel_mapping(
+                &canonical_path.to_string_lossy(),
+                saved_channel_mapping.clone(),
+            )
+            .map_err(|e| e.to_string())?;
         playlist.add_entry(entry);
         if was_playing {
             playlist.play().map_err(|e| e.to_string())?;
@@ -1611,7 +1621,9 @@ fn playlist_add(
         Ok(build_playlist_info(playlist))
     } else {
         let mut playlist = PlaylistEngine::new();
-        playlist.set_file_channel_mapping(&canonical_path.to_string_lossy(), saved_channel_mapping);
+        playlist
+            .set_file_channel_mapping(&canonical_path.to_string_lossy(), saved_channel_mapping)
+            .map_err(|e| e.to_string())?;
         playlist.add_entry(entry);
         let info = build_playlist_info(&playlist);
 
@@ -1711,7 +1723,9 @@ fn playlist_set_channel_mapping(
     }
     normalized.retain(|mapping| mapping.source_bus_id != mapping.logical_bus_id);
 
-    playlist.set_file_channel_mapping(&canonical_path, mapping_by_source);
+    playlist
+        .set_file_channel_mapping(&canonical_path, mapping_by_source)
+        .map_err(|e| e.to_string())?;
     let info = build_playlist_info(playlist);
 
     if let Some(project) = state.project.lock().map_err(|e| e.to_string())?.as_mut() {
@@ -1789,7 +1803,9 @@ fn playlist_add_folder(
                 Ok(entry) => {
                     let mapping =
                         channel_mapping_for_file(&saved_channel_mappings, &entry.file_path);
-                    playlist.set_file_channel_mapping(&entry.file_path, mapping);
+                    playlist
+                        .set_file_channel_mapping(&entry.file_path, mapping)
+                        .map_err(|e| e.to_string())?;
                     playlist.add_entry(entry);
                     added += 1;
                 }
@@ -1818,7 +1834,9 @@ fn playlist_add_folder(
                 Ok(entry) => {
                     let mapping =
                         channel_mapping_for_file(&saved_channel_mappings, &entry.file_path);
-                    playlist.set_file_channel_mapping(&entry.file_path, mapping);
+                    playlist
+                        .set_file_channel_mapping(&entry.file_path, mapping)
+                        .map_err(|e| e.to_string())?;
                     if first_added.is_none() {
                         first_added = Some(PathBuf::from(&entry.file_path));
                     }
@@ -2402,14 +2420,16 @@ fn open_project(
 
         let mut playlist = PlaylistEngine::new();
         for mapping in &project.channel_mappings {
-            playlist.set_file_channel_mapping(
-                &mapping.file_path,
-                mapping
-                    .mappings
-                    .iter()
-                    .map(|item| (item.source_bus_id, item.logical_bus_id))
-                    .collect(),
-            );
+            playlist
+                .set_file_channel_mapping(
+                    &mapping.file_path,
+                    mapping
+                        .mappings
+                        .iter()
+                        .map(|item| (item.source_bus_id, item.logical_bus_id))
+                        .collect(),
+                )
+                .map_err(|e| e.to_string())?;
         }
         playlist.add_entry(entry);
         if project.last_position > 0.0 {
