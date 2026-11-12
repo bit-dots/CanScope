@@ -1312,9 +1312,6 @@ const SignalChart: Component<SignalChartProps> = (props) => {
                   );
                 }}
               </For>
-              {props.signals.length === 0 && (
-                <div class="signal-chart__sidebar-empty">暂无信号</div>
-              )}
             </div>
           </div>
 
@@ -1350,66 +1347,6 @@ const SignalChart: Component<SignalChartProps> = (props) => {
                 </div>
               )}
             </Show>
-            {visibleSignals().length === 0 && props.signals.length > 0 && (
-              <div class="signal-chart__empty">
-                <svg
-                  width="48"
-                  height="48"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="1.5"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  class="signal-chart__empty-icon"
-                >
-                  <polyline points="22 12 18 12 15 21 9 3 6 12 2 12" />
-                </svg>
-                <span class="signal-chart__empty-title">所有信号已隐藏</span>
-              </div>
-            )}
-            {visibleSignals().length > 0 && dataPointCount() === 0 && (
-              <div class="signal-chart__empty">
-                <svg
-                  width="48"
-                  height="48"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="1.5"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  class="signal-chart__empty-icon"
-                >
-                  <polyline points="22 12 18 12 15 21 9 3 6 12 2 12" />
-                </svg>
-                <span class="signal-chart__empty-title">等待播放数据</span>
-                <span class="signal-chart__empty-desc">
-                  播放报文后，所选信号将逐步绘制
-                </span>
-              </div>
-            )}
-            {props.signals.length === 0 && (
-              <div class="signal-chart__empty">
-                <svg
-                  width="48"
-                  height="48"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="1.5"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  class="signal-chart__empty-icon"
-                >
-                  <polyline points="22 12 18 12 15 21 9 3 6 12 2 12" />
-                </svg>
-                <span class="signal-chart__empty-title">暂无信号</span>
-                <span class="signal-chart__empty-desc">
-                  从信号树或“添加信号”中选择需要绘制的信号
-                </span>
-              </div>
-            )}
           </div>
           <Show when={axisSignals().length > 0}>
             <div

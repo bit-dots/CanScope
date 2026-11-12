@@ -223,14 +223,6 @@
   overflow-x: hidden;
 }
 
-.signal-chart__sidebar-empty {
-  padding: 16px 10px;
-  font-size: 11px;
-  color: var(--text-secondary);
-  text-align: center;
-  font-family: var(--font-sans);
-}
-
 /* ============================================
    信号行 — 双行布局
    ============================================ */
@@ -480,10 +472,6 @@
   background: color-mix(in srgb, var(--accent) 4%, transparent);
 }
 
-.signal-chart__empty {
-  z-index: 2;
-}
-
 /* ============================================
    底部状态栏 — 光标位置 / 信号值 / 数据统计
    与 StatusBar / PlaybackPanel 底部栏一致
@@ -551,39 +539,4 @@
   height: 10px;
   background: var(--border);
   flex-shrink: 0;
-}
-
-/* ============================================
-   Empty state — 无信号绑定时的空状态
-   ============================================ */
-.signal-chart__empty {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  position: absolute;
-  inset: 0;
-  padding: 32px 20px;
-  gap: 12px;
-  color: var(--text-secondary);
-  font-size: 13px;
-  user-select: none;
-  pointer-events: none;
-}
-
-.signal-chart__empty-icon {
-  opacity: 0.3;
-  color: var(--text-secondary);
-}
-
-.signal-chart__empty-title {
-  color: var(--text-primary);
-  font-size: 14px;
-  font-weight: 500;
-}
-
-.signal-chart__empty-desc {
-  text-align: center;
-  line-height: 1.6;
-  font-size: 12px;
 }
