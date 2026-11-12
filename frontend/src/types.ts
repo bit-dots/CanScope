@@ -102,10 +102,13 @@ export interface DbcSignalInfo {
   bitLength: number;
   byteOrder: string;
   unit: string;
+  factor: number;
+  offset: number;
   min: number | null;
   max: number | null;
   multiplexer: string;
   comment: string | null;
+  valueDescriptions: Record<string, string>;
 }
 
 export interface DbcMessageInfo {

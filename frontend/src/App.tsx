@@ -1858,6 +1858,7 @@ function App() {
                     return (
                       <SignalChart
                         signals={chartSignals()}
+                        dbcTree={dbcTree()}
                         history={chartHistory()}
                         panelWidth={panel.window.rect.width}
                         panelHeight={panel.window.rect.height}

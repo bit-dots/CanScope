@@ -24,6 +24,7 @@ import type {
   ChartDataPoint,
   ChartSignal,
   DbcBinding,
+  DbcTreeInfo,
   PlaylistFileInfo,
 } from '../types';
 import { chartSignalKey } from '../types';
@@ -48,6 +49,7 @@ interface SignalChartProps {
   panelHeight: number;
   cacheWarning: string | null;
   dbcBindings: DbcBinding[];
+  dbcTree: DbcTreeInfo | null;
   projectName: string;
   playbackFiles?: PlaylistFileInfo[];
   onRemoveSignal: (s: ChartSignal) => void;
@@ -375,11 +377,31 @@ const SignalChart: Component<SignalChartProps> = (props) => {
 
     const scale = `signal:${key}`;
     const precision = Math.max(0, Math.min(12, Math.ceil(-Math.log10(step))));
+    const message = props.dbcTree?.messages.find((candidate) =>
+      candidate.busId === signal.busId
+      && candidate.canId === signal.canId
+      && candidate.isExtended === signal.isExtended,
+    );
+    const dbcSignal = message?.signals.find((candidate) => candidate.name === signal.signalName);
     return Array.from({ length: tickCount }, (_, index) => {
       const value = Number(((firstIndex + index) * step).toFixed(precision));
       const position = plot?.valToPos(value, scale) ?? 0;
+      const factor = dbcSignal?.factor ?? 1;
+      const offset = dbcSignal?.offset ?? 0;
+      const rawValue = Number.isFinite(factor) && factor !== 0 && Number.isFinite(offset)
+        ? (value - offset) / factor
+        : Number.NaN;
+      const rawCode = Math.round(rawValue);
+      const codeRange = 2 ** Math.min(dbcSignal?.bitLength ?? 32, 32);
+      const enumCode = ((rawCode % codeRange) + codeRange) % codeRange;
+      const rawTolerance = Number.EPSILON * Math.max(1, Math.abs(rawValue)) * 16;
+      const label = Number.isFinite(rawValue)
+        && Math.abs(rawValue - rawCode) <= rawTolerance
+        ? dbcSignal?.valueDescriptions[String(enumCode)]
+        : undefined;
       return {
-        value: value.toString(),
+        value: label ?? value.toString(),
+        title: label ? `${value} = ${label}` : undefined,
         position,
       };
     });
@@ -1451,6 +1473,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
                                 <span
                                   class="signal-chart__y-axis-tick"
                                   style={{ top: `${tick.position}px` }}
+                                  title={tick.title}
                                 >
                                   {tick.value}
                                 </span>

@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -189,10 +189,13 @@ struct DbcSignalInfo {
     bit_length: u8,
     byte_order: String,
     unit: String,
+    factor: f64,
+    offset: f64,
     min: Option<f64>,
     max: Option<f64>,
     multiplexer: String,
     comment: Option<String>,
+    value_descriptions: BTreeMap<u32, String>,
 }
 
 impl From<&DbcSignal> for DbcSignalInfo {
@@ -203,10 +206,13 @@ impl From<&DbcSignal> for DbcSignalInfo {
             bit_length: s.bit_length,
             byte_order: format!("{:?}", s.byte_order),
             unit: s.unit.clone(),
+            factor: s.factor,
+            offset: s.offset,
             min: s.min,
             max: s.max,
             multiplexer: format!("{:?}", s.multiplexer),
             comment: s.comment.clone(),
+            value_descriptions: s.value_descriptions.clone(),
         }
     }
 }
