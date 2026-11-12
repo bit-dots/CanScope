@@ -395,9 +395,18 @@
 .add-signal-dialog__right-tree .dm-tree-sig__name {
   display: flex;
   align-items: center;
-  flex: 1 1 160px;
+  flex: 0 1 280px;
   min-width: 0;
   gap: 4px;
+  white-space: nowrap;
+}
+
+.add-signal-dialog__sig-description {
+  flex: 1 1 180px;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-secondary);
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 

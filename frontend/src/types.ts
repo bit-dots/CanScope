@@ -104,6 +104,7 @@ export interface DbcSignalInfo {
   min: number | null;
   max: number | null;
   multiplexer: string;
+  comment: string | null;
 }
 
 export interface DbcMessageInfo {

@@ -153,6 +153,7 @@ const SignalTree: Component<SignalTreeProps> = (props) => {
                     <thead>
                       <tr>
                         <th class="signal-tree__sig-th">信号</th>
+                        <th class="signal-tree__sig-th">描述</th>
                         <th class="signal-tree__sig-th">位</th>
                         <th class="signal-tree__sig-th">字节序</th>
                         <th class="signal-tree__sig-th">单位</th>
@@ -191,6 +192,12 @@ const SignalTree: Component<SignalTreeProps> = (props) => {
                               </span>
                             )}
                             {sig.name}
+                          </td>
+                          <td
+                            class="signal-tree__sig-td signal-tree__sig-description"
+                            title={sig.comment ?? undefined}
+                          >
+                            {sig.comment ?? ''}
                           </td>
                           <td class="signal-tree__sig-td signal-tree__sig-bits">
                             {sig.startBit}:{sig.bitLength}

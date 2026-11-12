@@ -190,6 +190,7 @@ struct DbcSignalInfo {
     min: Option<f64>,
     max: Option<f64>,
     multiplexer: String,
+    comment: Option<String>,
 }
 
 impl From<&DbcSignal> for DbcSignalInfo {
@@ -203,6 +204,7 @@ impl From<&DbcSignal> for DbcSignalInfo {
             min: s.min,
             max: s.max,
             multiplexer: format!("{:?}", s.multiplexer),
+            comment: s.comment.clone(),
         }
     }
 }

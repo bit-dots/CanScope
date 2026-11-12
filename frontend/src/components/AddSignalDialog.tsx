@@ -18,6 +18,7 @@ interface DbcSignalDetail {
   min: number | null;
   max: number | null;
   multiplexer: string;
+  comment: string | null;
 }
 
 interface DbcMessageDetail {
@@ -352,6 +353,12 @@ const AddSignalDialog: Component<AddSignalDialogProps> = (props) => {
           <Activity size={12} class="dm-tree-sig__icon" />
           {existing() && <Check size={12} class="add-signal-dialog__sig-status-icon" />}
           <span class="add-signal-dialog__sig-name" title={sig.name}>{sig.name}</span>
+        </span>
+        <span
+          class="add-signal-dialog__sig-description"
+          title={sig.comment ?? undefined}
+        >
+          {sig.comment ?? ''}
         </span>
         <span class="dm-tree-sig__bits">
           [{sig.startBit}|{sig.bitLength}]

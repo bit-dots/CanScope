@@ -152,6 +152,10 @@
   font-weight: 600;
 }
 
+.signal-tree__sig-description {
+  color: var(--text-secondary);
+}
+
 .signal-tree__sig-mux {
   color: var(--accent);
   font-size: 9px;
