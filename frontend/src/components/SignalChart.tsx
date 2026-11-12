@@ -257,6 +257,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
   const [selectedKey, setSelectedKey] = createSignal<string | null>(null);
   const [sidebarWidth, setSidebarWidth] = createSignal(220);
   const [sidebarVisible, setSidebarVisible] = createSignal(true);
+  const [yAxisViewportWidthOverride, setYAxisViewportWidthOverride] = createSignal<number | null>(null);
   const [timeFormat, setTimeFormat] = createSignal<SignalChartTimeFormat>(
     loadTimeFormat(props.projectName),
   );
@@ -287,6 +288,15 @@ const SignalChart: Component<SignalChartProps> = (props) => {
       ? [primary, ...signals.filter((signal) => chartSignalKey(signal) !== chartSignalKey(primary))]
       : [];
   });
+  const maxYAxisViewportWidth = () =>
+    Math.max(64, Math.min(400, (plotStageRef?.clientWidth ?? 800) / 2));
+  const clampYAxisViewportWidth = (width: number) =>
+    Math.max(64, Math.min(width, maxYAxisViewportWidth()));
+  const getYAxisViewportWidth = () => {
+    const defaultWidth = Math.min(axisSignals().length * 64, 200);
+    const override = yAxisViewportWidthOverride();
+    return override === null ? defaultWidth : clampYAxisViewportWidth(override);
+  };
 
   const refreshYAxisLayout = (u: uPlot) => {
     const plotRect = containerRef.getBoundingClientRect();
@@ -901,6 +911,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
   let dragging = false;
   let dragStartX = 0;
   let dragStartWidth = 0;
+  let yAxisResizeCleanup: (() => void) | undefined;
 
   const onSplitterDown = (e: MouseEvent) => {
     e.preventDefault();
@@ -922,6 +933,31 @@ const SignalChart: Component<SignalChartProps> = (props) => {
       document.removeEventListener('mousemove', onMove);
       document.removeEventListener('mouseup', onUp);
     };
+    document.addEventListener('mousemove', onMove);
+    document.addEventListener('mouseup', onUp);
+  };
+
+  const onYAxisSplitterDown = (e: MouseEvent) => {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startWidth = getYAxisViewportWidth();
+    document.body.style.cursor = 'col-resize';
+    document.body.style.userSelect = 'none';
+
+    const onMove = (event: MouseEvent) => {
+      setYAxisViewportWidthOverride(
+        clampYAxisViewportWidth(startWidth - (event.clientX - startX)),
+      );
+    };
+    const onUp = () => {
+      document.body.style.cursor = '';
+      document.body.style.userSelect = '';
+      document.removeEventListener('mousemove', onMove);
+      document.removeEventListener('mouseup', onUp);
+      yAxisResizeCleanup = undefined;
+    };
+
+    yAxisResizeCleanup = onUp;
     document.addEventListener('mousemove', onMove);
     document.addEventListener('mouseup', onUp);
   };
@@ -1112,6 +1148,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
     window.addEventListener('resize', onResize);
     onCleanup(() => {
       resizeObserver.disconnect();
+      yAxisResizeCleanup?.();
       if (plotResizeFrame !== undefined) cancelAnimationFrame(plotResizeFrame);
       window.removeEventListener('resize', onResize);
       plotStageRef.removeEventListener('wheel', handleWheelZoom);
@@ -1349,54 +1386,63 @@ const SignalChart: Component<SignalChartProps> = (props) => {
             </Show>
           </div>
           <Show when={axisSignals().length > 0}>
-            <div
-              ref={axisViewportRef}
-              class="signal-chart__y-axis-viewport"
-              style={{ width: `${Math.min(axisSignals().length * 64, 200)}px` }}
-              aria-label="信号 Y 轴"
-            >
+            <>
               <div
-                class="signal-chart__y-axis-content"
-                style={{ width: `${axisSignals().length * 64}px` }}
+                class="signal-chart__splitter"
+                onMouseDown={onYAxisSplitterDown}
+                role="separator"
+                aria-orientation="vertical"
+                aria-label="调整 Y 轴区域宽度"
+              />
+              <div
+                ref={axisViewportRef}
+                class="signal-chart__y-axis-viewport"
+                style={{ width: `${getYAxisViewportWidth()}px` }}
+                aria-label="信号 Y 轴"
               >
-                <For each={axisSignals()}>
-                  {(signal, index) => {
-                    const key = chartSignalKey(signal);
-                    const color = signalColorMap().get(key) ?? '#888';
-                    return (
-                      <div
-                        class="signal-chart__y-axis-column"
-                        classList={{ 'signal-chart__y-axis-column--primary': index() === 0 }}
-                        data-signal-key={key}
-                        style={{ color }}
-                        title={`CAN ${signal.busId + 1} ${signal.signalName}（滚轮缩放 Y 轴）`}
-                      >
+                <div
+                  class="signal-chart__y-axis-content"
+                  style={{ width: `${axisSignals().length * 64}px` }}
+                >
+                  <For each={axisSignals()}>
+                    {(signal, index) => {
+                      const key = chartSignalKey(signal);
+                      const color = signalColorMap().get(key) ?? '#888';
+                      return (
                         <div
-                          class="signal-chart__y-axis-track"
-                          style={{
-                            top: `${plotArea().top}px`,
-                            height: `${plotArea().height}px`,
-                            'border-color': color,
-                          }}
+                          class="signal-chart__y-axis-column"
+                          classList={{ 'signal-chart__y-axis-column--primary': index() === 0 }}
+                          data-signal-key={key}
+                          style={{ color }}
+                          title={`CAN ${signal.busId + 1} ${signal.signalName}（滚轮缩放 Y 轴）`}
                         >
-                          <For each={axisTicks(signal)}>
-                            {(tick) => (
-                              <span
-                                class="signal-chart__y-axis-tick"
-                                style={{ top: `${tick.position}px` }}
-                              >
-                                {tick.value}
-                              </span>
-                            )}
-                          </For>
-                          <span class="signal-chart__y-axis-name">{signal.signalName}</span>
+                          <div
+                            class="signal-chart__y-axis-track"
+                            style={{
+                              top: `${plotArea().top}px`,
+                              height: `${plotArea().height}px`,
+                              'border-color': color,
+                            }}
+                          >
+                            <For each={axisTicks(signal)}>
+                              {(tick) => (
+                                <span
+                                  class="signal-chart__y-axis-tick"
+                                  style={{ top: `${tick.position}px` }}
+                                >
+                                  {tick.value}
+                                </span>
+                              )}
+                            </For>
+                            <span class="signal-chart__y-axis-name">{signal.signalName}</span>
+                          </div>
                         </div>
-                      </div>
-                    );
-                  }}
-                </For>
+                      );
+                    }}
+                  </For>
+                </div>
               </div>
-            </div>
+            </>
           </Show>
         </div>
       </div>
