@@ -101,45 +101,18 @@ fn extract_raw(frame: &CanFrame, sig: &crate::types::DbcSignal) -> u64 {
         ByteOrder::Intel => intel_bit_sequence(sig.start_bit as u32, sig.bit_length as u32),
     };
 
-    let bit_len = sig.bit_length as usize;
-    let byte_len = (bit_len + 7) / 8;
-    let mut signal_bytes = vec![0u8; byte_len];
-
+    let mut raw = 0u64;
     for (i, &(byte_idx, bit_idx)) in bit_sequence.iter().enumerate() {
         let bit_val = if byte_idx < frame.data.len() {
             (frame.data[byte_idx] >> bit_idx) & 1
         } else {
             0
         };
-        let target_byte = i / 8;
-        let target_bit = i % 8;
-        signal_bytes[target_byte] |= bit_val << target_bit;
+        match sig.byte_order {
+            ByteOrder::Motorola => raw = (raw << 1) | bit_val as u64,
+            ByteOrder::Intel => raw |= (bit_val as u64) << i,
+        }
     }
-
-    let raw = match sig.byte_order {
-        ByteOrder::Motorola => {
-            let remaining = if bit_len % 8 == 0 { 8 } else { bit_len % 8 };
-            if signal_bytes.len() == 1 {
-                (signal_bytes[0] as u64) & ((1u64 << remaining) - 1)
-            } else {
-                let last = signal_bytes.len() - 1;
-                let mut raw: u64 = 0;
-                for &b in &signal_bytes[..last] {
-                    raw = (raw << 8) | b as u64;
-                }
-                let mask = (1u64 << remaining) - 1;
-                raw = (raw << remaining) | (signal_bytes[last] as u64 & mask);
-                raw
-            }
-        }
-        ByteOrder::Intel => {
-            let mut raw: u64 = 0;
-            for (i, &b) in signal_bytes.iter().enumerate() {
-                raw |= (b as u64) << (i * 8);
-            }
-            raw
-        }
-    };
 
     if sig.value_type == SigValueType::Signed {
         sign_extend(raw, sig.bit_length)
@@ -150,11 +123,16 @@ fn extract_raw(frame: &CanFrame, sig: &crate::types::DbcSignal) -> u64 {
 
 fn motorola_bit_sequence(start_bit: u32, length: u32) -> Vec<(usize, usize)> {
     let mut bits = Vec::with_capacity(length as usize);
-    for i in 0..length {
-        let bit_pos = start_bit + i;
-        let byte_idx = (bit_pos / 8) as usize;
-        let bit_idx = (bit_pos % 8) as usize;
-        bits.push((byte_idx, bit_idx));
+    let mut byte_idx = (start_bit / 8) as usize;
+    let mut bit_idx = start_bit % 8;
+    for _ in 0..length {
+        bits.push((byte_idx, bit_idx as usize));
+        if bit_idx == 0 {
+            byte_idx += 1;
+            bit_idx = 7;
+        } else {
+            bit_idx -= 1;
+        }
     }
     bits
 }
@@ -359,13 +337,34 @@ BO_ 512 ABS_Data: 6 ABS
         let path = write_temp_dbc("decode_motorola", dbc_content);
         let dbc = parse_dbc(&path).unwrap();
 
-        let frame = make_frame(512, &[0x80, 0x01, 0x00, 0x00, 0x00, 0x00]);
+        let frame = make_frame(512, &[0x01, 0x00, 0x20, 0x00, 0x00, 0x00]);
         let signals = dbc.decode_frame(&frame).unwrap();
 
         assert_eq!(signals.len(), 1);
         let ws = &signals[0];
         assert_eq!(ws.raw_value, 0x801);
         assert!((ws.physical_value - 204.9).abs() < 0.01);
+    }
+
+    #[test]
+    fn decodes_motorola_signal_from_asc_example() {
+        let dbc_content = r#"VERSION ""
+
+BU_: DKM
+
+BO_ 1117 DKM_BLE4: 8 DKM
+ SG_ DKM_BLEKeyNum : 6|3@0+ (1,0) [0|7] "" Vector__XXX
+
+"#;
+        let path = write_temp_dbc("motorola_asc_example", dbc_content);
+        let dbc = parse_dbc(&path).unwrap();
+
+        let frame = make_frame(1117, &[0x20, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]);
+        let signals = dbc.decode_frame(&frame).unwrap();
+
+        assert_eq!(signals[0].name, "DKM_BLEKeyNum");
+        assert_eq!(signals[0].raw_value, 2);
+        assert_eq!(signals[0].physical_value, 2.0);
     }
 
     #[test]
