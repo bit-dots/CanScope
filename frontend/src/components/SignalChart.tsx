@@ -42,6 +42,8 @@ import './SignalChart.css';
 interface SignalChartProps {
   signals: ChartSignal[];
   history: Record<string, ChartDataPoint[]>;
+  panelWidth: number;
+  panelHeight: number;
   cacheWarning: string | null;
   dbcBindings: DbcBinding[];
   projectName: string;
@@ -1068,6 +1070,11 @@ const SignalChart: Component<SignalChartProps> = (props) => {
         refreshYAxisLayout(plot);
       });
     };
+    createEffect(() => {
+      props.panelWidth;
+      props.panelHeight;
+      onResize();
+    });
     const resizeObserver = new ResizeObserver(onResize);
     resizeObserver.observe(containerRef);
     resizeObserver.observe(plotStageRef);

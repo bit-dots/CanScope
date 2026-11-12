@@ -1885,6 +1885,8 @@ function App() {
                       <SignalChart
                         signals={chartSignals()}
                         history={chartHistory()}
+                        panelWidth={panel.window.rect.width}
+                        panelHeight={panel.window.rect.height}
                         cacheWarning={chartCacheWarning()}
                         projectName={project()?.name ?? '未命名'}
                         playbackFiles={metadata()?.files}
