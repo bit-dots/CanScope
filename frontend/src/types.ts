@@ -37,6 +37,7 @@ export interface DecodedSignalInfo {
   physical_value: number;
   unit: string;
   label: string | null;
+  comment: string | null;
 }
 
 export interface FrameInfo {

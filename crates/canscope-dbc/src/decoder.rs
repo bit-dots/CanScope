@@ -88,6 +88,7 @@ fn decode_message(msg: &DbcMessage, frame: &CanFrame) -> Result<Vec<DecodedSigna
             physical_value: physical,
             unit: sig.unit.clone(),
             label,
+            comment: sig.comment.clone(),
         });
     }
 
@@ -547,6 +548,21 @@ VAL_ 256 State 0 "Off" 1 "On" 2 "Error" 3 "Reserved" ;
         assert_eq!(signals.len(), 1);
         assert_eq!(signals[0].raw_value, 2);
         assert_eq!(signals[0].label.as_deref(), Some("Error"));
+    }
+
+    #[test]
+    fn decode_includes_signal_comment() {
+        let dbc_content = r#"BO_ 256 Msg: 1 ECU
+ SG_ Value : 0|8@1+ (1,0) [0|255] "" ECU
+CM_ SG_ 256 Value "Bluetooth key count";
+"#;
+        let dbc = parse_dbc(&write_temp_dbc("signal_comment", dbc_content)).unwrap();
+        let signals = dbc.decode_frame(&make_frame(256, &[2])).unwrap();
+
+        assert_eq!(
+            signals[0].comment.as_deref(),
+            Some("Bluetooth key count")
+        );
     }
 
     #[test]

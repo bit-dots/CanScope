@@ -92,4 +92,6 @@ pub struct DecodedSignal {
     pub physical_value: f64,
     pub unit: String,
     pub label: Option<String>,
+    #[serde(default)]
+    pub comment: Option<String>,
 }

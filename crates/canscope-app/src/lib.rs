@@ -166,6 +166,7 @@ struct DecodedSignalInfo {
     physical_value: f64,
     unit: String,
     label: Option<String>,
+    comment: Option<String>,
 }
 
 impl From<&DecodedSignal> for DecodedSignalInfo {
@@ -175,6 +176,7 @@ impl From<&DecodedSignal> for DecodedSignalInfo {
             physical_value: s.physical_value,
             unit: s.unit.clone(),
             label: s.label.clone(),
+            comment: s.comment.clone(),
         }
     }
 }

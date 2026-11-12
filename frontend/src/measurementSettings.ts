@@ -60,11 +60,17 @@ export function cacheMemoryLimitBytes(
 
 export function estimateFrameMemoryBytes(frame: {
   data: number[];
-  signals: Array<{ name: string; unit: string; label: string | null }> | null;
+  signals: Array<{ name: string; unit: string; label: string | null; comment: string | null }> | null;
 }): number {
   const signalBytes = (frame.signals ?? []).reduce(
     (total, signal) =>
-      total + 128 + (signal.name.length + signal.unit.length + (signal.label?.length ?? 0)) * 2,
+      total +
+      128 +
+      (signal.name.length +
+        signal.unit.length +
+        (signal.label?.length ?? 0) +
+        (signal.comment?.length ?? 0)) *
+        2,
     0,
   );
   return 256 + frame.data.length * 8 + signalBytes;
@@ -73,7 +79,7 @@ export function estimateFrameMemoryBytes(frame: {
 export function estimateFramesMemoryBytes(
   frames: Array<{
     data: number[];
-    signals: Array<{ name: string; unit: string; label: string | null }> | null;
+    signals: Array<{ name: string; unit: string; label: string | null; comment: string | null }> | null;
   }>,
 ): number {
   return frames.reduce((total, frame) => total + estimateFrameMemoryBytes(frame), 0);

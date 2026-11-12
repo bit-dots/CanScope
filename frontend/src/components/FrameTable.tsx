@@ -1703,6 +1703,12 @@ const FrameTable: Component<FrameTableProps> = (props) => {
                       <span class="frame-table__signal-value">
                         {row.signal.physical_value.toFixed(2)}{row.signal.unit ? ` ${row.signal.unit}` : ''}
                       </span>
+                      {row.signal.label && (
+                        <span class="frame-table__signal-meaning">（{row.signal.label}）</span>
+                      )}
+                      {row.signal.comment && (
+                        <span class="frame-table__signal-description"> · {row.signal.comment}</span>
+                      )}
                     </td>
                   </tr>
                 );

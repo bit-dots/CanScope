@@ -963,6 +963,14 @@ select:focus-visible,
 .frame-table__signal-value {
   color: var(--accent);
 }
+.frame-table__signal-meaning {
+  color: var(--text-secondary);
+  font-family: var(--font-sans);
+}
+.frame-table__signal-description {
+  color: var(--text-tertiary);
+  font-family: var(--font-sans);
+}
 
 /* 时间列展开开关 */
 .frame-table__expand-toggle {
