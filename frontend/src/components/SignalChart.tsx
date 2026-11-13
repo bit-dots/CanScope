@@ -455,7 +455,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
     schedulePlotResize();
   });
 
-  const absoluteTimeAt = (timestamp: number): Date | null => {
+  const absoluteTimeMillisecondsAt = (timestamp: number): number | null => {
     const enabledFiles = (props.playbackFiles ?? [])
       .filter((file) => file.enabled)
       .slice()
@@ -477,7 +477,12 @@ const SignalChart: Component<SignalChartProps> = (props) => {
     if (Number.isNaN(startTime.getTime())) return null;
 
     const fileOffset = file.timestampOrigin + file.playStartOffset + timestamp - file.startOffset;
-    return new Date(startTime.getTime() + Math.round(fileOffset * 1000));
+    return startTime.getTime() + fileOffset * 1000;
+  };
+
+  const absoluteTimeAt = (timestamp: number): Date | null => {
+    const absoluteMilliseconds = absoluteTimeMillisecondsAt(timestamp);
+    return absoluteMilliseconds === null ? null : new Date(Math.round(absoluteMilliseconds));
   };
 
   const formatRelativeContext = (
@@ -534,23 +539,27 @@ const SignalChart: Component<SignalChartProps> = (props) => {
     const sign = timestamp < 0 ? '-' : '';
     if (step >= 86_400) return `${sign}${Math.floor(absolute / 86_400)}`;
     if (step >= 3_600) {
-      return (Math.floor(absolute / 3_600) % 24).toString().padStart(2, '0');
+      const hours = (Math.floor(absolute / 3_600) % 24).toString().padStart(2, '0');
+      const minutes = (Math.floor(absolute / 60) % 60).toString().padStart(2, '0');
+      return `${hours}:${minutes}`;
     }
     if (step >= 60) {
-      return (Math.floor(absolute / 60) % 60).toString().padStart(2, '0');
+      const minutes = (Math.floor(absolute / 60) % 60).toString().padStart(2, '0');
+      const seconds = (Math.floor(absolute) % 60).toString().padStart(2, '0');
+      return `${minutes}:${seconds}`;
     }
     if (step >= 1) {
-      return (Math.floor(absolute) % 60).toString().padStart(2, '0');
+      return (absolute % 60).toFixed(3).padStart(6, '0');
     }
-    const milliseconds = Math.round((absolute - Math.floor(absolute)) * 1000) % 1000;
-    return milliseconds.toString().padStart(3, '0');
+    const milliseconds = (absolute - Math.floor(absolute)) * 1000;
+    return milliseconds.toFixed(3).padStart(7, '0');
   };
 
   const formatXAxisUnit = (step: number): string => {
     if (step < 1) return '[ms]';
     if (step < 60) return '[s]';
-    if (step < 3_600) return '[min]';
-    if (step < 86_400) return '[h]';
+    if (step < 3_600) return '[min:s]';
+    if (step < 86_400) return '[h:min]';
     return '[d]';
   };
 
@@ -559,17 +568,26 @@ const SignalChart: Component<SignalChartProps> = (props) => {
       if (timestamp === null) return null;
       if (timeFormat() !== 'absolute') return formatRelativeTickPart(timestamp, step);
 
-      const date = absoluteTimeAt(timestamp);
-      if (!date) return formatRelativeTickPart(timestamp, step);
+      const absoluteMilliseconds = absoluteTimeMillisecondsAt(timestamp);
+      if (absoluteMilliseconds === null) return formatRelativeTickPart(timestamp, step);
+      const preciseAbsoluteMilliseconds = Math.round(absoluteMilliseconds * 1000) / 1000;
+      const date = new Date(Math.floor(preciseAbsoluteMilliseconds));
+      const milliseconds = ((preciseAbsoluteMilliseconds % 1000) + 1000) % 1000;
       if (step >= 86_400) {
         return `${date.getFullYear().toString().padStart(4, '0')}-${(date.getMonth() + 1).toString().padStart(2, '0')}-${date.getDate().toString().padStart(2, '0')}`;
       }
       if (step >= 3_600) {
         return `${date.getHours().toString().padStart(2, '0')}:${date.getMinutes().toString().padStart(2, '0')}`;
       }
-      if (step >= 60) return date.getMinutes().toString().padStart(2, '0');
-      if (step >= 1) return date.getSeconds().toString().padStart(2, '0');
-      return date.getMilliseconds().toString().padStart(3, '0');
+      if (step >= 60) {
+        return `${date.getMinutes().toString().padStart(2, '0')}:${date.getSeconds().toString().padStart(2, '0')}`;
+      }
+      if (step >= 1) {
+        const seconds = date.getSeconds() + milliseconds / 1000;
+        const [whole, fraction] = seconds.toFixed(3).split('.');
+        return `${whole.padStart(2, '0')}.${fraction}`;
+      }
+      return milliseconds.toFixed(3).padStart(7, '0');
     });
   };
 
