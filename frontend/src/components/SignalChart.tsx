@@ -250,6 +250,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
   let plotResizeFrame: number | undefined;
   const [plotArea, setPlotArea] = createSignal({ top: 0, height: 0 });
   const [xAxisContext, setXAxisContext] = createSignal({ text: '', left: 0, top: 0 });
+  const [xAxisUnit, setXAxisUnit] = createSignal('');
   const [axisRanges, setAxisRanges] = createSignal<Record<string, { min: number; max: number }>>({});
   let xAxisIncrement = 0;
 
@@ -531,7 +532,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
   const formatRelativeTickPart = (timestamp: number, step: number): string => {
     const absolute = Math.abs(timestamp);
     const sign = timestamp < 0 ? '-' : '';
-    if (step >= 86_400) return `${sign}${Math.floor(absolute / 86_400)}d`;
+    if (step >= 86_400) return `${sign}${Math.floor(absolute / 86_400)}`;
     if (step >= 3_600) {
       return (Math.floor(absolute / 3_600) % 24).toString().padStart(2, '0');
     }
@@ -543,6 +544,14 @@ const SignalChart: Component<SignalChartProps> = (props) => {
     }
     const milliseconds = Math.round((absolute - Math.floor(absolute)) * 1000) % 1000;
     return milliseconds.toString().padStart(3, '0');
+  };
+
+  const formatXAxisUnit = (step: number): string => {
+    if (step < 1) return '[ms]';
+    if (step < 60) return '[s]';
+    if (step < 3_600) return '[min]';
+    if (step < 86_400) return '[h]';
+    return '[d]';
   };
 
   const formatXAxisTicks = (values: (number | null)[], step: number): (string | null)[] => {
@@ -573,24 +582,16 @@ const SignalChart: Component<SignalChartProps> = (props) => {
   };
 
   const refreshXAxisContext = (u: uPlot) => {
-    const min = u.scales.x.min;
-    if (min == null || xAxisIncrement <= 0) {
-      setXAxisContext((previous) => previous.text ? { text: '', left: 0, top: 0 } : previous);
-      return;
-    }
-
-    const text = formatRelativeContext(min, xAxisIncrement);
-    if (!text) {
-      setXAxisContext((previous) => previous.text ? { text: '', left: 0, top: 0 } : previous);
-      return;
-    }
-
     const containerRect = containerRef.getBoundingClientRect();
     const overRect = u.over.getBoundingClientRect();
     const legendRect = u.root.querySelector('.u-legend')?.getBoundingClientRect();
     const axisBottom = legendRect?.top ?? u.root.getBoundingClientRect().bottom;
     const left = overRect.left - containerRect.left;
     const top = (overRect.bottom + axisBottom) / 2 - containerRect.top - 6;
+    const min = u.scales.x.min;
+    const text = min != null && xAxisIncrement > 0
+      ? formatRelativeContext(min, xAxisIncrement)
+      : '';
 
     setXAxisContext((previous) =>
       previous.text === text && Math.abs(previous.left - left) < 0.5 && Math.abs(previous.top - top) < 0.5
@@ -884,16 +885,23 @@ const SignalChart: Component<SignalChartProps> = (props) => {
         incrs: TIME_AXIS_INCREMENTS,
         filter: (u, splits, _axisIdx, _foundSpace, foundIncr) => {
           const min = u.scales.x.min;
-          if (min == null) return splits;
-          const context = formatRelativeContext(min, foundIncr);
-          if (!context) return splits;
-          const contextWidth = measureXAxisText(u, context) + 12 + X_AXIS_MIN_LABEL_SPACE / 2;
-          return splits.map((split) =>
-            u.valToPos(split, 'x') < contextWidth ? null : split,
-          );
+          const context = min == null ? '' : formatRelativeContext(min, foundIncr);
+          const contextWidth = context
+            ? measureXAxisText(u, context) + 12 + X_AXIS_MIN_LABEL_SPACE / 2
+            : 0;
+          const unitWidth = measureXAxisText(u, formatXAxisUnit(foundIncr)) + 14;
+          const rightLimit = u.over.clientWidth - unitWidth;
+          return splits.map((split) => {
+            if (split === null) return null;
+            const position = u.valToPos(split, 'x');
+            const label = formatXAxisTicks([split], foundIncr)[0] ?? '';
+            const labelRight = position + measureXAxisText(u, label) / 2;
+            return position < contextWidth || labelRight > rightLimit ? null : split;
+          });
         },
         values: (_u, values, _axisIdx, _foundSpace, foundIncr) => {
           xAxisIncrement = foundIncr;
+          setXAxisUnit(formatXAxisUnit(foundIncr));
           return formatXAxisTicks(values, foundIncr);
         },
       },
@@ -1190,6 +1198,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
         const autoFitEnabled = yAxisAutoFit();
         clearPlot();
         xAxisIncrement = 0;
+        setXAxisUnit('');
         setXAxisContext((previous) => previous.text ? { text: '', left: 0, top: 0 } : previous);
         userZoomedX = false;
         setCursorCoordinates({ timestamp: null, value: null });
@@ -1457,6 +1466,20 @@ const SignalChart: Component<SignalChartProps> = (props) => {
                   }}
                 >
                   {context()}
+                </div>
+              )}
+            </Show>
+            <Show when={xAxisUnit()}>
+              {(unit) => (
+                <div
+                  class="signal-chart__x-axis-unit"
+                  style={{
+                    right: '4px',
+                    top: `${xAxisContext().top}px`,
+                  }}
+                  aria-label={`横轴时间单位 ${unit()}`}
+                >
+                  {unit()}
                 </div>
               )}
             </Show>

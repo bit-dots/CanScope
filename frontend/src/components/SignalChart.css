@@ -375,7 +375,8 @@
   z-index: 1;
 }
 
-.signal-chart__x-axis-context {
+.signal-chart__x-axis-context,
+.signal-chart__x-axis-unit {
   position: absolute;
   z-index: 2;
   padding: 1px 3px;
