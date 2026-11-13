@@ -393,26 +393,18 @@
   position: absolute;
   z-index: 2;
   transform: translateX(-50%);
-  display: flex;
-  flex-direction: column;
-  align-items: center;
   color: var(--text-secondary);
   font-family: "JetBrains Mono", monospace;
-  font-size: 9px;
-  line-height: 10px;
+  font-size: 10px;
+  line-height: 12px;
   white-space: nowrap;
   pointer-events: none;
 }
 
 .signal-chart__x-axis-boundary-label {
-  padding: 1px 3px;
+  display: block;
+  padding: 0 3px;
   background: var(--bg-primary);
-}
-
-.signal-chart__x-axis-boundary-marker {
-  width: 1px;
-  height: 4px;
-  background: var(--text-secondary);
 }
 
 .signal-chart__grid-overlay {

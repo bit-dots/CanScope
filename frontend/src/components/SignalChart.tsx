@@ -188,6 +188,8 @@ const TIME_AXIS_INCREMENTS = [
   2_592_000, 7_776_000, 15_552_000, 31_536_000,
 ];
 const X_AXIS_MIN_LABEL_SPACE = 70;
+const X_AXIS_TICK_SIZE = 4;
+const X_AXIS_TICK_GAP = 6;
 
 function getTimePrecision(step: number): number {
   if (step <= 0 || step >= 1) return 0;
@@ -250,6 +252,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
   let plotResizeFrame: number | undefined;
   const [plotArea, setPlotArea] = createSignal({ top: 0, height: 0 });
   const [xAxisContext, setXAxisContext] = createSignal({ text: '', left: 0, top: 0 });
+  const [xAxisTickTop, setXAxisTickTop] = createSignal(0);
   const [xAxisUnit, setXAxisUnit] = createSignal('');
   const [xAxisBoundaryTicks, setXAxisBoundaryTicks] = createSignal<
     Array<{ timestamp: number; label: string }>
@@ -587,39 +590,28 @@ const SignalChart: Component<SignalChartProps> = (props) => {
         const hours = date.getHours().toString().padStart(2, '0');
         const minutes = date.getMinutes().toString().padStart(2, '0');
         const seconds = date.getSeconds().toString().padStart(2, '0');
+        const milliseconds = date.getMilliseconds().toString().padStart(3, '0');
 
-        if (step < 1) return `${dateChanged ? `${datePrefix} ` : ''}${hours}:${minutes}:${seconds}`;
-        if (step < 60) return `${dateChanged ? `${datePrefix} ` : ''}${hours}:${minutes}`;
-        if (step < 3_600) return `${dateChanged ? `${datePrefix} ` : ''}${hours}:00`;
-        if (step < 86_400) return datePrefix;
-        return `${year}-${month}-${day}`;
+        if (step < 60) {
+          const time = `${hours}:${minutes}:${seconds}.${milliseconds}`;
+          return `${dateChanged ? `${datePrefix} ` : ''}${time}`;
+        }
+        if (step < 3_600) {
+          const time = `${hours}:${minutes}:${seconds}`;
+          return `${dateChanged ? `${datePrefix} ` : ''}${time}`;
+        }
+        if (step < 86_400) {
+          const time = `${hours}:${minutes}`;
+          return `${dateChanged ? `${datePrefix} ` : ''}${time}`;
+        }
+        return `${year}-${month}-${day} ${hours}:${minutes}`;
       }
     }
 
-    const absolute = Math.abs(timestamp);
-    const sign = timestamp < 0 ? '-' : '';
-    if (step < 1) return `${sign}${Math.floor(absolute)}s`;
-    if (step < 60) return `${sign}${Math.floor(absolute / 60)}m`;
-    if (step < 3_600) return `${sign}${Math.floor(absolute / 3_600)}h`;
-    return `${sign}${Math.floor(absolute / 86_400)}d`;
-  };
+    if (timeFormat() === 'relative-days') return formatRelativeDays(timestamp, 3);
+    if (step < 1) return timestamp.toFixed(3);
 
-  const findXAxisContextBoundary = (
-    previousTimestamp: number,
-    timestamp: number,
-    step: number,
-    previousContext: string,
-  ): number => {
-    let low = previousTimestamp;
-    let high = timestamp;
-
-    for (let iteration = 0; iteration < 32; iteration += 1) {
-      const midpoint = (low + high) / 2;
-      if (formatRelativeContext(midpoint, step) === previousContext) low = midpoint;
-      else high = midpoint;
-    }
-
-    return high;
+    return `${formatRelativeContext(timestamp, step, 'relative-seconds')}${formatRelativeTickPart(timestamp, step)}`;
   };
 
   const formatXAxisTicks = (values: (number | null)[], step: number): (string | null)[] => {
@@ -665,6 +657,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
     const axisBottom = legendRect?.top ?? u.root.getBoundingClientRect().bottom;
     const left = overRect.left - containerRect.left;
     const top = (overRect.bottom + axisBottom) / 2 - containerRect.top - 6;
+    const tickTop = overRect.bottom - containerRect.top + X_AXIS_TICK_SIZE + X_AXIS_TICK_GAP;
     const min = u.scales.x.min;
     const text = min != null && xAxisIncrement > 0
       ? formatRelativeContext(min, xAxisIncrement)
@@ -675,24 +668,12 @@ const SignalChart: Component<SignalChartProps> = (props) => {
         ? previous
         : { text, left, top },
     );
+    setXAxisTickTop((previous) => Math.abs(previous - tickTop) < 0.5 ? previous : tickTop);
 
-    const contextWidth = text
-      ? measureXAxisText(u, text) + 12 + X_AXIS_MIN_LABEL_SPACE / 2
-      : 0;
-    const unitWidth = xAxisUnit() ? measureXAxisText(u, xAxisUnit()) + 14 : 0;
-    const rightLimit = u.over.clientWidth - unitWidth;
-    const boundaries: Array<{ left: number; label: string }> = [];
-    let lastRight = contextWidth;
-
-    for (const boundary of xAxisBoundaryTicks()) {
-      const position = u.valToPos(boundary.timestamp, 'x');
-      const labelWidth = measureXAxisText(u, boundary.label) + 10;
-      const labelLeft = position - labelWidth / 2;
-      const labelRight = position + labelWidth / 2;
-      if (labelLeft < lastRight + 6 || labelRight > rightLimit) continue;
-      boundaries.push({ left: left + position, label: boundary.label });
-      lastRight = labelRight;
-    }
+    const boundaries = xAxisBoundaryTicks().map((boundary) => ({
+      left: left + u.valToPos(boundary.timestamp, 'x'),
+      label: boundary.label,
+    }));
 
     setXAxisBoundaries((previous) =>
       previous.length === boundaries.length
@@ -957,12 +938,11 @@ const SignalChart: Component<SignalChartProps> = (props) => {
           width: 0.7,
           dash: [3, 3],
         },
-        ticks: { stroke: '#666', size: 4 },
+        ticks: { stroke: '#666', size: X_AXIS_TICK_SIZE },
         border: { show: true, stroke: '#666', width: 1 },
-        size: () => xAxisBoundaryTicks().length > 0 ? 46 : 28,
         font: '10px "JetBrains Mono", monospace',
         stroke: '#888',
-        gap: 6,
+        gap: X_AXIS_TICK_GAP,
         space: (u, _axisIdx, min, max, plotDim) => {
           const span = max - min;
           if (!Number.isFinite(span) || span <= 0 || plotDim <= 0) {
@@ -1005,30 +985,53 @@ const SignalChart: Component<SignalChartProps> = (props) => {
             return position < contextWidth || labelRight > rightLimit ? null : split;
           });
         },
-        values: (_u, values, _axisIdx, _foundSpace, foundIncr) => {
+        values: (u, values, _axisIdx, _foundSpace, foundIncr) => {
           xAxisIncrement = foundIncr;
           setXAxisUnit(formatXAxisUnit(foundIncr));
           const boundaries: Array<{ timestamp: number; label: string }> = [];
-          let previousTimestamp: number | null = null;
-          let previousContext = '';
+          const labels = formatXAxisTicks(values, foundIncr);
+          const min = u.scales.x.min;
+          const context = min == null ? '' : formatRelativeContext(min, foundIncr);
+          const contextWidth = context
+            ? measureXAxisText(u, context) + 12 + X_AXIS_MIN_LABEL_SPACE / 2
+            : 0;
+          const unitWidth = measureXAxisText(u, formatXAxisUnit(foundIncr)) + 14;
+          const rightLimit = u.over.clientWidth - unitWidth;
+          const accepted: Array<{ index: number; left: number; right: number }> = [];
+          let previousTimestamp = u.scales.x.min;
+          let previousContext = previousTimestamp == null
+            ? ''
+            : formatRelativeContext(previousTimestamp, foundIncr);
 
-          for (const timestamp of values) {
-            if (timestamp === null) continue;
-            const context = formatRelativeContext(timestamp, foundIncr);
-            if (previousTimestamp !== null && context && previousContext && context !== previousContext) {
-              const boundaryTimestamp = findXAxisContextBoundary(
-                previousTimestamp,
-                timestamp,
-                foundIncr,
-                previousContext,
-              );
-              boundaries.push({
-                timestamp: boundaryTimestamp,
-                label: formatXAxisBoundaryLabel(boundaryTimestamp, previousTimestamp, foundIncr),
-              });
+          values.forEach((timestamp, index) => {
+            if (timestamp === null) return;
+            const tickContext = formatRelativeContext(timestamp, foundIncr);
+            if (previousTimestamp != null && tickContext && previousContext && tickContext !== previousContext) {
+              const label = formatXAxisBoundaryLabel(timestamp, previousTimestamp, foundIncr);
+              const position = u.valToPos(timestamp, 'x');
+              const width = measureXAxisText(u, label) + 10;
+              const left = position - width / 2;
+              const right = position + width / 2;
+              const previousRight = accepted[accepted.length - 1]?.right ?? -Infinity;
+              if (left >= contextWidth + 6 && right <= rightLimit && left >= previousRight + 6) {
+                boundaries.push({ timestamp, label });
+                accepted.push({ index, left, right });
+              }
             }
             previousTimestamp = timestamp;
-            previousContext = context;
+            previousContext = tickContext;
+          });
+
+          for (const boundary of accepted) {
+            labels[boundary.index] = null;
+            values.forEach((timestamp, index) => {
+              if (timestamp === null || labels[index] === null) return;
+              const position = u.valToPos(timestamp, 'x');
+              const width = measureXAxisText(u, labels[index] ?? '') / 2;
+              if (position + width > boundary.left - 4 && position - width < boundary.right + 4) {
+                labels[index] = null;
+              }
+            });
           }
 
           setXAxisBoundaryTicks((previous) =>
@@ -1040,7 +1043,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
               ? previous
               : boundaries,
           );
-          return formatXAxisTicks(values, foundIncr);
+          return labels;
         },
       },
     ];
@@ -1629,10 +1632,9 @@ const SignalChart: Component<SignalChartProps> = (props) => {
                   class="signal-chart__x-axis-boundary"
                   style={{
                     left: `${boundary.left}px`,
-                    top: `${xAxisContext().top + 9}px`,
+                    top: `${xAxisTickTop()}px`,
                   }}
                 >
-                  <span class="signal-chart__x-axis-boundary-marker" aria-hidden="true" />
                   <span class="signal-chart__x-axis-boundary-label">{boundary.label}</span>
                 </div>
               )}
