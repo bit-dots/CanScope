@@ -944,7 +944,6 @@ const SignalChart: Component<SignalChartProps> = (props) => {
             scale: `signal:${chartSignalKey(signal)}`,
             stroke: color,
             width: 1.8,
-            fill: color + '14',
             points: { show: false },
             spanGaps: false,
             value: (_self: uPlot, rawValue: number | null) =>
