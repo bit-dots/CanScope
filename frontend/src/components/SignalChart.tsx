@@ -1629,11 +1629,11 @@ const SignalChart: Component<SignalChartProps> = (props) => {
                   class="signal-chart__x-axis-boundary"
                   style={{
                     left: `${boundary.left}px`,
-                    top: `${xAxisContext().top - 17}px`,
+                    top: `${xAxisContext().top + 9}px`,
                   }}
                 >
-                  <span class="signal-chart__x-axis-boundary-label">{boundary.label}</span>
                   <span class="signal-chart__x-axis-boundary-marker" aria-hidden="true" />
+                  <span class="signal-chart__x-axis-boundary-label">{boundary.label}</span>
                 </div>
               )}
             </For>
