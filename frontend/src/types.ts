@@ -100,6 +100,7 @@ export interface DbcSignalInfo {
   name: string;
   startBit: number;
   bitLength: number;
+  isSigned: boolean;
   byteOrder: string;
   unit: string;
   factor: number;

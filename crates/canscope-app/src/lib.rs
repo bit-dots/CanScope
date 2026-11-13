@@ -6,7 +6,7 @@ use std::sync::Mutex;
 use std::time::Instant;
 
 use canscope_core::{CanFrame, CanFrameStream};
-use canscope_dbc::{Dbc, DbcMessage, DbcSignal, DecodedSignal};
+use canscope_dbc::{Dbc, DbcMessage, DbcSignal, DecodedSignal, SigValueType};
 use canscope_parser::asc::AscReader;
 use canscope_playback::{
     LoopScope, PlaybackEngine, PlaybackFrame, PlaybackMode, PlaybackState, PlaylistEngine,
@@ -187,6 +187,7 @@ struct DbcSignalInfo {
     name: String,
     start_bit: u16,
     bit_length: u8,
+    is_signed: bool,
     byte_order: String,
     unit: String,
     factor: f64,
@@ -204,6 +205,7 @@ impl From<&DbcSignal> for DbcSignalInfo {
             name: s.name.clone(),
             start_bit: s.start_bit,
             bit_length: s.bit_length,
+            is_signed: s.value_type == SigValueType::Signed,
             byte_order: format!("{:?}", s.byte_order),
             unit: s.unit.clone(),
             factor: s.factor,

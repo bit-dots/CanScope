@@ -392,10 +392,16 @@ const SignalChart: Component<SignalChartProps> = (props) => {
         ? (value - offset) / factor
         : Number.NaN;
       const rawCode = Math.round(rawValue);
-      const codeRange = 2 ** Math.min(dbcSignal?.bitLength ?? 32, 32);
+      const bitLength = dbcSignal?.bitLength ?? 32;
+      const codeRange = 2 ** Math.min(bitLength, 32);
+      const rawRange = 2 ** bitLength;
+      const rawInRange = dbcSignal?.isSigned
+        ? rawCode >= -rawRange / 2 && rawCode < rawRange / 2
+        : rawCode >= 0 && rawCode < rawRange;
       const enumCode = ((rawCode % codeRange) + codeRange) % codeRange;
       const rawTolerance = Number.EPSILON * Math.max(1, Math.abs(rawValue)) * 16;
       const label = Number.isFinite(rawValue)
+        && rawInRange
         && Math.abs(rawValue - rawCode) <= rawTolerance
         ? dbcSignal?.valueDescriptions[String(enumCode)]
         : undefined;
@@ -407,22 +413,32 @@ const SignalChart: Component<SignalChartProps> = (props) => {
     });
   };
 
-  const measureYAxisText = (text: string) => {
+  const measureYAxisText = (text: string, fontSize: string, fontFamily: string) => {
     if (!plot) return text.length * 9;
     plot.ctx.save();
-    plot.ctx.font = '9px "JetBrains Mono", monospace';
+    plot.ctx.font = `${fontSize} ${fontFamily}`;
     const width = plot.ctx.measureText(text).width;
     plot.ctx.restore();
     return width;
   };
 
   const axisColumnWidths = createMemo<number[]>((previous = []) => {
+    const tickElement = axisViewportRef?.querySelector<HTMLElement>('.signal-chart__y-axis-tick');
+    const tickStyle = tickElement ? getComputedStyle(tickElement) : null;
+    const fontSize = tickStyle?.fontSize ?? '9px';
+    const fontFamily = tickStyle?.fontFamily ?? 'monospace';
+    const horizontalPadding = tickStyle
+      ? Number.parseFloat(tickStyle.paddingLeft) + Number.parseFloat(tickStyle.paddingRight)
+      : 17;
     const widths = axisSignals().map((signal) => {
       const labelWidth = axisTicks(signal).reduce(
-        (widest, tick) => Math.max(widest, measureYAxisText(tick.value)),
+        (widest, tick) => Math.max(
+          widest,
+          measureYAxisText(tick.value, fontSize, fontFamily),
+        ),
         0,
       );
-      return Math.max(64, Math.ceil(labelWidth + 17));
+      return Math.max(64, Math.ceil(labelWidth + horizontalPadding + 2));
     });
     return widths.length === previous.length
       && widths.every((width, index) => width === previous[index])
