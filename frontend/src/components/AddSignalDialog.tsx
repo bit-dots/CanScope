@@ -347,6 +347,11 @@ const AddSignalDialog: Component<AddSignalDialogProps> = (props) => {
           'add-signal-dialog__sig--selected': isSelected(busId, canId, isExtended, sig.name),
           'add-signal-dialog__sig--existing': existing(),
         }}
+        onMouseDown={(event) => {
+          if (!event.shiftKey) return;
+          event.preventDefault();
+          window.getSelection()?.removeAllRanges();
+        }}
         onClick={(event) => selectSignal(sig, busId, canId, isExtended, groupSignals, groupKey, event)}
       >
         <span class="dm-tree-sig__name">
