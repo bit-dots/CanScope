@@ -190,12 +190,25 @@ const TIME_AXIS_INCREMENTS = [
 const X_AXIS_MIN_LABEL_SPACE = 70;
 const X_AXIS_TICK_SIZE = 4;
 const X_AXIS_TICK_GAP = 6;
+const DEFAULT_X_AXIS_WINDOW_SECONDS = 60;
+const MAX_CHART_POINTS_PER_PIXEL = 4;
 
 function getTimePrecision(step: number): number {
   if (step <= 0 || step >= 1) return 0;
   const [coefficient, exponent = '0'] = step.toString().toLowerCase().split('e');
   const decimalPlaces = (coefficient.split('.')[1]?.length ?? 0) - Number(exponent);
   return Math.min(6, Math.max(0, decimalPlaces));
+}
+
+function lowerBoundChartPoint(points: ChartDataPoint[], timestamp: number): number {
+  let low = 0;
+  let high = points.length;
+  while (low < high) {
+    const midpoint = Math.floor((low + high) / 2);
+    if (points[midpoint].timestamp < timestamp) low = midpoint + 1;
+    else high = midpoint;
+  }
+  return low;
 }
 
 function formatRelativeSeconds(seconds: number, precision: number): string {
@@ -286,7 +299,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
   const [isTimeMenuOpen, setIsTimeMenuOpen] = createSignal(false);
   let timeMenuRef!: HTMLDivElement;
   let programmaticScaleChange = false;
-  let xAxisFollowSpan: number | null = null;
+  let xAxisFollowSpan = DEFAULT_X_AXIS_WINDOW_SECONDS;
   const frozenYRanges = new Map<string, { min: number; max: number }>();
 
   const visibleSignals = createMemo(() =>
@@ -319,7 +332,13 @@ const SignalChart: Component<SignalChartProps> = (props) => {
   const refreshYAxisLayout = (u: uPlot) => {
     const plotRect = containerRef.getBoundingClientRect();
     const overRect = u.over.getBoundingClientRect();
-    setPlotArea({ top: overRect.top - plotRect.top, height: overRect.height });
+    const nextPlotArea = { top: overRect.top - plotRect.top, height: overRect.height };
+    setPlotArea((previous) =>
+      Math.abs(previous.top - nextPlotArea.top) < 0.5
+        && Math.abs(previous.height - nextPlotArea.height) < 0.5
+        ? previous
+        : nextPlotArea,
+    );
 
     const ranges: Record<string, { min: number; max: number }> = {};
     for (const signal of visibleSignals()) {
@@ -329,7 +348,20 @@ const SignalChart: Component<SignalChartProps> = (props) => {
         ranges[key] = { min: scale.min, max: scale.max };
       }
     }
-    setAxisRanges(ranges);
+    setAxisRanges((previous) => {
+      const previousKeys = Object.keys(previous);
+      const rangeKeys = Object.keys(ranges);
+      return previousKeys.length === rangeKeys.length
+        && rangeKeys.every((key) => {
+          const current = ranges[key];
+          const old = previous[key];
+          return old
+            && Math.abs(old.min - current.min) < 1e-9
+            && Math.abs(old.max - current.max) < 1e-9;
+        })
+        ? previous
+        : ranges;
+    });
     refreshXAxisContext(u);
   };
 
@@ -362,6 +394,8 @@ const SignalChart: Component<SignalChartProps> = (props) => {
       plotResizeFrame = undefined;
       if (!plot || !containerRef) return;
       plot.setSize({ width: containerRef.clientWidth, height: containerRef.clientHeight });
+      const { min, max } = plot.scales.x;
+      if (min != null && max != null && max > min) setPlotWindow({ min, max });
       refreshYAxisLayout(plot);
     });
   };
@@ -808,30 +842,25 @@ const SignalChart: Component<SignalChartProps> = (props) => {
   };
 
   const returnToLatest = () => {
-    setXAxisFollowingLatest(true);
-    if (!plot) return;
+    if (!plot) {
+      setXAxisFollowingLatest(true);
+      return;
+    }
 
-    const timestamps = plot.data[0];
-    if (timestamps.length === 0) return;
-    const dataMin = timestamps[0];
-    const dataMax = timestamps[timestamps.length - 1];
-    const dataSpan = dataMax - dataMin;
+    const history = historyForView();
+    const signals = visibleSignals();
+    const bounds = getChartDataBounds(history, signals);
+    if (!bounds) return;
+
     const currentMin = plot.scales.x.min;
     const currentMax = plot.scales.x.max;
-    const currentSpan = currentMin != null && currentMax != null
-      ? currentMax - currentMin
-      : Math.min(dataSpan, 86_400);
-
-    programmaticScaleChange = true;
-    if (dataSpan <= 0) {
-      xAxisFollowSpan = 0.001;
-      plot.setScale('x', { min: dataMax - 0.0005, max: dataMax + 0.0005 });
-    } else {
-      const span = Math.min(dataSpan, Math.max(0.001, currentSpan));
-      xAxisFollowSpan = span;
-      plot.setScale('x', { min: dataMax - span, max: dataMax });
+    if (currentMin != null && currentMax != null && currentMax > currentMin) {
+      xAxisFollowSpan = currentMax - currentMin;
     }
-    programmaticScaleChange = false;
+    const range = getFollowRangeFromBounds(bounds, xAxisFollowSpan);
+
+    setXAxisFollowingLatest(true);
+    setPlotWindow(range, history, signals);
   };
 
   const updateCursorCoordinates = (u: uPlot) => {
@@ -863,30 +892,135 @@ const SignalChart: Component<SignalChartProps> = (props) => {
     return map;
   });
 
-  const data = createMemo<uPlot.AlignedData>(() => {
-    const sigs = visibleSignals();
-    const history = historyForView();
+  const getChartDataBounds = (
+    history: Record<string, ChartDataPoint[]>,
+    signals = visibleSignals(),
+  ): { min: number; max: number } | null => {
+    let min = Infinity;
+    let max = -Infinity;
+    for (const signal of signals) {
+      const points = history[chartSignalKey(signal)];
+      if (!points?.length) continue;
+      min = Math.min(min, points[0].timestamp);
+      max = Math.max(max, points[points.length - 1].timestamp);
+    }
+    return Number.isFinite(min) && Number.isFinite(max) ? { min, max } : null;
+  };
+
+  const getFollowRange = (
+    history: Record<string, ChartDataPoint[]>,
+    span: number,
+    signals = visibleSignals(),
+  ): { min: number; max: number } | null => {
+    const bounds = getChartDataBounds(history, signals);
+    if (!bounds) return null;
+    const min = Math.max(bounds.min, bounds.max - span);
+    return { min, max: min + span };
+  };
+
+  const getFollowRangeFromBounds = (
+    bounds: { min: number; max: number },
+    span: number,
+  ): { min: number; max: number } => {
+    const min = Math.max(bounds.min, bounds.max - span);
+    return { min, max: min + span };
+  };
+
+  const buildChartData = (
+    history: Record<string, ChartDataPoint[]>,
+    signals: ChartSignal[],
+    range: { min: number; max: number },
+    width: number,
+  ): uPlot.AlignedData => {
+    const streams = signals.map((signal) => {
+      const points = history[chartSignalKey(signal)] ?? [];
+      const firstVisible = lowerBoundChartPoint(points, range.min);
+      const afterVisible = lowerBoundChartPoint(points, range.max);
+      const start = Math.max(0, firstVisible - 1);
+      const end = Math.min(points.length, afterVisible + 1);
+      return { key: chartSignalKey(signal), points: points.slice(start, end) };
+    });
+    const pixelWidth = Math.max(1, Math.floor(width));
     const pointsByTime = new Map<number, Map<string, number>>();
-    for (const signal of sigs) {
-      const key = chartSignalKey(signal);
-      for (const point of history[key] ?? []) {
-        const values = pointsByTime.get(point.timestamp) ?? new Map<string, number>();
-        values.set(key, point.value);
-        pointsByTime.set(point.timestamp, values);
+    const addPoint = (key: string, point: ChartDataPoint) => {
+      const values = pointsByTime.get(point.timestamp) ?? new Map<string, number>();
+      values.set(key, point.value);
+      pointsByTime.set(point.timestamp, values);
+    };
+
+    for (const stream of streams) {
+      if (stream.points.length <= pixelWidth * MAX_CHART_POINTS_PER_PIXEL) {
+        for (const point of stream.points) addPoint(stream.key, point);
+        continue;
+      }
+
+      const buckets = new Map<number, {
+        first: ChartDataPoint;
+        last: ChartDataPoint;
+        min: ChartDataPoint;
+        max: ChartDataPoint;
+      }>();
+      for (const point of stream.points) {
+        if (point.timestamp < range.min || point.timestamp > range.max) {
+          addPoint(stream.key, point);
+          continue;
+        }
+
+        const bucketIndex = Math.max(
+          0,
+          Math.min(
+            pixelWidth - 1,
+            Math.floor((point.timestamp - range.min) / (range.max - range.min) * pixelWidth),
+          ),
+        );
+        const bucket = buckets.get(bucketIndex);
+        if (!bucket) {
+          buckets.set(bucketIndex, { first: point, last: point, min: point, max: point });
+          continue;
+        }
+        bucket.last = point;
+        if (point.value < bucket.min.value) bucket.min = point;
+        if (point.value > bucket.max.value) bucket.max = point;
+      }
+
+      for (const bucket of buckets.values()) {
+        const selected = [bucket.first, bucket.min, bucket.max, bucket.last]
+          .sort((a, b) => a.timestamp - b.timestamp);
+        for (const point of selected) addPoint(stream.key, point);
       }
     }
 
     const timestamps = [...pointsByTime.keys()].sort((a, b) => a - b);
-    const series = sigs.map((signal) => {
+    const series = signals.map((signal) => {
       const key = chartSignalKey(signal);
-      const pointsByTimestamp = new Map(
-        (history[key] ?? []).map((point) => [point.timestamp, point.value]),
-      );
-      return timestamps.map((timestamp) => pointsByTimestamp.get(timestamp) ?? null);
+      return timestamps.map((timestamp) => pointsByTime.get(timestamp)?.get(key) ?? null);
     });
     return [timestamps, ...series];
+  };
+
+  const setPlotWindow = (
+    range: { min: number; max: number },
+    history = historyForView(),
+    signals = visibleSignals(),
+  ) => {
+    const activePlot = plot;
+    if (!activePlot) return;
+    const wasProgrammaticScaleChange = programmaticScaleChange;
+    programmaticScaleChange = true;
+    activePlot.batch(() => {
+      activePlot.setData(buildChartData(history, signals, range, activePlot.bbox.width), true);
+      activePlot.setScale('x', range);
+    });
+    programmaticScaleChange = wasProgrammaticScaleChange;
+  };
+
+  const dataPointCount = createMemo(() => {
+    const history = historyForView();
+    return visibleSignals().reduce(
+      (total, signal) => total + (history[chartSignalKey(signal)]?.length ?? 0),
+      0,
+    );
   });
-  const dataPointCount = createMemo(() => data()[0].length);
 
   const latestValues = createMemo(() => {
     const values = new Map<string, LatestValue>();
@@ -1347,11 +1481,14 @@ const SignalChart: Component<SignalChartProps> = (props) => {
         0.001,
         Math.min(86_400, currentRange * (event.deltaY < 0 ? 0.8 : 1.25)),
       );
-      const nextMin = anchor - nextRange * anchorRatio;
-      programmaticScaleChange = true;
-      plot.setScale('x', { min: nextMin, max: nextMin + nextRange });
-      programmaticScaleChange = false;
-      setXAxisFollowingLatest(false);
+      if (xAxisFollowingLatest()) {
+        xAxisFollowSpan = nextRange;
+        const range = getFollowRange(historyForView(), nextRange);
+        if (range) setPlotWindow(range);
+      } else {
+        const nextMin = anchor - nextRange * anchorRatio;
+        setPlotWindow({ min: nextMin, max: nextMin + nextRange });
+      }
       event.preventDefault();
     };
 
@@ -1380,24 +1517,20 @@ const SignalChart: Component<SignalChartProps> = (props) => {
       const deltaX = event.clientX - xPanStartX;
       if (Math.abs(deltaX) < 1) return;
 
-      const timestamps = plot.data[0];
-      if (timestamps.length === 0) return;
-      const dataMin = timestamps[0];
-      const dataMax = timestamps[timestamps.length - 1];
-      const dataSpan = dataMax - dataMin;
+      const bounds = getChartDataBounds(historyForView());
+      if (!bounds) return;
+      const dataSpan = bounds.max - bounds.min;
       const viewSpan = xPanStartMax - xPanStartMin;
       if (dataSpan <= 0 || viewSpan <= 0) return;
 
       const requestedMin = xPanStartMin - deltaX / plot.bbox.width * viewSpan;
       const min = viewSpan >= dataSpan
-        ? dataMin
-        : Math.max(dataMin, Math.min(dataMax - viewSpan, requestedMin));
-      const max = viewSpan >= dataSpan ? dataMax : min + viewSpan;
+        ? bounds.min
+        : Math.max(bounds.min, Math.min(bounds.max - viewSpan, requestedMin));
+      const max = min + viewSpan;
       if (plot.scales.x.min === min && plot.scales.x.max === max) return;
 
-      programmaticScaleChange = true;
-      plot.setScale('x', { min, max });
-      programmaticScaleChange = false;
+      setPlotWindow({ min, max });
       setXAxisFollowingLatest(false);
       setIsPanningXAxis(true);
       event.preventDefault();
@@ -1429,7 +1562,16 @@ const SignalChart: Component<SignalChartProps> = (props) => {
     createEffect(() => {
       const sigs = visibleSignals();
       untrack(() => {
-        const initialData = data();
+        const history = historyForView();
+        xAxisFollowSpan = DEFAULT_X_AXIS_WINDOW_SECONDS;
+        const initialRange = getFollowRange(history, xAxisFollowSpan, sigs)
+          ?? { min: 0, max: DEFAULT_X_AXIS_WINDOW_SECONDS };
+        const initialData = buildChartData(
+          history,
+          sigs,
+          initialRange,
+          containerRef.clientWidth,
+        );
         const autoFitEnabled = yAxisAutoFit();
         clearPlot();
         xAxisIncrement = 0;
@@ -1437,13 +1579,13 @@ const SignalChart: Component<SignalChartProps> = (props) => {
         setXAxisBoundaryTicks([]);
         setXAxisBoundaries([]);
         setXAxisContext((previous) => previous.text ? { text: '', left: 0, top: 0 } : previous);
-        xAxisFollowSpan = null;
         setXAxisFollowingLatest(true);
         setIsPanningXAxis(false);
         setCursorCoordinates({ timestamp: null, value: null });
         if (sigs.length > 0) {
           programmaticScaleChange = true;
           plot = new uPlot(buildOpts(sigs), initialData, containerRef);
+          plot.setScale('x', initialRange);
           initializeYAxisRanges(plot, sigs);
           programmaticScaleChange = false;
           if (autoFitEnabled) autoFitYRanges(plot, sigs);
@@ -1454,43 +1596,36 @@ const SignalChart: Component<SignalChartProps> = (props) => {
 
     createEffect(() => {
       const paused = viewPaused();
-      const d = data();
+      const history = historyForView();
+      const signals = visibleSignals();
       const activePlot = plot;
-      const followingLatest = xAxisFollowingLatest();
+      const followingLatest = untrack(xAxisFollowingLatest);
       if (!activePlot || paused) return;
 
       untrack(() => {
         const previousMin = activePlot.scales.x.min;
         const previousMax = activePlot.scales.x.max;
-        const hasData = d[0].length > 0;
-        if (hasData && yAxisAutoFit()) enableAutoYRanges(activePlot, visibleSignals());
-        programmaticScaleChange = true;
-        activePlot.setData(d, true);
-        if (
-          hasData &&
-          !followingLatest &&
-          previousMin != null &&
-          previousMax != null
-        ) {
-          activePlot.setScale('x', { min: previousMin, max: previousMax });
-        } else if (hasData && followingLatest && xAxisFollowSpan !== null) {
-          const timestamps = d[0];
-          const dataMin = timestamps[0];
-          const dataMax = timestamps[timestamps.length - 1];
-          const dataSpan = dataMax - dataMin;
-          if (dataSpan > 0) {
-            const span = Math.min(xAxisFollowSpan, dataSpan);
-            activePlot.setScale('x', { min: dataMax - span, max: dataMax });
-          } else {
-            activePlot.setScale('x', { min: dataMax - 0.0005, max: dataMax + 0.0005 });
-          }
-        }
-        if (!hasData) {
-          xAxisFollowSpan = null;
+        const bounds = getChartDataBounds(history, signals);
+        const hasData = bounds !== null;
+        if (hasData && yAxisAutoFit()) enableAutoYRanges(activePlot, signals);
+        let range = followingLatest && bounds
+          ? getFollowRangeFromBounds(bounds, xAxisFollowSpan)
+          : previousMin != null && previousMax != null
+            ? { min: previousMin, max: previousMax }
+            : null;
+        if (!range && !hasData) {
+          xAxisFollowSpan = DEFAULT_X_AXIS_WINDOW_SECONDS;
           setXAxisFollowingLatest(true);
+          range = { min: 0, max: DEFAULT_X_AXIS_WINDOW_SECONDS };
         }
+        if (!range) return;
+
+        programmaticScaleChange = true;
+        activePlot.batch(() => {
+          activePlot.setData(buildChartData(history, signals, range, activePlot.bbox.width), true);
+          activePlot.setScale('x', range);
+        });
         programmaticScaleChange = false;
-        activePlot.setSize({ width: containerRef.clientWidth, height: containerRef.clientHeight });
       });
     });
 

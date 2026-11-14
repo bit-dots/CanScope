@@ -630,7 +630,7 @@ function App() {
 
     const latestTimestamp = Math.max(
       -Infinity,
-      ...Object.values(chartHistory()).map((points) =>
+      ...Object.values(previousHistory).map((points) =>
         points[points.length - 1]?.timestamp ?? -Infinity,
       ),
     );
@@ -639,9 +639,6 @@ function App() {
     const addedPoints = [...additions.values()].reduce((total, points) => total + points.length, 0);
     const policy = measurementSettings().cacheFullPolicy;
     let nextHistory = beginsEarlierThanHistory ? {} : { ...previousHistory };
-    for (const [key, points] of additions) {
-      nextHistory[key] = [...(nextHistory[key] ?? []), ...points];
-    }
     let nextChartBytes = (beginsEarlierThanHistory ? 0 : previousBytes)
       + addedPoints * CHART_POINT_MEMORY_BYTES;
     const cacheLimit = currentCacheLimitBytes();
@@ -662,6 +659,18 @@ function App() {
       setHiddenTraceFrames((count) => count + previousFrameCount);
       nextHistory = Object.fromEntries(additions);
       nextChartBytes = addedPoints * CHART_POINT_MEMORY_BYTES;
+    } else if (beginsEarlierThanHistory) {
+      nextHistory = Object.fromEntries(additions);
+    } else {
+      for (const [key, points] of additions) {
+        const stream = previousHistory[key];
+        if (stream) {
+          for (const point of points) stream.push(point);
+          nextHistory[key] = stream;
+        } else {
+          nextHistory[key] = points;
+        }
+      }
     }
 
     setChartHistory(nextHistory);
