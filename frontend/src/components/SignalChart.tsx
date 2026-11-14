@@ -311,7 +311,8 @@ const SignalChart: Component<SignalChartProps> = (props) => {
   const [pausedHistory, setPausedHistory] = createSignal<Record<string, ChartDataPoint[]> | null>(null);
   const [isTimeMenuOpen, setIsTimeMenuOpen] = createSignal(false);
   let timeMenuRef!: HTMLDivElement;
-  let programmaticScaleChange = false;
+  let programmaticXAxisScaleChange = false;
+  let programmaticXAxisScaleRevision = 0;
   let xAxisFollowSpan = DEFAULT_X_AXIS_WINDOW_SECONDS;
   const frozenYRanges = new Map<string, { min: number; max: number }>();
 
@@ -401,6 +402,17 @@ const SignalChart: Component<SignalChartProps> = (props) => {
     refreshYAxisLayout(u);
   };
 
+  const setProgrammaticXAxisScale = (u: uPlot, range: { min: number; max: number }) => {
+    const revision = ++programmaticXAxisScaleRevision;
+    programmaticXAxisScaleChange = true;
+    u.setScale('x', range);
+    queueMicrotask(() => {
+      if (revision === programmaticXAxisScaleRevision) {
+        programmaticXAxisScaleChange = false;
+      }
+    });
+  };
+
   const schedulePlotResize = () => {
     if (plotResizeFrame !== undefined) return;
     plotResizeFrame = requestAnimationFrame(() => {
@@ -415,7 +427,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
         ? getFollowRange(historyForView(), xAxisFollowSpan) ?? currentRange
         : currentRange;
       if (range.max > range.min) {
-        plot.setScale('x', range);
+        setProgrammaticXAxisScale(plot, range);
         drawSeriesWindow(plot, historyForView(), visibleSignals(), range);
       }
       refreshYAxisLayout(plot);
@@ -761,27 +773,47 @@ const SignalChart: Component<SignalChartProps> = (props) => {
 
   const viewPaused = () => pausedHistory() !== null;
   const historyForView = () => pausedHistory() ?? props.history;
-  const toggleViewPaused = () => {
-    if (pausedHistory() !== null) {
-      setPausedHistory(null);
-      if (yAxisAutoFit()) {
-        if (plot) {
-          autoFitYRanges(plot, visibleSignals());
-        } else {
-          frozenYRanges.clear();
-          setHasManualYOverrides(false);
-        }
-      }
-      return;
-    }
-
-    const snapshot = Object.fromEntries(
-      Object.entries(props.history).map(([key, points]) => [
+  const cloneChartHistory = (history: Record<string, ChartDataPoint[]>) =>
+    Object.fromEntries(
+      Object.entries(history).map(([key, points]) => [
         key,
         points.map((point) => ({ ...point })),
       ]),
     );
-    setPausedHistory(snapshot);
+  const resumeViewAtLatest = () => {
+    const currentMin = activeXAxisRange?.min ?? plot?.scales.x.min;
+    const currentMax = activeXAxisRange?.max ?? plot?.scales.x.max;
+    if (currentMin != null && currentMax != null && currentMax > currentMin) {
+      xAxisFollowSpan = currentMax - currentMin;
+    }
+
+    setPausedHistory(null);
+    setXAxisFollowingLatest(true);
+    if (!plot) {
+      if (yAxisAutoFit()) {
+        frozenYRanges.clear();
+        setHasManualYOverrides(false);
+      }
+      return;
+    }
+
+    const activePlot = plot;
+    const history = props.history;
+    const signals = visibleSignals();
+    const bounds = getChartDataBounds(history, signals);
+    if (bounds) {
+      const range = getFollowRangeFromBounds(bounds, xAxisFollowSpan);
+      setPlotWindow(range, history, signals);
+    }
+    if (yAxisAutoFit()) autoFitYRanges(activePlot, signals);
+  };
+  const toggleViewPaused = () => {
+    if (pausedHistory() !== null) {
+      resumeViewAtLatest();
+      return;
+    }
+
+    setPausedHistory(cloneChartHistory(props.history));
   };
 
   const captureYRanges = (u: uPlot, signals: ChartSignal[]) => {
@@ -809,8 +841,6 @@ const SignalChart: Component<SignalChartProps> = (props) => {
     const xMin = activeXAxisRange?.min ?? u.scales.x.min;
     const xMax = activeXAxisRange?.max ?? u.scales.x.max;
     const history = historyForView();
-    const wasProgrammaticScaleChange = programmaticScaleChange;
-    programmaticScaleChange = true;
     frozenYRanges.clear();
     u.batch(() => {
       for (const signal of signals) {
@@ -834,7 +864,6 @@ const SignalChart: Component<SignalChartProps> = (props) => {
         u.setScale(scaleKey, { min, max });
       }
     });
-    programmaticScaleChange = wasProgrammaticScaleChange;
     setHasManualYOverrides(false);
     if (xMin != null && xMax != null) {
       drawSeriesWindow(u, history, signals, { min: xMin, max: xMax });
@@ -1665,10 +1694,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
   ) => {
     const activePlot = plot;
     if (!activePlot) return;
-    const wasProgrammaticScaleChange = programmaticScaleChange;
-    programmaticScaleChange = true;
-    activePlot.setScale('x', range);
-    programmaticScaleChange = wasProgrammaticScaleChange;
+    setProgrammaticXAxisScale(activePlot, range);
     drawSeriesWindow(activePlot, history, signals, range);
   };
 
@@ -1874,7 +1900,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
               updateCursorCoordinates(u);
             },
             setScale: (_u: uPlot, key: string) => {
-              if (key === 'x' && !programmaticScaleChange) setXAxisFollowingLatest(false);
+              if (key === 'x' && !programmaticXAxisScaleChange) setXAxisFollowingLatest(false);
               refreshYAxisLayout(_u);
             },
             setSeries: (u: uPlot) => {
@@ -1902,6 +1928,8 @@ const SignalChart: Component<SignalChartProps> = (props) => {
   let xPanStartX = 0;
   let xPanStartMin = 0;
   let xPanStartMax = 0;
+  let xPanRedrawFrame: number | undefined;
+  let pendingXAxisPanRange: { min: number; max: number } | null = null;
 
   const onSplitterDown = (e: MouseEvent) => {
     e.preventDefault();
@@ -2051,9 +2079,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
         frozenYRanges.set(signalKey, { min: nextMin, max: nextMax });
         setHasManualYOverrides(true);
         scale.auto = () => false;
-        programmaticScaleChange = true;
         plot.setScale(scaleKey, { min: nextMin, max: nextMax });
-        programmaticScaleChange = false;
         scheduleYAxisRedraw(plot);
         event.preventDefault();
         return;
@@ -2131,27 +2157,37 @@ const SignalChart: Component<SignalChartProps> = (props) => {
       const deltaX = event.clientX - xPanStartX;
       if (Math.abs(deltaX) < 1) return;
 
-      const bounds = getChartDataBounds(historyForView());
+      const wasViewPaused = viewPaused();
+      const panHistory = wasViewPaused
+        ? historyForView()
+        : cloneChartHistory(props.history);
+      const bounds = getChartDataBounds(panHistory);
       if (!bounds) return;
       const dataSpan = bounds.max - bounds.min;
       const viewSpan = xPanStartMax - xPanStartMin;
       if (dataSpan <= 0 || viewSpan <= 0) return;
+
+      if (!wasViewPaused) setPausedHistory(panHistory);
+      setXAxisFollowingLatest(false);
+      setIsPanningXAxis(true);
 
       const requestedMin = xPanStartMin - deltaX / plot.bbox.width * viewSpan;
       const min = viewSpan >= dataSpan
         ? bounds.min
         : Math.max(bounds.min, Math.min(bounds.max - viewSpan, requestedMin));
       const max = min + viewSpan;
-      if (activeXAxisRange && activeXAxisRange.min === min && activeXAxisRange.max === max) return;
+      if (activeXAxisRange && activeXAxisRange.min === min && activeXAxisRange.max === max) {
+        event.preventDefault();
+        return;
+      }
 
-      setPlotWindow({ min, max });
-      setXAxisFollowingLatest(false);
-      setIsPanningXAxis(true);
+      scheduleXAxisPanRedraw({ min, max });
       event.preventDefault();
     };
 
     const finishXAxisPan = (event: PointerEvent) => {
       if (xPanPointerId !== event.pointerId) return;
+      flushXAxisPanRedraw();
       if (plot?.over.hasPointerCapture(event.pointerId)) {
         plot.over.releasePointerCapture(event.pointerId);
       }
@@ -2164,6 +2200,25 @@ const SignalChart: Component<SignalChartProps> = (props) => {
     };
     const onTimeMenuKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') setIsTimeMenuOpen(false);
+    };
+    const flushXAxisPanRedraw = () => {
+      if (xPanRedrawFrame !== undefined) cancelAnimationFrame(xPanRedrawFrame);
+      xPanRedrawFrame = undefined;
+      const range = pendingXAxisPanRange;
+      pendingXAxisPanRange = null;
+      if (range && plot) setPlotWindow(range, historyForView(), visibleSignals());
+    };
+    const scheduleXAxisPanRedraw = (range: { min: number; max: number }) => {
+      pendingXAxisPanRange = range;
+      if (xPanRedrawFrame !== undefined) return;
+      xPanRedrawFrame = requestAnimationFrame(() => {
+        xPanRedrawFrame = undefined;
+        const nextRange = pendingXAxisPanRange;
+        pendingXAxisPanRange = null;
+        if (nextRange && plot) {
+          setPlotWindow(nextRange, historyForView(), visibleSignals());
+        }
+      });
     };
     plotStageRef.addEventListener('wheel', handleWheelZoom, { passive: false });
     plotStageRef.addEventListener('pointerdown', handleXAxisPointerDown);
@@ -2195,11 +2250,9 @@ const SignalChart: Component<SignalChartProps> = (props) => {
         setIsPanningXAxis(false);
         setCursorCoordinates({ timestamp: null, value: null });
         if (sigs.length > 0) {
-          programmaticScaleChange = true;
           plot = new uPlot(buildOpts(sigs), initialData, containerRef);
-          plot.setScale('x', initialRange);
+          setProgrammaticXAxisScale(plot, initialRange);
           initializeYAxisRanges(plot, sigs);
-          programmaticScaleChange = false;
           if (autoFitEnabled) autoFitYRanges(plot, sigs);
           else freezeYRanges(plot, sigs);
           drawSeriesWindow(plot, history, sigs, initialRange);
@@ -2235,9 +2288,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
           ) > 1e-6;
         activeXAxisRange = range;
         if (requiresScaleSync) {
-          programmaticScaleChange = true;
-          activePlot.setScale('x', range);
-          programmaticScaleChange = false;
+          setProgrammaticXAxisScale(activePlot, range);
         }
         const yExpanded = expandYAxisForNewPoints(activePlot, signals, added, range);
         drawSeriesIncrement(
@@ -2261,6 +2312,8 @@ const SignalChart: Component<SignalChartProps> = (props) => {
       yAxisResizeCleanup?.();
       if (plotResizeFrame !== undefined) cancelAnimationFrame(plotResizeFrame);
       if (yAxisRedrawFrame !== undefined) cancelAnimationFrame(yAxisRedrawFrame);
+      if (xPanRedrawFrame !== undefined) cancelAnimationFrame(xPanRedrawFrame);
+      pendingXAxisPanRange = null;
       window.removeEventListener('resize', onResize);
       plotStageRef.removeEventListener('wheel', handleWheelZoom);
       plotStageRef.removeEventListener('pointerdown', handleXAxisPointerDown);
@@ -2368,13 +2421,13 @@ const SignalChart: Component<SignalChartProps> = (props) => {
           class="signal-chart__tool-btn"
           classList={{ 'signal-chart__tool-btn--active': viewPaused() }}
           onClick={toggleViewPaused}
-          title={viewPaused() ? '恢复曲线视图' : '暂停曲线视图'}
-          aria-label={viewPaused() ? '恢复曲线视图' : '暂停曲线视图'}
+          title={viewPaused() ? '恢复实时并回到最新' : '暂停曲线视图'}
+          aria-label={viewPaused() ? '恢复实时并回到最新' : '暂停曲线视图'}
           aria-pressed={viewPaused()}
         >
           {viewPaused() ? <Play size={14} strokeWidth={2} /> : <Pause size={14} strokeWidth={2} />}
         </button>
-        <Show when={!xAxisFollowingLatest()}>
+        <Show when={!xAxisFollowingLatest() && !viewPaused()}>
           <button
             class="signal-chart__tool-btn signal-chart__tool-btn--text"
             onClick={returnToLatest}
