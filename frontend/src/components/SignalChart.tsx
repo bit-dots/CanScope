@@ -839,8 +839,9 @@ const SignalChart: Component<SignalChartProps> = (props) => {
     if (bounds) {
       const range = getFollowRangeFromBounds(bounds, xAxisFollowSpan);
       setPlotWindow(range, history, signals);
+    } else if (yAxisAutoFit()) {
+      autoFitYRanges(activePlot, signals);
     }
-    if (yAxisAutoFit()) autoFitYRanges(activePlot, signals);
   };
   const toggleViewPaused = () => {
     if (pausedHistory() !== null) {
@@ -872,9 +873,13 @@ const SignalChart: Component<SignalChartProps> = (props) => {
     }
   };
 
-  const autoFitYRanges = (u: uPlot, signals: ChartSignal[]) => {
-    const xMin = activeXAxisRange?.min ?? u.scales.x.min;
-    const xMax = activeXAxisRange?.max ?? u.scales.x.max;
+  const autoFitYRanges = (
+    u: uPlot,
+    signals: ChartSignal[],
+    range?: { min: number; max: number },
+  ) => {
+    const xMin = range?.min ?? activeXAxisRange?.min ?? u.scales.x.min;
+    const xMax = range?.max ?? activeXAxisRange?.max ?? u.scales.x.max;
     const history = historyForView();
     frozenYRanges.clear();
     u.batch(() => {
@@ -1710,7 +1715,8 @@ const SignalChart: Component<SignalChartProps> = (props) => {
     const activePlot = plot;
     if (!activePlot) return;
     activePlot.setScale('x', range);
-    drawSeriesWindow(activePlot, history, signals, range);
+    if (yAxisAutoFit()) autoFitYRanges(activePlot, signals, range);
+    else drawSeriesWindow(activePlot, history, signals, range);
   };
 
   const dataPointCount = createMemo(() => {
