@@ -939,12 +939,12 @@ const SignalChart: Component<SignalChartProps> = (props) => {
     return { min, max: min + span };
   };
 
-  const buildChartData = (
+  const buildChartSeriesPoints = (
     history: Record<string, ChartDataPoint[]>,
     signals: ChartSignal[],
     range: { min: number; max: number },
     width: number,
-  ): uPlot.AlignedData => {
+  ): Map<string, ChartDataPoint[]> => {
     const streams = signals.map((signal) => {
       const points = history[chartSignalKey(signal)] ?? [];
       const firstVisible = lowerBoundChartPoint(points, range.min);
@@ -954,53 +954,75 @@ const SignalChart: Component<SignalChartProps> = (props) => {
       return { key: chartSignalKey(signal), points: points.slice(start, end) };
     });
     const pixelWidth = Math.max(1, Math.floor(width));
+    const seriesPoints = new Map<string, ChartDataPoint[]>();
+
+    for (const stream of streams) {
+      const pointsByTime = new Map<number, ChartDataPoint>();
+      const addPoint = (point: ChartDataPoint) => pointsByTime.set(point.timestamp, point);
+      if (stream.points.length <= pixelWidth * MAX_CHART_POINTS_PER_PIXEL) {
+        for (const point of stream.points) addPoint(point);
+      } else {
+        const buckets = new Map<number, {
+          first: ChartDataPoint;
+          last: ChartDataPoint;
+          min: ChartDataPoint;
+          max: ChartDataPoint;
+        }>();
+        for (const point of stream.points) {
+          if (point.timestamp < range.min || point.timestamp > range.max) {
+            addPoint(point);
+            continue;
+          }
+
+          const bucketIndex = Math.max(
+            0,
+            Math.min(
+              pixelWidth - 1,
+              Math.floor((point.timestamp - range.min) / (range.max - range.min) * pixelWidth),
+            ),
+          );
+          const bucket = buckets.get(bucketIndex);
+          if (!bucket) {
+            buckets.set(bucketIndex, { first: point, last: point, min: point, max: point });
+            continue;
+          }
+          bucket.last = point;
+          if (point.value < bucket.min.value) bucket.min = point;
+          if (point.value > bucket.max.value) bucket.max = point;
+        }
+
+        for (const bucket of buckets.values()) {
+          const selected = [bucket.first, bucket.min, bucket.max, bucket.last]
+            .sort((a, b) => a.timestamp - b.timestamp);
+          for (const point of selected) addPoint(point);
+        }
+      }
+
+      seriesPoints.set(
+        stream.key,
+        [...pointsByTime.values()].sort((a, b) => a.timestamp - b.timestamp),
+      );
+    }
+
+    return seriesPoints;
+  };
+
+  const buildChartData = (
+    history: Record<string, ChartDataPoint[]>,
+    signals: ChartSignal[],
+    range: { min: number; max: number },
+    width: number,
+  ): uPlot.AlignedData => {
+    const seriesPoints = buildChartSeriesPoints(history, signals, range, width);
     const pointsByTime = new Map<number, Map<string, number>>();
     const addPoint = (key: string, point: ChartDataPoint) => {
       const values = pointsByTime.get(point.timestamp) ?? new Map<string, number>();
       values.set(key, point.value);
       pointsByTime.set(point.timestamp, values);
     };
-
-    for (const stream of streams) {
-      if (stream.points.length <= pixelWidth * MAX_CHART_POINTS_PER_PIXEL) {
-        for (const point of stream.points) addPoint(stream.key, point);
-        continue;
-      }
-
-      const buckets = new Map<number, {
-        first: ChartDataPoint;
-        last: ChartDataPoint;
-        min: ChartDataPoint;
-        max: ChartDataPoint;
-      }>();
-      for (const point of stream.points) {
-        if (point.timestamp < range.min || point.timestamp > range.max) {
-          addPoint(stream.key, point);
-          continue;
-        }
-
-        const bucketIndex = Math.max(
-          0,
-          Math.min(
-            pixelWidth - 1,
-            Math.floor((point.timestamp - range.min) / (range.max - range.min) * pixelWidth),
-          ),
-        );
-        const bucket = buckets.get(bucketIndex);
-        if (!bucket) {
-          buckets.set(bucketIndex, { first: point, last: point, min: point, max: point });
-          continue;
-        }
-        bucket.last = point;
-        if (point.value < bucket.min.value) bucket.min = point;
-        if (point.value > bucket.max.value) bucket.max = point;
-      }
-
-      for (const bucket of buckets.values()) {
-        const selected = [bucket.first, bucket.min, bucket.max, bucket.last]
-          .sort((a, b) => a.timestamp - b.timestamp);
-        for (const point of selected) addPoint(stream.key, point);
-      }
+    for (const signal of signals) {
+      const key = chartSignalKey(signal);
+      for (const point of seriesPoints.get(key) ?? []) addPoint(key, point);
     }
 
     const timestamps = [...pointsByTime.keys()].sort((a, b) => a - b);
@@ -1368,13 +1390,12 @@ const SignalChart: Component<SignalChartProps> = (props) => {
     const ctx = canvasState.context;
     if (!ctx || signals.length === 0 || range.max <= range.min) return;
 
-    const data = buildChartData(
+    const seriesPoints = buildChartSeriesPoints(
       history,
       signals,
       range,
       canvasState.width,
     );
-    const timestamps = data[0];
     ctx.save();
     ctx.beginPath();
     ctx.rect(0, 0, canvasState.width * 2, canvasState.height);
@@ -1382,7 +1403,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
 
     signals.forEach((signal, signalIndex) => {
       if (u.series[signalIndex + 1]?.show === false) return;
-      const values = data[signalIndex + 1];
+      const points = seriesPoints.get(chartSignalKey(signal)) ?? [];
       const color = signalColorMap().get(chartSignalKey(signal)) ?? '#888';
       const scale = `signal:${chartSignalKey(signal)}`;
       ctx.beginPath();
@@ -1392,15 +1413,9 @@ const SignalChart: Component<SignalChartProps> = (props) => {
       ctx.lineCap = 'round';
       let hasPoint = false;
 
-      for (let index = 0; index < timestamps.length; index++) {
-        const value = values[index];
-        if (value == null) {
-          hasPoint = false;
-          continue;
-        }
-
-        const x = timestampToCanvasX(timestamps[index]);
-        const y = u.valToPos(value, scale);
+      for (const point of points) {
+        const x = timestampToCanvasX(point.timestamp);
+        const y = u.valToPos(point.value, scale);
         if (!Number.isFinite(x) || !Number.isFinite(y)) {
           hasPoint = false;
           continue;
