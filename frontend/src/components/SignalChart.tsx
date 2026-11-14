@@ -1076,19 +1076,6 @@ const SignalChart: Component<SignalChartProps> = (props) => {
     const scales: NonNullable<uPlot.Options['scales']> = {
       x: {
         time: false,
-        range: (u, min, max) => {
-          const xData = u.data[0];
-          const dataMin = xData.length > 0 ? xData[0] : min;
-          const dataMax = xData.length > 0 ? xData[xData.length - 1] : max;
-          if (dataMin == null || dataMax == null) return [min ?? 0, max ?? 1];
-          const span = dataMax - dataMin;
-          if (span > 86_400) return [dataMax - 86_400, dataMax];
-          if (span < 0.001) {
-            const center = (dataMin + dataMax) / 2;
-            return [center - 0.0005, center + 0.0005];
-          }
-          return [dataMin, dataMax];
-        },
       },
     };
     const axes: NonNullable<uPlot.Options['axes']> = [
