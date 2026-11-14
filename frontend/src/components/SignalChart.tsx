@@ -773,12 +773,9 @@ const SignalChart: Component<SignalChartProps> = (props) => {
 
   const viewPaused = () => pausedHistory() !== null;
   const historyForView = () => pausedHistory() ?? props.history;
-  const cloneChartHistory = (history: Record<string, ChartDataPoint[]>) =>
+  const captureChartHistorySnapshot = (history: Record<string, ChartDataPoint[]>) =>
     Object.fromEntries(
-      Object.entries(history).map(([key, points]) => [
-        key,
-        points.map((point) => ({ ...point })),
-      ]),
+      Object.entries(history).map(([key, points]) => [key, points.slice()]),
     );
   const resumeViewAtLatest = () => {
     const currentMin = activeXAxisRange?.min ?? plot?.scales.x.min;
@@ -813,7 +810,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
       return;
     }
 
-    setPausedHistory(cloneChartHistory(props.history));
+    setPausedHistory(captureChartHistorySnapshot(props.history));
   };
 
   const captureYRanges = (u: uPlot, signals: ChartSignal[]) => {
@@ -2160,7 +2157,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
       const wasViewPaused = viewPaused();
       const panHistory = wasViewPaused
         ? historyForView()
-        : cloneChartHistory(props.history);
+        : captureChartHistorySnapshot(props.history);
       const bounds = getChartDataBounds(panHistory);
       if (!bounds) return;
       const dataSpan = bounds.max - bounds.min;
