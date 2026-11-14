@@ -263,6 +263,17 @@ const SignalChart: Component<SignalChartProps> = (props) => {
   let axisViewportRef!: HTMLDivElement;
   let plot: uPlot | null = null;
   let plotResizeFrame: number | undefined;
+  let seriesCanvas: HTMLCanvasElement | null = null;
+  let seriesCanvasContext: CanvasRenderingContext2D | null = null;
+  let cursorPointCanvas: HTMLCanvasElement | null = null;
+  let cursorPointContext: CanvasRenderingContext2D | null = null;
+  let renderedSeriesRange: { min: number; max: number } | null = null;
+  let renderedHistoryState = new Map<string, {
+    length: number;
+    firstTimestamp: number | null;
+    lastTimestamp: number | null;
+    lastValue: number | null;
+  }>();
   const [plotArea, setPlotArea] = createSignal({ top: 0, height: 0 });
   const [xAxisContext, setXAxisContext] = createSignal({ text: '', left: 0, top: 0 });
   const [xAxisTickTop, setXAxisTickTop] = createSignal(0);
@@ -395,7 +406,9 @@ const SignalChart: Component<SignalChartProps> = (props) => {
       if (!plot || !containerRef) return;
       plot.setSize({ width: containerRef.clientWidth, height: containerRef.clientHeight });
       const { min, max } = plot.scales.x;
-      if (min != null && max != null && max > min) setPlotWindow({ min, max });
+      if (min != null && max != null && max > min) {
+        drawSeriesWindow(plot, historyForView(), visibleSignals(), { min, max });
+      }
       refreshYAxisLayout(plot);
     });
   };
@@ -786,15 +799,6 @@ const SignalChart: Component<SignalChartProps> = (props) => {
     setHasManualYOverrides(frozenYRanges.size > 0);
   };
 
-  const enableAutoYRanges = (u: uPlot, signals: ChartSignal[]) => {
-    frozenYRanges.clear();
-    setHasManualYOverrides(false);
-    for (const signal of signals) {
-      const scaleKey = `signal:${chartSignalKey(signal)}`;
-      if (u.scales[scaleKey]) u.scales[scaleKey].auto = () => true;
-    }
-  };
-
   const freezeYRanges = (u: uPlot, signals: ChartSignal[]) => {
     captureYRanges(u, signals);
     for (const signal of signals) {
@@ -807,27 +811,39 @@ const SignalChart: Component<SignalChartProps> = (props) => {
   };
 
   const autoFitYRanges = (u: uPlot, signals: ChartSignal[]) => {
-    enableAutoYRanges(u, signals);
-    if (u.data[0]?.length === 0) {
-      u.batch(() => {
-        for (const signal of signals) {
-          const scaleKey = `signal:${chartSignalKey(signal)}`;
-          const [min, max] = getAutoYAxisRange(Number.NaN, Number.NaN, signal.min, signal.max);
-          u.setScale(scaleKey, { min, max });
-        }
-      });
-      return;
-    }
-
     const xMin = u.scales.x.min;
     const xMax = u.scales.x.max;
+    const history = historyForView();
     const wasProgrammaticScaleChange = programmaticScaleChange;
     programmaticScaleChange = true;
+    frozenYRanges.clear();
     u.batch(() => {
-      u.setData(u.data, true);
-      if (xMin != null && xMax != null) u.setScale('x', { min: xMin, max: xMax });
+      for (const signal of signals) {
+        const key = chartSignalKey(signal);
+        const points = history[key] ?? [];
+        let dataMin = Number.POSITIVE_INFINITY;
+        let dataMax = Number.NEGATIVE_INFINITY;
+        if (xMin != null && xMax != null) {
+          for (let index = lowerBoundChartPoint(points, xMin); index < points.length; index++) {
+            const point = points[index];
+            if (point.timestamp > xMax) break;
+            dataMin = Math.min(dataMin, point.value);
+            dataMax = Math.max(dataMax, point.value);
+          }
+        }
+
+        const [min, max] = getAutoYAxisRange(dataMin, dataMax, signal.min, signal.max);
+        const scaleKey = `signal:${key}`;
+        if (u.scales[scaleKey]) u.scales[scaleKey].auto = () => false;
+        frozenYRanges.set(key, { min, max });
+        u.setScale(scaleKey, { min, max });
+      }
     });
     programmaticScaleChange = wasProgrammaticScaleChange;
+    setHasManualYOverrides(false);
+    if (xMin != null && xMax != null) {
+      drawSeriesWindow(u, history, signals, { min: xMin, max: xMax });
+    }
   };
 
   const toggleYAxisAutoFit = () => {
@@ -836,6 +852,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
     if (enabled) {
       frozenYRanges.clear();
       setHasManualYOverrides(false);
+      if (plot) autoFitYRanges(plot, visibleSignals());
     }
     setYAxisAutoFit(enabled);
     saveYAxisAutoFit(props.projectName, enabled);
@@ -867,6 +884,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
     const { left, top } = u.cursor;
     if (left == null || top == null) {
       setCursorCoordinates({ timestamp: null, value: null });
+      drawCursorPoints(u);
       return;
     }
 
@@ -881,6 +899,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
       timestamp: u.posToVal(left, 'x'),
       value: value !== undefined && Number.isFinite(value) ? value : null,
     });
+    drawCursorPoints(u);
   };
 
   const signalColorMap = createMemo(() => {
@@ -998,6 +1017,353 @@ const SignalChart: Component<SignalChartProps> = (props) => {
     return [timestamps, ...series];
   };
 
+  const ensureSeriesCanvas = (u: uPlot) => {
+    if (!seriesCanvas) {
+      seriesCanvas = document.createElement('canvas');
+      seriesCanvas.style.position = 'absolute';
+      seriesCanvas.style.inset = '0';
+      seriesCanvas.style.width = '100%';
+      seriesCanvas.style.height = '100%';
+      seriesCanvas.style.pointerEvents = 'none';
+      seriesCanvas.style.zIndex = '1';
+      seriesCanvasContext = seriesCanvas.getContext('2d');
+    }
+    if (!cursorPointCanvas) {
+      cursorPointCanvas = document.createElement('canvas');
+      cursorPointCanvas.style.position = 'absolute';
+      cursorPointCanvas.style.inset = '0';
+      cursorPointCanvas.style.width = '100%';
+      cursorPointCanvas.style.height = '100%';
+      cursorPointCanvas.style.pointerEvents = 'none';
+      cursorPointCanvas.style.zIndex = '2';
+      cursorPointContext = cursorPointCanvas.getContext('2d');
+    }
+
+    const shouldAttachCanvas = seriesCanvas.parentElement !== u.over;
+    if (shouldAttachCanvas) {
+      u.over.appendChild(seriesCanvas);
+      u.over.appendChild(cursorPointCanvas);
+    }
+
+    const pixelRatio = window.devicePixelRatio || 1;
+    const width = Math.max(1, Math.round(u.over.clientWidth * pixelRatio));
+    const height = Math.max(1, Math.round(u.over.clientHeight * pixelRatio));
+    const resized = seriesCanvas.width !== width || seriesCanvas.height !== height;
+    if (resized) {
+      seriesCanvas.width = width;
+      seriesCanvas.height = height;
+      cursorPointCanvas.width = width;
+      cursorPointCanvas.height = height;
+    }
+
+    if (shouldAttachCanvas) {
+      for (const cursor of u.over.querySelectorAll<HTMLElement>(
+        '.u-cursor-x, .u-cursor-y, .u-cursor-pt',
+      )) {
+        cursor.style.zIndex = '3';
+      }
+    }
+
+    seriesCanvasContext?.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
+    cursorPointContext?.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
+    return {
+      context: seriesCanvasContext,
+      width: u.over.clientWidth,
+      height: u.over.clientHeight,
+      pixelRatio,
+      resized,
+    };
+  };
+
+  const drawCursorPoints = (u: uPlot) => {
+    const canvasState = ensureSeriesCanvas(u);
+    const ctx = cursorPointContext;
+    if (!ctx) return;
+    ctx.clearRect(0, 0, canvasState.width, canvasState.height);
+
+    const cursorLeft = u.cursor.left;
+    const xMin = u.scales.x.min;
+    const xMax = u.scales.x.max;
+    if (cursorLeft == null || xMin == null || xMax == null) return;
+    const timestamp = u.posToVal(cursorLeft, 'x');
+    const history = historyForView();
+
+    visibleSignals().forEach((signal, signalIndex) => {
+      if (u.series[signalIndex + 1]?.show === false) return;
+      const points = history[chartSignalKey(signal)] ?? [];
+      if (points.length === 0) return;
+
+      const insertion = lowerBoundChartPoint(points, timestamp);
+      const before = points[insertion - 1];
+      const after = points[insertion];
+      const point = !before
+        ? after
+        : !after || timestamp - before.timestamp <= after.timestamp - timestamp
+          ? before
+          : after;
+      if (!point || point.timestamp < xMin || point.timestamp > xMax) return;
+
+      const x = u.valToPos(point.timestamp, 'x');
+      const y = u.valToPos(point.value, `signal:${chartSignalKey(signal)}`);
+      if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+      const color = signalColorMap().get(chartSignalKey(signal)) ?? '#888';
+      ctx.beginPath();
+      ctx.arc(x, y, 2.25, 0, Math.PI * 2);
+      ctx.fillStyle = `${color}33`;
+      ctx.fill();
+      ctx.strokeStyle = `${color}CC`;
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
+    });
+  };
+
+  const rememberRenderedHistory = (
+    history: Record<string, ChartDataPoint[]>,
+    signals: ChartSignal[],
+  ) => {
+    renderedHistoryState = new Map(signals.map((signal) => {
+      const points = history[chartSignalKey(signal)] ?? [];
+      const first = points[0];
+      const last = points[points.length - 1];
+      return [chartSignalKey(signal), {
+        length: points.length,
+        firstTimestamp: first?.timestamp ?? null,
+        lastTimestamp: last?.timestamp ?? null,
+        lastValue: last?.value ?? null,
+      }];
+    }));
+  };
+
+  const getAddedChartPoints = (
+    history: Record<string, ChartDataPoint[]>,
+    signals: ChartSignal[],
+  ) => {
+    const added = new Map<string, ChartDataPoint[]>();
+    let reset = renderedHistoryState.size !== signals.length;
+
+    for (const signal of signals) {
+      const key = chartSignalKey(signal);
+      const points = history[key] ?? [];
+      const previous = renderedHistoryState.get(key);
+      if (!previous) {
+        reset = true;
+        if (points.length > 0) added.set(key, points);
+        continue;
+      }
+
+      const firstTimestamp = points[0]?.timestamp ?? null;
+      const previousLast = points[previous.length - 1];
+      if (
+        points.length < previous.length
+        || firstTimestamp !== previous.firstTimestamp
+        || (previous.length > 0 && (
+          previousLast?.timestamp !== previous.lastTimestamp
+          || previousLast?.value !== previous.lastValue
+        ))
+      ) {
+        reset = true;
+      } else if (points.length > previous.length) {
+        added.set(key, points.slice(previous.length));
+      }
+    }
+
+    return { added, reset };
+  };
+
+  const drawSeriesRegion = (
+    u: uPlot,
+    history: Record<string, ChartDataPoint[]>,
+    signals: ChartSignal[],
+    range: { min: number; max: number },
+    left: number,
+  ) => {
+    const canvasState = ensureSeriesCanvas(u);
+    const ctx = canvasState.context;
+    if (!ctx || signals.length === 0 || range.max <= range.min) return;
+
+    const plotWidth = canvasState.width;
+    const plotHeight = canvasState.height;
+    const clippedLeft = Math.max(0, Math.min(plotWidth, left));
+    ctx.clearRect(clippedLeft, 0, plotWidth - clippedLeft, plotHeight);
+    if (clippedLeft >= plotWidth) return;
+
+    const data = buildChartData(
+      history,
+      signals,
+      range,
+      Math.max(1, Math.ceil(plotWidth - clippedLeft)),
+    );
+    const timestamps = data[0];
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(clippedLeft, 0, plotWidth - clippedLeft, plotHeight);
+    ctx.clip();
+
+    signals.forEach((signal, signalIndex) => {
+      if (u.series[signalIndex + 1]?.show === false) return;
+      const values = data[signalIndex + 1];
+      const color = signalColorMap().get(chartSignalKey(signal)) ?? '#888';
+      const scale = `signal:${chartSignalKey(signal)}`;
+      ctx.beginPath();
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 1.8;
+      ctx.lineJoin = 'round';
+      ctx.lineCap = 'round';
+      let hasPoint = false;
+
+      for (let index = 0; index < timestamps.length; index++) {
+        const value = values[index];
+        if (value == null) {
+          hasPoint = false;
+          continue;
+        }
+
+        const x = u.valToPos(timestamps[index], 'x');
+        const y = u.valToPos(value, scale);
+        if (!Number.isFinite(x) || !Number.isFinite(y)) {
+          hasPoint = false;
+          continue;
+        }
+        if (hasPoint) ctx.lineTo(x, y);
+        else ctx.moveTo(x, y);
+        hasPoint = true;
+      }
+      ctx.stroke();
+    });
+
+    ctx.restore();
+  };
+
+  const drawSeriesWindow = (
+    u: uPlot,
+    history: Record<string, ChartDataPoint[]>,
+    signals: ChartSignal[],
+    range: { min: number; max: number },
+  ) => {
+    ensureSeriesCanvas(u);
+    drawSeriesRegion(u, history, signals, range, 0);
+    renderedSeriesRange = range;
+    rememberRenderedHistory(history, signals);
+    drawCursorPoints(u);
+  };
+
+  const expandYAxisForNewPoints = (
+    u: uPlot,
+    signals: ChartSignal[],
+    added: Map<string, ChartDataPoint[]>,
+    range: { min: number; max: number },
+  ) => {
+    if (!yAxisAutoFit()) return false;
+    let expanded = false;
+    u.batch(() => {
+      for (const signal of signals) {
+        const key = chartSignalKey(signal);
+        const scaleKey = `signal:${key}`;
+        const scale = u.scales[scaleKey];
+        if (scale.min == null || scale.max == null) continue;
+
+        let dataMin = Number.POSITIVE_INFINITY;
+        let dataMax = Number.NEGATIVE_INFINITY;
+        for (const point of added.get(key) ?? []) {
+          if (point.timestamp < range.min || point.timestamp > range.max) continue;
+          dataMin = Math.min(dataMin, point.value);
+          dataMax = Math.max(dataMax, point.value);
+        }
+        if (!Number.isFinite(dataMin)) continue;
+        if (dataMin >= scale.min && dataMax <= scale.max) continue;
+
+        const currentSpan = Math.max(scale.max - scale.min, Number.EPSILON);
+        const headroom = currentSpan * 0.25;
+        const min = dataMin < scale.min ? dataMin - headroom : scale.min;
+        const max = dataMax > scale.max ? dataMax + headroom : scale.max;
+        scale.auto = () => false;
+        frozenYRanges.set(key, { min, max });
+        u.setScale(scaleKey, { min, max });
+        expanded = true;
+      }
+    });
+    return expanded;
+  };
+
+  const drawSeriesIncrement = (
+    u: uPlot,
+    history: Record<string, ChartDataPoint[]>,
+    signals: ChartSignal[],
+    range: { min: number; max: number },
+    added: Map<string, ChartDataPoint[]>,
+    reset: boolean,
+  ) => {
+    const previousRange = renderedSeriesRange;
+    const canvasState = ensureSeriesCanvas(u);
+    if (!canvasState.context) return;
+
+    if (
+      reset
+      || !previousRange
+      || !Number.isFinite(range.min - previousRange.min)
+      || range.min < previousRange.min
+      || range.max < previousRange.max
+      || Math.abs((range.max - range.min) - (previousRange.max - previousRange.min)) > 1e-6
+      || canvasState.resized
+    ) {
+      drawSeriesWindow(u, history, signals, range);
+      return;
+    }
+
+    const ctx = canvasState.context;
+    const pixelWidth = seriesCanvas!.width;
+    const pixelHeight = seriesCanvas!.height;
+    const delta = range.min - previousRange.min;
+    const shift = delta / (range.max - range.min) * pixelWidth;
+    let dirtyLeft = pixelWidth / canvasState.pixelRatio;
+    let dirtyMin = range.max;
+
+    if (shift > 0) {
+      if (shift >= pixelWidth) {
+        drawSeriesWindow(u, history, signals, range);
+        return;
+      }
+
+      ctx.save();
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.drawImage(
+        seriesCanvas!,
+        shift,
+        0,
+        pixelWidth - shift,
+        pixelHeight,
+        0,
+        0,
+        pixelWidth - shift,
+        pixelHeight,
+      );
+      ctx.clearRect(pixelWidth - shift, 0, shift, pixelHeight);
+      ctx.restore();
+      dirtyLeft = (pixelWidth - shift) / canvasState.pixelRatio;
+      dirtyMin = previousRange.max;
+    } else {
+      let firstAddedTimestamp = Number.POSITIVE_INFINITY;
+      for (const points of added.values()) {
+        for (const point of points) {
+          firstAddedTimestamp = Math.min(firstAddedTimestamp, point.timestamp);
+        }
+      }
+      if (!Number.isFinite(firstAddedTimestamp)) {
+        renderedSeriesRange = range;
+        rememberRenderedHistory(history, signals);
+        drawCursorPoints(u);
+        return;
+      }
+      dirtyMin = Math.max(range.min, firstAddedTimestamp);
+      dirtyLeft = u.valToPos(dirtyMin, 'x');
+    }
+
+    drawSeriesRegion(u, history, signals, { min: dirtyMin, max: range.max }, dirtyLeft);
+    renderedSeriesRange = range;
+    rememberRenderedHistory(history, signals);
+    drawCursorPoints(u);
+  };
+
   const setPlotWindow = (
     range: { min: number; max: number },
     history = historyForView(),
@@ -1007,11 +1373,9 @@ const SignalChart: Component<SignalChartProps> = (props) => {
     if (!activePlot) return;
     const wasProgrammaticScaleChange = programmaticScaleChange;
     programmaticScaleChange = true;
-    activePlot.batch(() => {
-      activePlot.setData(buildChartData(history, signals, range, activePlot.bbox.width), true);
-      activePlot.setScale('x', range);
-    });
+    activePlot.setScale('x', range);
     programmaticScaleChange = wasProgrammaticScaleChange;
+    drawSeriesWindow(activePlot, history, signals, range);
   };
 
   const dataPointCount = createMemo(() => {
@@ -1222,7 +1586,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
         show: true,
         drag: { x: false, y: false },
         points: {
-          show: true,
+          show: false,
           size: 4.5,
           width: 1.2,
           stroke: (_u, seriesIdx) =>
@@ -1243,6 +1607,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
             scale: `signal:${chartSignalKey(signal)}`,
             stroke: color,
             width: 1.8,
+            paths: () => null,
             points: { show: false },
             spanGaps: false,
             value: (_self: uPlot, rawValue: number | null) =>
@@ -1255,6 +1620,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
           hooks: {
             init: (u: uPlot) => {
               u.over.style.overflow = 'hidden';
+              ensureSeriesCanvas(u);
               const legendEl = u.root.querySelector('.u-legend');
               if (legendEl) {
                 (legendEl as HTMLElement).style.padding = '2px 8px';
@@ -1270,6 +1636,12 @@ const SignalChart: Component<SignalChartProps> = (props) => {
             setScale: (_u: uPlot, key: string) => {
               if (key === 'x' && !programmaticScaleChange) setXAxisFollowingLatest(false);
               refreshYAxisLayout(_u);
+            },
+            setSeries: (u: uPlot) => {
+              const { min, max } = u.scales.x;
+              if (min != null && max != null && max > min) {
+                drawSeriesWindow(u, historyForView(), visibleSignals(), { min, max });
+              }
             },
             draw: (u: uPlot) => refreshYAxisLayout(u),
           },
@@ -1577,6 +1949,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
           programmaticScaleChange = false;
           if (autoFitEnabled) autoFitYRanges(plot, sigs);
           else freezeYRanges(plot, sigs);
+          drawSeriesWindow(plot, history, sigs, initialRange);
         }
       });
     });
@@ -1594,7 +1967,6 @@ const SignalChart: Component<SignalChartProps> = (props) => {
         const previousMax = activePlot.scales.x.max;
         const bounds = getChartDataBounds(history, signals);
         const hasData = bounds !== null;
-        if (hasData && yAxisAutoFit()) enableAutoYRanges(activePlot, signals);
         let range = followingLatest && bounds
           ? getFollowRangeFromBounds(bounds, xAxisFollowSpan)
           : previousMin != null && previousMax != null
@@ -1607,12 +1979,16 @@ const SignalChart: Component<SignalChartProps> = (props) => {
         }
         if (!range) return;
 
+        const { added, reset } = getAddedChartPoints(history, signals);
+        const yExpanded = expandYAxisForNewPoints(activePlot, signals, added, range);
         programmaticScaleChange = true;
         activePlot.batch(() => {
-          activePlot.setData(buildChartData(history, signals, range, activePlot.bbox.width), true);
-          activePlot.setScale('x', range);
+          if (previousMin !== range.min || previousMax !== range.max) {
+            activePlot.setScale('x', range);
+          }
         });
         programmaticScaleChange = false;
+        drawSeriesIncrement(activePlot, history, signals, range, added, reset || yExpanded);
       });
     });
 
@@ -1634,6 +2010,12 @@ const SignalChart: Component<SignalChartProps> = (props) => {
       document.removeEventListener('mousedown', closeTimeMenu);
       document.removeEventListener('keydown', onTimeMenuKeyDown);
       clearPlot();
+      seriesCanvas = null;
+      seriesCanvasContext = null;
+      cursorPointCanvas = null;
+      cursorPointContext = null;
+      renderedSeriesRange = null;
+      renderedHistoryState.clear();
     });
   });
 
