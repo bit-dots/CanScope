@@ -2025,6 +2025,11 @@ const SignalChart: Component<SignalChartProps> = (props) => {
         programmaticScaleChange = true;
         plot.setScale(scaleKey, { min: nextMin, max: nextMax });
         programmaticScaleChange = false;
+        const range = activeXAxisRange ?? {
+          min: plot.scales.x.min ?? 0,
+          max: plot.scales.x.max ?? DEFAULT_X_AXIS_WINDOW_SECONDS,
+        };
+        drawSeriesWindow(plot, historyForView(), visibleSignals(), range);
         event.preventDefault();
         return;
       }
