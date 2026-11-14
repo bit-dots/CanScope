@@ -42,11 +42,20 @@ impl Dbc {
             .map(|&idx| &self.messages[idx])
     }
 
-    pub fn merge_messages(&mut self, other: &Self, override_existing: bool) {
+    pub fn merge_messages(&mut self, other: &Self, override_existing: bool) -> usize {
+        let mut conflict_count = 0;
         for message in &other.messages {
             let key = (message.can_id, message.is_extended);
             if let Some(&index) = self.message_index.get(&key) {
-                if override_existing {
+                let existing = &self.messages[index];
+                let existing_signal_count = existing.signals.len();
+                let incoming_signal_count = message.signals.len();
+                if existing != message && existing_signal_count == incoming_signal_count {
+                    conflict_count += 1;
+                }
+                if incoming_signal_count > existing_signal_count
+                    || (incoming_signal_count == existing_signal_count && override_existing)
+                {
                     self.messages[index] = message.clone();
                 }
             } else {
@@ -54,6 +63,7 @@ impl Dbc {
                 self.messages.push(message.clone());
             }
         }
+        conflict_count
     }
 }
 
@@ -419,7 +429,7 @@ VAL_ 2147483904 Signal 2 "extended";
         .unwrap();
 
         let mut later_wins = first.clone();
-        later_wins.merge_messages(&later, true);
+        assert_eq!(later_wins.merge_messages(&later, true), 1);
         assert_eq!(later_wins.messages.len(), 2);
         assert_eq!(
             later_wins.get_message_for_frame(256, false).unwrap().name,
@@ -431,7 +441,7 @@ VAL_ 2147483904 Signal 2 "extended";
         );
 
         let mut first_wins = first;
-        first_wins.merge_messages(&later, false);
+        assert_eq!(first_wins.merge_messages(&later, false), 1);
         assert_eq!(
             first_wins.get_message_for_frame(256, false).unwrap().name,
             "First"
@@ -439,6 +449,61 @@ VAL_ 2147483904 Signal 2 "extended";
         assert_eq!(
             first_wins.get_message_for_frame(256, true).unwrap().name,
             "Extended"
+        );
+    }
+
+    #[test]
+    fn merge_messages_prefers_the_definition_with_more_signals() {
+        let generic = parse_dbc(&write_temp_dbc(
+            "merge_generic",
+            "BO_ 1208 DKM_Log_4B8: 64 ECU\n SG_ DKM_Log1 : 7|64@0+ (1,0) [0|18446744073709551615] \"\" ECU\n",
+        ))
+        .unwrap();
+        let detailed = parse_dbc(&write_temp_dbc(
+            "merge_detailed",
+            "BO_ 1208 DKM_0x4B8: 64 ECU\n SG_ x4B8_FOB2_Battery : 0|8@1+ (1,0) [0|255] \"\" ECU\n SG_ x4B8_FOB1_Battery : 8|8@1+ (1,0) [0|255] \"\" ECU\n",
+        ))
+        .unwrap();
+
+        let mut generic_first = generic.clone();
+        assert_eq!(generic_first.merge_messages(&detailed, false), 0);
+        assert_eq!(
+            generic_first
+                .get_message_for_frame(1208, false)
+                .unwrap()
+                .name,
+            "DKM_0x4B8"
+        );
+
+        let mut detailed_first = detailed;
+        assert_eq!(detailed_first.merge_messages(&generic, true), 0);
+        assert_eq!(
+            detailed_first
+                .get_message_for_frame(1208, false)
+                .unwrap()
+                .name,
+            "DKM_0x4B8"
+        );
+    }
+
+    #[test]
+    fn merge_messages_prefers_a_signal_definition_over_an_empty_message() {
+        let empty = parse_dbc(&write_temp_dbc(
+            "merge_empty",
+            "BO_ 256 Placeholder: 8 ECU\n",
+        ))
+        .unwrap();
+        let detailed = parse_dbc(&write_temp_dbc(
+            "merge_nonempty",
+            "BO_ 256 Detailed: 8 ECU\n SG_ Signal : 0|8@1+ (1,0) [0|255] \"\" ECU\n",
+        ))
+        .unwrap();
+
+        let mut merged = empty;
+        assert_eq!(merged.merge_messages(&detailed, false), 0);
+        assert_eq!(
+            merged.get_message_for_frame(256, false).unwrap().name,
+            "Detailed"
         );
     }
 

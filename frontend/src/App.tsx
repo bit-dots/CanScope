@@ -1206,6 +1206,17 @@ function App() {
     setShowDatabaseManager(true);
   };
 
+  const reportDbcMergeConflicts = (count: number) => {
+    if (count === 0) return;
+    recordRuntimeEvent(
+      'warning',
+      'DBC配置',
+      '存在无法自动判定优先级的报文定义冲突',
+      `${count} 个冲突报文已按当前 FirstWins/LastWins 策略处理。`,
+      true,
+    );
+  };
+
   const handleApplyChannelConfig = async (
     channelIds: number[],
     disabledChannelIds: number[],
@@ -1215,11 +1226,15 @@ function App() {
     if (playbackState() !== 'stopped') {
       throw new Error('必须先停止回放，才能修改通道或 DBC 配置。');
     }
-    await invoke('reload_all_dbc', {
-      bindings: dbcBindings,
-      conflictPolicy: dbcConflictPolicy,
-      disabledChannelIds,
-    });
+    const result = await invoke<{ loadedCount: number; ambiguousConflictCount: number }>(
+      'reload_all_dbc',
+      {
+        bindings: dbcBindings,
+        conflictPolicy: dbcConflictPolicy,
+        disabledChannelIds,
+      },
+    );
+    reportDbcMergeConflicts(result.ambiguousConflictCount);
     const tree: DbcTreeInfo | null = await invoke('get_dbc_info');
     await invoke('update_project_state', {
       channelIds,
@@ -1253,11 +1268,15 @@ function App() {
       entries.filter((entry) => entry.type === 'dbc').map((entry) => entry.path),
     )];
     try {
-      await invoke('reload_all_dbc', {
-        bindings,
-        conflictPolicy: project()?.dbcConflictPolicy ?? 'lastWins',
-        disabledChannelIds: project()?.disabledChannelIds ?? [],
-      });
+      const result = await invoke<{ loadedCount: number; ambiguousConflictCount: number }>(
+        'reload_all_dbc',
+        {
+          bindings,
+          conflictPolicy: project()?.dbcConflictPolicy ?? 'lastWins',
+          disabledChannelIds: project()?.disabledChannelIds ?? [],
+        },
+      );
+      reportDbcMergeConflicts(result.ambiguousConflictCount);
       const tree: DbcTreeInfo | null = await invoke('get_dbc_info');
       setDbcTree(tree);
       const channelIds = [...new Set([

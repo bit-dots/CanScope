@@ -104,6 +104,13 @@ enum DbcConflictPolicy {
     FirstWins,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DbcReloadResult {
+    loaded_count: usize,
+    ambiguous_conflict_count: usize,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SourceChannelMapping {
@@ -722,7 +729,7 @@ fn reload_all_dbc(
     conflict_policy: DbcConflictPolicy,
     disabled_channel_ids: Vec<u8>,
     state: State<AppState>,
-) -> Result<String, String> {
+) -> Result<DbcReloadResult, String> {
     if disabled_channel_ids
         .iter()
         .any(|channel_id| *channel_id >= 16)
@@ -733,6 +740,7 @@ fn reload_all_dbc(
 
     let mut new_map: HashMap<u8, Dbc> = HashMap::new();
     let mut loaded = 0usize;
+    let mut ambiguous_conflict_count = 0usize;
     let mut failed = Vec::new();
 
     for binding in &bindings {
@@ -742,7 +750,8 @@ fn reload_all_dbc(
         match canscope_dbc::parse_dbc(&PathBuf::from(&binding.path)) {
             Ok(dbc) => {
                 if let Some(existing) = new_map.get_mut(&binding.bus_id) {
-                    existing.merge_messages(&dbc, conflict_policy == DbcConflictPolicy::LastWins);
+                    ambiguous_conflict_count += existing
+                        .merge_messages(&dbc, conflict_policy == DbcConflictPolicy::LastWins);
                 } else {
                     new_map.insert(binding.bus_id, dbc);
                 }
@@ -772,7 +781,10 @@ fn reload_all_dbc(
     }
     let mut dbc_map = state.dbc_map.lock().map_err(|e| e.to_string())?;
     *dbc_map = new_map;
-    Ok(format!("Loaded {} DBC file(s)", loaded))
+    Ok(DbcReloadResult {
+        loaded_count: loaded,
+        ambiguous_conflict_count,
+    })
 }
 
 #[tauri::command]
