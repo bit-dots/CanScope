@@ -2155,18 +2155,12 @@ const SignalChart: Component<SignalChartProps> = (props) => {
       if (Math.abs(deltaX) < 1) return;
 
       const wasViewPaused = viewPaused();
-      const panHistory = wasViewPaused
-        ? historyForView()
-        : captureChartHistorySnapshot(props.history);
-      const bounds = getChartDataBounds(panHistory);
+      const currentHistory = wasViewPaused ? historyForView() : props.history;
+      const bounds = getChartDataBounds(currentHistory);
       if (!bounds) return;
       const dataSpan = bounds.max - bounds.min;
       const viewSpan = xPanStartMax - xPanStartMin;
       if (dataSpan <= 0 || viewSpan <= 0) return;
-
-      if (!wasViewPaused) setPausedHistory(panHistory);
-      setXAxisFollowingLatest(false);
-      setIsPanningXAxis(true);
 
       const requestedMin = xPanStartMin - deltaX / plot.bbox.width * viewSpan;
       const min = viewSpan >= dataSpan
@@ -2178,6 +2172,9 @@ const SignalChart: Component<SignalChartProps> = (props) => {
         return;
       }
 
+      if (!wasViewPaused) setPausedHistory(captureChartHistorySnapshot(props.history));
+      setXAxisFollowingLatest(false);
+      setIsPanningXAxis(true);
       scheduleXAxisPanRedraw({ min, max });
       event.preventDefault();
     };
