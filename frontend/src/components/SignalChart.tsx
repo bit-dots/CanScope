@@ -2444,7 +2444,6 @@ const SignalChart: Component<SignalChartProps> = (props) => {
                   const key = chartSignalKey(s);
                   const hidden = !s.visible;
                   const isSelected = key === selectedKey();
-                  const lv = latestValues().get(key);
                   const color = signalColorMap().get(key);
                   const hasRange = s.min != null && s.max != null;
                   return (
@@ -2477,7 +2476,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
                       </div>
                       <div class="signal-chart__sig-row-bottom">
                         <span class="signal-chart__sig-value">
-                          {lv ? lv.value.toFixed(3) : '\u2014'}
+                          {latestValues().get(key)?.value.toFixed(3) ?? '\u2014'}
                         </span>
                         <span class="signal-chart__sig-unit">{s.unit || ''}</span>
                         {hasRange && (
