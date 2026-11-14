@@ -267,6 +267,14 @@ const SignalChart: Component<SignalChartProps> = (props) => {
   let seriesCanvasContext: CanvasRenderingContext2D | null = null;
   let cursorPointCanvas: HTMLCanvasElement | null = null;
   let cursorPointContext: CanvasRenderingContext2D | null = null;
+  let xAxisViewport: HTMLDivElement | null = null;
+  let xAxisCanvas: HTMLCanvasElement | null = null;
+  let xAxisCanvasContext: CanvasRenderingContext2D | null = null;
+  let activeXAxisRange: { min: number; max: number } | null = null;
+  let canvasTimeOrigin = 0;
+  let canvasTimeSpan = DEFAULT_X_AXIS_WINDOW_SECONDS;
+  let canvasOffset = 0;
+  let canvasViewportWidth = 0;
   let renderedSeriesRange: { min: number; max: number } | null = null;
   let renderedHistoryState = new Map<string, {
     length: number;
@@ -276,14 +284,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
   }>();
   const [plotArea, setPlotArea] = createSignal({ top: 0, height: 0 });
   const [xAxisContext, setXAxisContext] = createSignal({ text: '', left: 0, top: 0 });
-  const [xAxisTickTop, setXAxisTickTop] = createSignal(0);
   const [xAxisUnit, setXAxisUnit] = createSignal('');
-  const [xAxisBoundaryTicks, setXAxisBoundaryTicks] = createSignal<
-    Array<{ timestamp: number; label: string }>
-  >([]);
-  const [xAxisBoundaries, setXAxisBoundaries] = createSignal<
-    Array<{ left: number; label: string }>
-  >([]);
   const [axisRanges, setAxisRanges] = createSignal<Record<string, { min: number; max: number }>>({});
   let xAxisIncrement = 0;
 
@@ -405,9 +406,16 @@ const SignalChart: Component<SignalChartProps> = (props) => {
       plotResizeFrame = undefined;
       if (!plot || !containerRef) return;
       plot.setSize({ width: containerRef.clientWidth, height: containerRef.clientHeight });
-      const { min, max } = plot.scales.x;
-      if (min != null && max != null && max > min) {
-        drawSeriesWindow(plot, historyForView(), visibleSignals(), { min, max });
+      const currentRange = activeXAxisRange ?? {
+        min: plot.scales.x.min ?? 0,
+        max: plot.scales.x.max ?? DEFAULT_X_AXIS_WINDOW_SECONDS,
+      };
+      const range = xAxisFollowingLatest()
+        ? getFollowRange(historyForView(), xAxisFollowSpan) ?? currentRange
+        : currentRange;
+      if (range.max > range.min) {
+        plot.setScale('x', range);
+        drawSeriesWindow(plot, historyForView(), visibleSignals(), range);
       }
       refreshYAxisLayout(plot);
     });
@@ -699,15 +707,17 @@ const SignalChart: Component<SignalChartProps> = (props) => {
     return width;
   };
 
-  const refreshXAxisContext = (u: uPlot) => {
+  const refreshXAxisContext = (
+    u: uPlot,
+    range: { min: number; max: number } | null = null,
+  ) => {
     const containerRect = containerRef.getBoundingClientRect();
     const overRect = u.over.getBoundingClientRect();
     const legendRect = u.root.querySelector('.u-legend')?.getBoundingClientRect();
     const axisBottom = legendRect?.top ?? u.root.getBoundingClientRect().bottom;
     const left = overRect.left - containerRect.left;
     const top = (overRect.bottom + axisBottom) / 2 - containerRect.top - 6;
-    const tickTop = overRect.bottom - containerRect.top + X_AXIS_TICK_SIZE + X_AXIS_TICK_GAP;
-    const min = u.scales.x.min;
+    const min = range?.min ?? activeXAxisRange?.min ?? u.scales.x.min;
     const text = min != null && xAxisIncrement > 0
       ? formatRelativeContext(min, xAxisIncrement)
       : '';
@@ -716,22 +726,6 @@ const SignalChart: Component<SignalChartProps> = (props) => {
       previous.text === text && Math.abs(previous.left - left) < 0.5 && Math.abs(previous.top - top) < 0.5
         ? previous
         : { text, left, top },
-    );
-    setXAxisTickTop((previous) => Math.abs(previous - tickTop) < 0.5 ? previous : tickTop);
-
-    const boundaries = xAxisBoundaryTicks().map((boundary) => ({
-      left: left + u.valToPos(boundary.timestamp, 'x'),
-      label: boundary.label,
-    }));
-
-    setXAxisBoundaries((previous) =>
-      previous.length === boundaries.length
-        && boundaries.every((boundary, index) =>
-          previous[index].label === boundary.label
-          && Math.abs(previous[index].left - boundary.left) < 0.5,
-        )
-        ? previous
-        : boundaries,
     );
   };
 
@@ -755,7 +749,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
     setTimeFormat(format);
     saveTimeFormat(props.projectName, format);
     setIsTimeMenuOpen(false);
-    plot?.redraw();
+    if (plot) redrawChartWindow(plot);
   };
 
   const toggleGrid = () => {
@@ -811,8 +805,8 @@ const SignalChart: Component<SignalChartProps> = (props) => {
   };
 
   const autoFitYRanges = (u: uPlot, signals: ChartSignal[]) => {
-    const xMin = u.scales.x.min;
-    const xMax = u.scales.x.max;
+    const xMin = activeXAxisRange?.min ?? u.scales.x.min;
+    const xMax = activeXAxisRange?.max ?? u.scales.x.max;
     const history = historyForView();
     const wasProgrammaticScaleChange = programmaticScaleChange;
     programmaticScaleChange = true;
@@ -869,8 +863,8 @@ const SignalChart: Component<SignalChartProps> = (props) => {
     const bounds = getChartDataBounds(history, signals);
     if (!bounds) return;
 
-    const currentMin = plot.scales.x.min;
-    const currentMax = plot.scales.x.max;
+    const currentMin = activeXAxisRange?.min ?? plot.scales.x.min;
+    const currentMax = activeXAxisRange?.max ?? plot.scales.x.max;
     if (currentMin != null && currentMax != null && currentMax > currentMin) {
       xAxisFollowSpan = currentMax - currentMin;
     }
@@ -896,7 +890,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
       ? u.posToVal(top, scale)
       : null;
     setCursorCoordinates({
-      timestamp: u.posToVal(left, 'x'),
+      timestamp: timestampAtPlotX(u, left),
       value: value !== undefined && Number.isFinite(value) ? value : null,
     });
     drawCursorPoints(u);
@@ -1021,8 +1015,8 @@ const SignalChart: Component<SignalChartProps> = (props) => {
     if (!seriesCanvas) {
       seriesCanvas = document.createElement('canvas');
       seriesCanvas.style.position = 'absolute';
-      seriesCanvas.style.inset = '0';
-      seriesCanvas.style.width = '100%';
+      seriesCanvas.style.left = '0';
+      seriesCanvas.style.top = '0';
       seriesCanvas.style.height = '100%';
       seriesCanvas.style.pointerEvents = 'none';
       seriesCanvas.style.zIndex = '1';
@@ -1038,6 +1032,22 @@ const SignalChart: Component<SignalChartProps> = (props) => {
       cursorPointCanvas.style.zIndex = '2';
       cursorPointContext = cursorPointCanvas.getContext('2d');
     }
+    if (!xAxisViewport) {
+      xAxisViewport = document.createElement('div');
+      xAxisViewport.style.position = 'absolute';
+      xAxisViewport.style.overflow = 'hidden';
+      xAxisViewport.style.pointerEvents = 'none';
+      xAxisViewport.style.zIndex = '2';
+      xAxisViewport.style.background = 'var(--bg-primary)';
+      xAxisCanvas = document.createElement('canvas');
+      xAxisCanvas.style.position = 'absolute';
+      xAxisCanvas.style.left = '0';
+      xAxisCanvas.style.top = '0';
+      xAxisCanvas.style.pointerEvents = 'none';
+      xAxisCanvasContext = xAxisCanvas.getContext('2d');
+      xAxisViewport.appendChild(xAxisCanvas);
+      containerRef.appendChild(xAxisViewport);
+    }
 
     const shouldAttachCanvas = seriesCanvas.parentElement !== u.over;
     if (shouldAttachCanvas) {
@@ -1046,15 +1056,39 @@ const SignalChart: Component<SignalChartProps> = (props) => {
     }
 
     const pixelRatio = window.devicePixelRatio || 1;
-    const width = Math.max(1, Math.round(u.over.clientWidth * pixelRatio));
-    const height = Math.max(1, Math.round(u.over.clientHeight * pixelRatio));
-    const resized = seriesCanvas.width !== width || seriesCanvas.height !== height;
+    const width = Math.max(1, u.over.clientWidth);
+    const height = Math.max(1, u.over.clientHeight);
+    const backingWidth = Math.max(1, Math.round(width * 2 * pixelRatio));
+    const backingHeight = Math.max(1, Math.round(height * pixelRatio));
+    const overRect = u.over.getBoundingClientRect();
+    const containerRect = containerRef.getBoundingClientRect();
+    const legendRect = u.root.querySelector('.u-legend')?.getBoundingClientRect();
+    const axisBottom = legendRect?.top ?? u.root.getBoundingClientRect().bottom;
+    const axisHeight = Math.max(1, axisBottom - overRect.bottom);
+    const axisBackingHeight = Math.max(1, Math.round(axisHeight * pixelRatio));
+    const resized = seriesCanvas.width !== backingWidth
+      || seriesCanvas.height !== backingHeight
+      || xAxisCanvas!.width !== backingWidth
+      || xAxisCanvas!.height !== axisBackingHeight
+      || cursorPointCanvas.width !== Math.round(width * pixelRatio)
+      || cursorPointCanvas.height !== backingHeight;
     if (resized) {
-      seriesCanvas.width = width;
-      seriesCanvas.height = height;
-      cursorPointCanvas.width = width;
-      cursorPointCanvas.height = height;
+      seriesCanvas.width = backingWidth;
+      seriesCanvas.height = backingHeight;
+      xAxisCanvas!.width = backingWidth;
+      xAxisCanvas!.height = axisBackingHeight;
+      cursorPointCanvas.width = Math.round(width * pixelRatio);
+      cursorPointCanvas.height = backingHeight;
     }
+    seriesCanvas.style.width = `${width * 2}px`;
+    seriesCanvas.style.transform = `translate3d(${-canvasOffset}px, 0, 0)`;
+    xAxisCanvas!.style.width = `${width * 2}px`;
+    xAxisCanvas!.style.height = `${axisHeight}px`;
+    xAxisCanvas!.style.transform = `translate3d(${-canvasOffset}px, 0, 0)`;
+    xAxisViewport!.style.left = `${overRect.left - containerRect.left}px`;
+    xAxisViewport!.style.top = `${overRect.bottom - containerRect.top}px`;
+    xAxisViewport!.style.width = `${width}px`;
+    xAxisViewport!.style.height = `${axisHeight}px`;
 
     if (shouldAttachCanvas) {
       for (const cursor of u.over.querySelectorAll<HTMLElement>(
@@ -1063,13 +1097,16 @@ const SignalChart: Component<SignalChartProps> = (props) => {
         cursor.style.zIndex = '3';
       }
     }
+    xAxisViewport!.style.display = '';
 
     seriesCanvasContext?.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
     cursorPointContext?.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
+    xAxisCanvasContext?.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
     return {
       context: seriesCanvasContext,
-      width: u.over.clientWidth,
-      height: u.over.clientHeight,
+      width,
+      height,
+      axisHeight,
       pixelRatio,
       resized,
     };
@@ -1082,10 +1119,9 @@ const SignalChart: Component<SignalChartProps> = (props) => {
     ctx.clearRect(0, 0, canvasState.width, canvasState.height);
 
     const cursorLeft = u.cursor.left;
-    const xMin = u.scales.x.min;
-    const xMax = u.scales.x.max;
-    if (cursorLeft == null || xMin == null || xMax == null) return;
-    const timestamp = u.posToVal(cursorLeft, 'x');
+    const range = activeXAxisRange;
+    if (cursorLeft == null || !range || range.max <= range.min) return;
+    const timestamp = timestampAtPlotX(u, cursorLeft);
     const history = historyForView();
 
     visibleSignals().forEach((signal, signalIndex) => {
@@ -1101,9 +1137,9 @@ const SignalChart: Component<SignalChartProps> = (props) => {
         : !after || timestamp - before.timestamp <= after.timestamp - timestamp
           ? before
           : after;
-      if (!point || point.timestamp < xMin || point.timestamp > xMax) return;
+      if (!point || point.timestamp < range.min || point.timestamp > range.max) return;
 
-      const x = u.valToPos(point.timestamp, 'x');
+      const x = (point.timestamp - range.min) / (range.max - range.min) * canvasState.width;
       const y = u.valToPos(point.value, `signal:${chartSignalKey(signal)}`);
       if (!Number.isFinite(x) || !Number.isFinite(y)) return;
       const color = signalColorMap().get(chartSignalKey(signal)) ?? '#888';
@@ -1115,6 +1151,158 @@ const SignalChart: Component<SignalChartProps> = (props) => {
       ctx.lineWidth = 1.2;
       ctx.stroke();
     });
+  };
+
+  const timestampToCanvasX = (timestamp: number) =>
+    ((timestamp - canvasTimeOrigin) / canvasTimeSpan) * canvasViewportWidth;
+
+  const timestampAtPlotX = (u: uPlot, x: number) => {
+    const range = activeXAxisRange ?? {
+      min: u.scales.x.min ?? 0,
+      max: u.scales.x.max ?? DEFAULT_X_AXIS_WINDOW_SECONDS,
+    };
+    return range.min + x / Math.max(1, u.over.clientWidth) * (range.max - range.min);
+  };
+
+  const setCanvasOffset = (offset: number) => {
+    canvasOffset = offset;
+    if (seriesCanvas) seriesCanvas.style.transform = `translate3d(${-offset}px, 0, 0)`;
+    if (xAxisCanvas) xAxisCanvas.style.transform = `translate3d(${-offset}px, 0, 0)`;
+  };
+
+  const getXAxisStep = (span: number, width: number) => {
+    const targetIncrement = span * X_AXIS_MIN_LABEL_SPACE / Math.max(1, width);
+    return TIME_AXIS_INCREMENTS.find((value) => value >= targetIncrement)
+      ?? TIME_AXIS_INCREMENTS[TIME_AXIS_INCREMENTS.length - 1];
+  };
+
+  const drawXAxisBufferSegment = (
+    u: uPlot,
+    startX: number,
+    endX: number,
+  ) => {
+    const ctx = xAxisCanvasContext;
+    if (!ctx || !xAxisCanvas) return [];
+    const canvasState = ensureSeriesCanvas(u);
+    const span = canvasTimeSpan;
+    if (span <= 0 || endX <= startX) return [];
+
+    const timeStart = canvasTimeOrigin + startX / canvasState.width * span;
+    const timeEnd = canvasTimeOrigin + endX / canvasState.width * span;
+    const step = xAxisIncrement || getXAxisStep(span, canvasState.width);
+    const precision = getTimePrecision(step);
+    const firstTick = Number((Math.ceil(timeStart / step - 1e-10) * step).toFixed(precision));
+    const tickCount = Math.min(256, Math.ceil((timeEnd - firstTick) / step) + 1);
+    const ticks = Array.from({ length: Math.max(0, tickCount) }, (_, index) =>
+      Number((firstTick + index * step).toFixed(precision)),
+    ).filter((timestamp) => timestamp <= timeEnd + step * 1e-9);
+    const labels = formatXAxisTicks(ticks, step);
+    const boundaries: Array<{ index: number; label: string; left: number; right: number }> = [];
+    let previousTimestamp = ticks.length > 0 ? ticks[0] - step : timeStart;
+    let previousContext = formatRelativeContext(previousTimestamp, step);
+
+    ticks.forEach((timestamp, index) => {
+      const context = formatRelativeContext(timestamp, step);
+      if (context && previousContext && context !== previousContext) {
+        const label = formatXAxisBoundaryLabel(timestamp, previousTimestamp, step);
+        if (label) {
+          const position = timestampToCanvasX(timestamp);
+          const textWidth = measureXAxisText(u, label) + 10;
+          boundaries.push({
+            index,
+            label,
+            left: position - textWidth / 2,
+            right: position + textWidth / 2,
+          });
+        }
+      }
+      previousTimestamp = timestamp;
+      previousContext = context;
+    });
+
+    const fill = getComputedStyle(containerRef).getPropertyValue('--bg-primary').trim() || '#111';
+    const textColor = getComputedStyle(containerRef).getPropertyValue('--text-secondary').trim() || '#aaa';
+    const top = 0;
+    const labelBaseline = X_AXIS_TICK_SIZE + X_AXIS_TICK_GAP + 10;
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(startX, 0, endX - startX, canvasState.axisHeight);
+    ctx.clip();
+    ctx.clearRect(startX, 0, endX - startX, canvasState.axisHeight);
+    ctx.fillStyle = fill;
+    ctx.fillRect(startX, 0, endX - startX, canvasState.axisHeight);
+    ctx.strokeStyle = '#666';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(startX, top + 0.5);
+    ctx.lineTo(endX, top + 0.5);
+    for (const timestamp of ticks) {
+      const x = timestampToCanvasX(timestamp);
+      ctx.moveTo(x, top);
+      ctx.lineTo(x, top + X_AXIS_TICK_SIZE);
+    }
+    ctx.stroke();
+
+    const boundaryIntervals = boundaries.map(({ index, label, left, right }) => ({
+      index,
+      label,
+      left,
+      right,
+    }));
+    ctx.font = '10px "JetBrains Mono", monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'alphabetic';
+    ctx.fillStyle = textColor;
+    ticks.forEach((timestamp, index) => {
+      const label = labels[index];
+      if (!label) return;
+      const x = timestampToCanvasX(timestamp);
+      const halfWidth = ctx.measureText(label).width / 2;
+      const overlapsBoundary = boundaryIntervals.some((boundary) =>
+        x + halfWidth > boundary.left - 4 && x - halfWidth < boundary.right + 4,
+      );
+      if (!overlapsBoundary) ctx.fillText(label, x, labelBaseline);
+    });
+
+    for (const boundary of boundaryIntervals) {
+      const x = (boundary.left + boundary.right) / 2;
+      const textWidth = ctx.measureText(boundary.label).width;
+      ctx.fillStyle = fill;
+      ctx.fillRect(x - textWidth / 2 - 3, labelBaseline - 10, textWidth + 6, 12);
+      ctx.fillStyle = textColor;
+      ctx.fillText(boundary.label, x, labelBaseline);
+    }
+    ctx.restore();
+    return ticks;
+  };
+
+  const drawVerticalGridSegment = (
+    u: uPlot,
+    ticks: number[],
+    startX: number,
+    endX: number,
+  ) => {
+    const ctx = seriesCanvasContext;
+    if (!ctx || !seriesCanvas) return;
+    const canvasState = ensureSeriesCanvas(u);
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(startX, 0, endX - startX, canvasState.height);
+    ctx.clip();
+    if (gridEnabled()) {
+      ctx.strokeStyle = 'rgba(161, 168, 165, 0.22)';
+      ctx.lineWidth = 0.7;
+      ctx.setLineDash([3, 3]);
+      ctx.beginPath();
+      for (const timestamp of ticks) {
+        const x = timestampToCanvasX(timestamp);
+        ctx.moveTo(x, 0);
+        ctx.lineTo(x, canvasState.height);
+      }
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+    ctx.restore();
   };
 
   const rememberRenderedHistory = (
@@ -1170,33 +1358,26 @@ const SignalChart: Component<SignalChartProps> = (props) => {
     return { added, reset };
   };
 
-  const drawSeriesRegion = (
+  const drawSeriesWindowData = (
     u: uPlot,
     history: Record<string, ChartDataPoint[]>,
     signals: ChartSignal[],
     range: { min: number; max: number },
-    left: number,
   ) => {
     const canvasState = ensureSeriesCanvas(u);
     const ctx = canvasState.context;
     if (!ctx || signals.length === 0 || range.max <= range.min) return;
 
-    const plotWidth = canvasState.width;
-    const plotHeight = canvasState.height;
-    const clippedLeft = Math.max(0, Math.min(plotWidth, left));
-    ctx.clearRect(clippedLeft, 0, plotWidth - clippedLeft, plotHeight);
-    if (clippedLeft >= plotWidth) return;
-
     const data = buildChartData(
       history,
       signals,
       range,
-      Math.max(1, Math.ceil(plotWidth - clippedLeft)),
+      canvasState.width,
     );
     const timestamps = data[0];
     ctx.save();
     ctx.beginPath();
-    ctx.rect(clippedLeft, 0, plotWidth - clippedLeft, plotHeight);
+    ctx.rect(0, 0, canvasState.width * 2, canvasState.height);
     ctx.clip();
 
     signals.forEach((signal, signalIndex) => {
@@ -1218,7 +1399,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
           continue;
         }
 
-        const x = u.valToPos(timestamps[index], 'x');
+        const x = timestampToCanvasX(timestamps[index]);
         const y = u.valToPos(value, scale);
         if (!Number.isFinite(x) || !Number.isFinite(y)) {
           hasPoint = false;
@@ -1234,17 +1415,136 @@ const SignalChart: Component<SignalChartProps> = (props) => {
     ctx.restore();
   };
 
+  const drawAddedChartPoints = (
+    u: uPlot,
+    history: Record<string, ChartDataPoint[]>,
+    signals: ChartSignal[],
+    added: Map<string, ChartDataPoint[]>,
+  ) => {
+    const ctx = seriesCanvasContext;
+    if (!ctx) return;
+    const canvasState = ensureSeriesCanvas(u);
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, 0, canvasState.width * 2, canvasState.height);
+    ctx.clip();
+
+    signals.forEach((signal, signalIndex) => {
+      if (u.series[signalIndex + 1]?.show === false) return;
+      const points = added.get(chartSignalKey(signal));
+      if (!points?.length) return;
+
+      const previousState = renderedHistoryState.get(chartSignalKey(signal));
+      const previous = previousState
+        ? history[chartSignalKey(signal)]?.[previousState.length - 1]
+        : undefined;
+      const color = signalColorMap().get(chartSignalKey(signal)) ?? '#888';
+      const scale = `signal:${chartSignalKey(signal)}`;
+      ctx.beginPath();
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 1.8;
+      ctx.lineJoin = 'round';
+      ctx.lineCap = 'round';
+      let hasPoint = false;
+
+      if (previous) {
+        const x = timestampToCanvasX(previous.timestamp);
+        const y = u.valToPos(previous.value, scale);
+        if (Number.isFinite(x) && Number.isFinite(y)) {
+          ctx.moveTo(x, y);
+          hasPoint = true;
+        }
+      }
+
+      for (const point of points) {
+        const x = timestampToCanvasX(point.timestamp);
+        const y = u.valToPos(point.value, scale);
+        if (!Number.isFinite(x) || !Number.isFinite(y)) {
+          hasPoint = false;
+          continue;
+        }
+        if (hasPoint) ctx.lineTo(x, y);
+        else ctx.moveTo(x, y);
+        hasPoint = true;
+      }
+      ctx.stroke();
+    });
+
+    ctx.restore();
+  };
+
+  const copyBufferRightHalfToLeft = (
+    canvas: HTMLCanvasElement,
+    ctx: CanvasRenderingContext2D,
+  ) => {
+    const halfWidth = Math.floor(canvas.width / 2);
+    const copy = document.createElement('canvas');
+    copy.width = halfWidth;
+    copy.height = canvas.height;
+    const copyContext = copy.getContext('2d');
+    if (!copyContext) return;
+    copyContext.drawImage(canvas, halfWidth, 0, halfWidth, canvas.height, 0, 0, halfWidth, canvas.height);
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(copy, 0, 0);
+    ctx.restore();
+  };
+
+  const rebaseRollingCanvases = (u: uPlot) => {
+    const seriesCtx = seriesCanvasContext;
+    const axisCtx = xAxisCanvasContext;
+    if (!seriesCanvas || !xAxisCanvas || !seriesCtx || !axisCtx) return;
+
+    copyBufferRightHalfToLeft(seriesCanvas, seriesCtx);
+    copyBufferRightHalfToLeft(xAxisCanvas, axisCtx);
+    canvasTimeOrigin += canvasTimeSpan;
+    setCanvasOffset(canvasOffset - canvasViewportWidth);
+    const rightStart = canvasViewportWidth;
+    const rightEnd = canvasViewportWidth * 2;
+    const ticks = drawXAxisBufferSegment(u, rightStart, rightEnd);
+    drawVerticalGridSegment(u, ticks, rightStart, rightEnd);
+  };
+
   const drawSeriesWindow = (
     u: uPlot,
     history: Record<string, ChartDataPoint[]>,
     signals: ChartSignal[],
     range: { min: number; max: number },
   ) => {
-    ensureSeriesCanvas(u);
-    drawSeriesRegion(u, history, signals, range, 0);
+    const canvasState = ensureSeriesCanvas(u);
+    canvasViewportWidth = canvasState.width;
+    canvasTimeOrigin = range.min;
+    canvasTimeSpan = range.max - range.min;
+    canvasOffset = 0;
+    activeXAxisRange = range;
+    xAxisIncrement = getXAxisStep(canvasTimeSpan, canvasViewportWidth);
+    setXAxisUnit(formatXAxisUnit(xAxisIncrement));
+    setCanvasOffset(0);
+
+    if (seriesCanvasContext) {
+      seriesCanvasContext.clearRect(0, 0, canvasViewportWidth * 2, canvasState.height);
+    }
+    if (xAxisCanvasContext) {
+      xAxisCanvasContext.clearRect(0, 0, canvasViewportWidth * 2, canvasState.axisHeight);
+    }
+
+    const ticks = drawXAxisBufferSegment(u, 0, canvasViewportWidth * 2);
+    drawVerticalGridSegment(u, ticks, 0, canvasViewportWidth * 2);
+    drawSeriesWindowData(u, history, signals, range);
     renderedSeriesRange = range;
     rememberRenderedHistory(history, signals);
+    refreshXAxisContext(u, range);
     drawCursorPoints(u);
+  };
+
+  const redrawChartWindow = (u: uPlot) => {
+    const range = activeXAxisRange ?? {
+      min: u.scales.x.min ?? 0,
+      max: u.scales.x.max ?? DEFAULT_X_AXIS_WINDOW_SECONDS,
+    };
+    u.redraw();
+    drawSeriesWindow(u, historyForView(), visibleSignals(), range);
   };
 
   const expandYAxisForNewPoints = (
@@ -1310,55 +1610,20 @@ const SignalChart: Component<SignalChartProps> = (props) => {
       return;
     }
 
-    const ctx = canvasState.context;
-    const pixelWidth = seriesCanvas!.width;
-    const pixelHeight = seriesCanvas!.height;
     const delta = range.min - previousRange.min;
-    const shift = delta / (range.max - range.min) * pixelWidth;
-    let dirtyLeft = pixelWidth / canvasState.pixelRatio;
-    let dirtyMin = range.max;
-
-    if (shift > 0) {
-      if (shift >= pixelWidth) {
-        drawSeriesWindow(u, history, signals, range);
-        return;
-      }
-
-      ctx.save();
-      ctx.setTransform(1, 0, 0, 1, 0, 0);
-      ctx.drawImage(
-        seriesCanvas!,
-        shift,
-        0,
-        pixelWidth - shift,
-        pixelHeight,
-        0,
-        0,
-        pixelWidth - shift,
-        pixelHeight,
-      );
-      ctx.clearRect(pixelWidth - shift, 0, shift, pixelHeight);
-      ctx.restore();
-      dirtyLeft = (pixelWidth - shift) / canvasState.pixelRatio;
-      dirtyMin = previousRange.max;
-    } else {
-      let firstAddedTimestamp = Number.POSITIVE_INFINITY;
-      for (const points of added.values()) {
-        for (const point of points) {
-          firstAddedTimestamp = Math.min(firstAddedTimestamp, point.timestamp);
-        }
-      }
-      if (!Number.isFinite(firstAddedTimestamp)) {
-        renderedSeriesRange = range;
-        rememberRenderedHistory(history, signals);
-        drawCursorPoints(u);
-        return;
-      }
-      dirtyMin = Math.max(range.min, firstAddedTimestamp);
-      dirtyLeft = u.valToPos(dirtyMin, 'x');
+    const shift = delta / canvasTimeSpan * canvasViewportWidth;
+    if (shift >= canvasViewportWidth || canvasOffset + shift >= canvasViewportWidth * 2) {
+      drawSeriesWindow(u, history, signals, range);
+      return;
     }
 
-    drawSeriesRegion(u, history, signals, { min: dirtyMin, max: range.max }, dirtyLeft);
+    activeXAxisRange = range;
+    canvasOffset += shift;
+    if (canvasOffset >= canvasViewportWidth) rebaseRollingCanvases(u);
+    else setCanvasOffset(canvasOffset);
+
+    refreshXAxisContext(u, range);
+    drawAddedChartPoints(u, history, signals, added);
     renderedSeriesRange = range;
     rememberRenderedHistory(history, signals);
     drawCursorPoints(u);
@@ -1434,6 +1699,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
       plot.destroy();
       plot = null;
     }
+    if (xAxisViewport) xAxisViewport.style.display = 'none';
   };
 
   const buildOpts = (sigs: ChartSignal[]): uPlot.Options => {
@@ -1447,7 +1713,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
         scale: 'x',
         side: 2,
         grid: {
-          show: gridEnabled(),
+          show: false,
           stroke: 'rgba(161, 168, 165, 0.22)',
           width: 0.7,
           dash: [3, 3],
@@ -1499,65 +1765,10 @@ const SignalChart: Component<SignalChartProps> = (props) => {
             return position < contextWidth || labelRight > rightLimit ? null : split;
           });
         },
-        values: (u, values, _axisIdx, _foundSpace, foundIncr) => {
+        values: (_u, values, _axisIdx, _foundSpace, foundIncr) => {
           xAxisIncrement = foundIncr;
           setXAxisUnit(formatXAxisUnit(foundIncr));
-          const boundaries: Array<{ timestamp: number; label: string }> = [];
-          const labels = formatXAxisTicks(values, foundIncr);
-          const min = u.scales.x.min;
-          const context = min == null ? '' : formatRelativeContext(min, foundIncr);
-          const contextWidth = context
-            ? measureXAxisText(u, context) + 12 + X_AXIS_MIN_LABEL_SPACE / 2
-            : 0;
-          const unitWidth = measureXAxisText(u, formatXAxisUnit(foundIncr)) + 14;
-          const rightLimit = u.over.clientWidth - unitWidth;
-          const accepted: Array<{ index: number; left: number; right: number }> = [];
-          let previousTimestamp = u.scales.x.min;
-          let previousContext = previousTimestamp == null
-            ? ''
-            : formatRelativeContext(previousTimestamp, foundIncr);
-
-          values.forEach((timestamp, index) => {
-            if (timestamp === null) return;
-            const tickContext = formatRelativeContext(timestamp, foundIncr);
-            if (previousTimestamp != null && tickContext && previousContext && tickContext !== previousContext) {
-              const label = formatXAxisBoundaryLabel(timestamp, previousTimestamp, foundIncr);
-              const position = u.valToPos(timestamp, 'x');
-              const width = measureXAxisText(u, label) + 10;
-              const left = position - width / 2;
-              const right = position + width / 2;
-              const previousRight = accepted[accepted.length - 1]?.right ?? -Infinity;
-              if (left >= contextWidth + 6 && right <= rightLimit && left >= previousRight + 6) {
-                boundaries.push({ timestamp, label });
-                accepted.push({ index, left, right });
-              }
-            }
-            previousTimestamp = timestamp;
-            previousContext = tickContext;
-          });
-
-          for (const boundary of accepted) {
-            labels[boundary.index] = null;
-            values.forEach((timestamp, index) => {
-              if (timestamp === null || labels[index] === null) return;
-              const position = u.valToPos(timestamp, 'x');
-              const width = measureXAxisText(u, labels[index] ?? '') / 2;
-              if (position + width > boundary.left - 4 && position - width < boundary.right + 4) {
-                labels[index] = null;
-              }
-            });
-          }
-
-          setXAxisBoundaryTicks((previous) =>
-            previous.length === boundaries.length
-              && boundaries.every((boundary, index) =>
-                previous[index].label === boundary.label
-                && Math.abs(previous[index].timestamp - boundary.timestamp) < 0.0005,
-              )
-              ? previous
-              : boundaries,
-          );
-          return labels;
+          return formatXAxisTicks(values, foundIncr);
         },
       },
     ];
@@ -1638,7 +1849,10 @@ const SignalChart: Component<SignalChartProps> = (props) => {
               refreshYAxisLayout(_u);
             },
             setSeries: (u: uPlot) => {
-              const { min, max } = u.scales.x;
+              const { min, max } = activeXAxisRange ?? {
+                min: u.scales.x.min,
+                max: u.scales.x.max,
+              };
               if (min != null && max != null && max > min) {
                 drawSeriesWindow(u, historyForView(), visibleSignals(), { min, max });
               }
@@ -1719,12 +1933,12 @@ const SignalChart: Component<SignalChartProps> = (props) => {
       setGridEnabled(loadGridEnabled(props.projectName));
       setYAxisAutoFit(loadYAxisAutoFit(props.projectName));
       setYAxisViewportWidthOverride(loadYAxisViewportWidth(props.projectName));
-      queueMicrotask(() => plot?.redraw());
+      queueMicrotask(() => plot && redrawChartWindow(plot));
     });
 
     createEffect(() => {
       props.playbackFiles;
-      queueMicrotask(() => plot?.redraw());
+      queueMicrotask(() => plot && redrawChartWindow(plot));
     });
 
     createEffect(() => {
@@ -1734,13 +1948,13 @@ const SignalChart: Component<SignalChartProps> = (props) => {
     });
 
     createEffect(() => {
-      const enabled = gridEnabled();
+      gridEnabled();
       const activePlot = plot;
       if (!activePlot) return;
 
       untrack(() => {
-        activePlot.axes[0].grid!.show = enabled;
-        activePlot.redraw();
+        activePlot.axes[0].grid!.show = false;
+        redrawChartWindow(activePlot);
       });
     });
 
@@ -1760,7 +1974,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
           autoFitYRanges(activePlot, signals);
         } else {
           freezeYRanges(activePlot, signals);
-          activePlot.redraw();
+          redrawChartWindow(activePlot);
         }
       });
     });
@@ -1826,14 +2040,17 @@ const SignalChart: Component<SignalChartProps> = (props) => {
         event.clientY >= axisBottom
       ) return;
 
-      const { min, max } = plot.scales.x;
+      const { min, max } = activeXAxisRange ?? {
+        min: plot.scales.x.min,
+        max: plot.scales.x.max,
+      };
       if (min == null || max == null || max <= min) return;
 
       const pointerX = Math.max(0, Math.min(
         plot.bbox.width,
         event.clientX - plot.over.getBoundingClientRect().left,
       ));
-      const anchor = plot.posToVal(pointerX, 'x');
+      const anchor = min + pointerX / Math.max(1, plot.over.clientWidth) * (max - min);
       const anchorRatio = Math.max(0, Math.min(1, (anchor - min) / (max - min)));
       const currentRange = max - min;
       const nextRange = Math.max(
@@ -1855,11 +2072,19 @@ const SignalChart: Component<SignalChartProps> = (props) => {
       if (!plot || event.button !== 0) return;
       const target = event.target as Node;
       const inPlot = plot.over.contains(target);
-      const inXAxis = [...plot.root.querySelectorAll<HTMLElement>('.u-axis')]
-        .some((axis) => axis.contains(target));
+      const plotRect = plot.over.getBoundingClientRect();
+      const legend = plot.root.querySelector('.u-legend');
+      const axisBottom = legend?.getBoundingClientRect().top ?? plot.root.getBoundingClientRect().bottom;
+      const inXAxis = event.clientX >= plotRect.left
+        && event.clientX <= plotRect.right
+        && event.clientY >= plotRect.bottom
+        && event.clientY < axisBottom;
       if (!inPlot && !inXAxis) return;
 
-      const { min, max } = plot.scales.x;
+      const { min, max } = activeXAxisRange ?? {
+        min: plot.scales.x.min,
+        max: plot.scales.x.max,
+      };
       if (min == null || max == null || max <= min || plot.bbox.width <= 0) return;
 
       xPanPointerId = event.pointerId;
@@ -1887,7 +2112,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
         ? bounds.min
         : Math.max(bounds.min, Math.min(bounds.max - viewSpan, requestedMin));
       const max = min + viewSpan;
-      if (plot.scales.x.min === min && plot.scales.x.max === max) return;
+      if (activeXAxisRange && activeXAxisRange.min === min && activeXAxisRange.max === max) return;
 
       setPlotWindow({ min, max });
       setXAxisFollowingLatest(false);
@@ -1935,8 +2160,6 @@ const SignalChart: Component<SignalChartProps> = (props) => {
         clearPlot();
         xAxisIncrement = 0;
         setXAxisUnit('');
-        setXAxisBoundaryTicks([]);
-        setXAxisBoundaries([]);
         setXAxisContext((previous) => previous.text ? { text: '', left: 0, top: 0 } : previous);
         setXAxisFollowingLatest(true);
         setIsPanningXAxis(false);
@@ -1963,32 +2186,38 @@ const SignalChart: Component<SignalChartProps> = (props) => {
       if (!activePlot || paused) return;
 
       untrack(() => {
-        const previousMin = activePlot.scales.x.min;
-        const previousMax = activePlot.scales.x.max;
+        const previousRange = activeXAxisRange ?? {
+          min: activePlot.scales.x.min ?? 0,
+          max: activePlot.scales.x.max ?? DEFAULT_X_AXIS_WINDOW_SECONDS,
+        };
         const bounds = getChartDataBounds(history, signals);
-        const hasData = bounds !== null;
-        let range = followingLatest && bounds
+        const range = followingLatest && bounds
           ? getFollowRangeFromBounds(bounds, xAxisFollowSpan)
-          : previousMin != null && previousMax != null
-            ? { min: previousMin, max: previousMax }
-            : null;
-        if (!range && !hasData) {
-          xAxisFollowSpan = DEFAULT_X_AXIS_WINDOW_SECONDS;
-          setXAxisFollowingLatest(true);
-          range = { min: 0, max: DEFAULT_X_AXIS_WINDOW_SECONDS };
-        }
-        if (!range) return;
+          : previousRange;
 
         const { added, reset } = getAddedChartPoints(history, signals);
+        const rangeChanged = range.min !== previousRange.min
+          || range.max !== previousRange.max;
+        const requiresScaleSync = reset
+          || range.min < previousRange.min
+          || Math.abs(
+            (range.max - range.min) - (previousRange.max - previousRange.min),
+          ) > 1e-6;
+        activeXAxisRange = range;
+        if (requiresScaleSync) {
+          programmaticScaleChange = true;
+          activePlot.setScale('x', range);
+          programmaticScaleChange = false;
+        }
         const yExpanded = expandYAxisForNewPoints(activePlot, signals, added, range);
-        programmaticScaleChange = true;
-        activePlot.batch(() => {
-          if (previousMin !== range.min || previousMax !== range.max) {
-            activePlot.setScale('x', range);
-          }
-        });
-        programmaticScaleChange = false;
-        drawSeriesIncrement(activePlot, history, signals, range, added, reset || yExpanded);
+        drawSeriesIncrement(
+          activePlot,
+          history,
+          signals,
+          range,
+          added,
+          reset || yExpanded || (rangeChanged && !followingLatest),
+        );
       });
     });
 
@@ -2014,6 +2243,13 @@ const SignalChart: Component<SignalChartProps> = (props) => {
       seriesCanvasContext = null;
       cursorPointCanvas = null;
       cursorPointContext = null;
+      xAxisViewport?.remove();
+      xAxisViewport = null;
+      xAxisCanvas = null;
+      xAxisCanvasContext = null;
+      activeXAxisRange = null;
+      canvasOffset = 0;
+      canvasViewportWidth = 0;
       renderedSeriesRange = null;
       renderedHistoryState.clear();
     });
@@ -2238,6 +2474,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
                   style={{
                     left: `${xAxisContext().left}px`,
                     top: `${xAxisContext().top}px`,
+                    'z-index': '4',
                   }}
                 >
                   {context()}
@@ -2251,6 +2488,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
                   style={{
                     right: '4px',
                     top: `${xAxisContext().top}px`,
+                    'z-index': '4',
                   }}
                   aria-label={`横轴时间单位 ${unit()}`}
                 >
@@ -2258,19 +2496,6 @@ const SignalChart: Component<SignalChartProps> = (props) => {
                 </div>
               )}
             </Show>
-            <For each={xAxisBoundaries()}>
-              {(boundary) => (
-                <div
-                  class="signal-chart__x-axis-boundary"
-                  style={{
-                    left: `${boundary.left}px`,
-                    top: `${xAxisTickTop()}px`,
-                  }}
-                >
-                  <span class="signal-chart__x-axis-boundary-label">{boundary.label}</span>
-                </div>
-              )}
-            </For>
             <Show when={gridEnabled() && primaryAxisSignal()}>
               {(signal) => (
                 <div class="signal-chart__grid-overlay" aria-hidden="true">
