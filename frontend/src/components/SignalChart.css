@@ -67,6 +67,11 @@
   font-family: var(--font-sans);
 }
 
+.signal-chart__tool-btn--text {
+  width: auto;
+  padding: 0 8px;
+}
+
 .signal-chart__tool-btn:hover {
   background: var(--bg-tertiary);
   color: var(--text-primary);
@@ -361,6 +366,14 @@
   display: flex;
   min-width: 0;
   min-height: 0;
+}
+
+.signal-chart__plot-stage .u-over {
+  cursor: grab;
+}
+
+.signal-chart__plot-stage--panning .u-over {
+  cursor: grabbing;
 }
 
 .signal-chart__plot {

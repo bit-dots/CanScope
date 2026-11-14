@@ -279,12 +279,14 @@ const SignalChart: Component<SignalChartProps> = (props) => {
   );
   const [gridEnabled, setGridEnabled] = createSignal(loadGridEnabled(props.projectName));
   const [yAxisAutoFit, setYAxisAutoFit] = createSignal(loadYAxisAutoFit(props.projectName));
+  const [xAxisFollowingLatest, setXAxisFollowingLatest] = createSignal(true);
+  const [isPanningXAxis, setIsPanningXAxis] = createSignal(false);
   const [hasManualYOverrides, setHasManualYOverrides] = createSignal(false);
   const [pausedHistory, setPausedHistory] = createSignal<Record<string, ChartDataPoint[]> | null>(null);
   const [isTimeMenuOpen, setIsTimeMenuOpen] = createSignal(false);
   let timeMenuRef!: HTMLDivElement;
-  let userZoomedX = false;
   let programmaticScaleChange = false;
+  let xAxisFollowSpan: number | null = null;
   const frozenYRanges = new Map<string, { min: number; max: number }>();
 
   const visibleSignals = createMemo(() =>
@@ -805,6 +807,33 @@ const SignalChart: Component<SignalChartProps> = (props) => {
     saveYAxisAutoFit(props.projectName, enabled);
   };
 
+  const returnToLatest = () => {
+    setXAxisFollowingLatest(true);
+    if (!plot) return;
+
+    const timestamps = plot.data[0];
+    if (timestamps.length === 0) return;
+    const dataMin = timestamps[0];
+    const dataMax = timestamps[timestamps.length - 1];
+    const dataSpan = dataMax - dataMin;
+    const currentMin = plot.scales.x.min;
+    const currentMax = plot.scales.x.max;
+    const currentSpan = currentMin != null && currentMax != null
+      ? currentMax - currentMin
+      : Math.min(dataSpan, 86_400);
+
+    programmaticScaleChange = true;
+    if (dataSpan <= 0) {
+      xAxisFollowSpan = 0.001;
+      plot.setScale('x', { min: dataMax - 0.0005, max: dataMax + 0.0005 });
+    } else {
+      const span = Math.min(dataSpan, Math.max(0.001, currentSpan));
+      xAxisFollowSpan = span;
+      plot.setScale('x', { min: dataMax - span, max: dataMax });
+    }
+    programmaticScaleChange = false;
+  };
+
   const updateCursorCoordinates = (u: uPlot) => {
     const { left, top } = u.cursor;
     if (left == null || top == null) {
@@ -1070,7 +1099,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
       height: containerRef.clientHeight,
       cursor: {
         show: true,
-        drag: { x: true, y: false },
+        drag: { x: false, y: false },
         points: {
           show: true,
           size: 4.5,
@@ -1118,7 +1147,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
               updateCursorCoordinates(u);
             },
             setScale: (_u: uPlot, key: string) => {
-              if (key === 'x' && !programmaticScaleChange) userZoomedX = true;
+              if (key === 'x' && !programmaticScaleChange) setXAxisFollowingLatest(false);
               refreshYAxisLayout(_u);
             },
             draw: (u: uPlot) => refreshYAxisLayout(u),
@@ -1133,6 +1162,10 @@ const SignalChart: Component<SignalChartProps> = (props) => {
   let dragStartX = 0;
   let dragStartWidth = 0;
   let yAxisResizeCleanup: (() => void) | undefined;
+  let xPanPointerId: number | null = null;
+  let xPanStartX = 0;
+  let xPanStartMin = 0;
+  let xPanStartMax = 0;
 
   const onSplitterDown = (e: MouseEvent) => {
     e.preventDefault();
@@ -1318,8 +1351,59 @@ const SignalChart: Component<SignalChartProps> = (props) => {
       programmaticScaleChange = true;
       plot.setScale('x', { min: nextMin, max: nextMin + nextRange });
       programmaticScaleChange = false;
-      userZoomedX = true;
+      setXAxisFollowingLatest(false);
       event.preventDefault();
+    };
+
+    const handleXAxisPointerDown = (event: PointerEvent) => {
+      if (!plot || event.button !== 0 || !plot.over.contains(event.target as Node)) return;
+      const { min, max } = plot.scales.x;
+      if (min == null || max == null || max <= min || plot.bbox.width <= 0) return;
+
+      xPanPointerId = event.pointerId;
+      xPanStartX = event.clientX;
+      xPanStartMin = min;
+      xPanStartMax = max;
+      setIsPanningXAxis(false);
+      plot.over.setPointerCapture(event.pointerId);
+      event.preventDefault();
+    };
+
+    const handleXAxisPointerMove = (event: PointerEvent) => {
+      if (!plot || xPanPointerId !== event.pointerId) return;
+      const deltaX = event.clientX - xPanStartX;
+      if (Math.abs(deltaX) < 1) return;
+
+      const timestamps = plot.data[0];
+      if (timestamps.length === 0) return;
+      const dataMin = timestamps[0];
+      const dataMax = timestamps[timestamps.length - 1];
+      const dataSpan = dataMax - dataMin;
+      const viewSpan = xPanStartMax - xPanStartMin;
+      if (dataSpan <= 0 || viewSpan <= 0) return;
+
+      const requestedMin = xPanStartMin - deltaX / plot.bbox.width * viewSpan;
+      const min = viewSpan >= dataSpan
+        ? dataMin
+        : Math.max(dataMin, Math.min(dataMax - viewSpan, requestedMin));
+      const max = viewSpan >= dataSpan ? dataMax : min + viewSpan;
+      if (plot.scales.x.min === min && plot.scales.x.max === max) return;
+
+      programmaticScaleChange = true;
+      plot.setScale('x', { min, max });
+      programmaticScaleChange = false;
+      setXAxisFollowingLatest(false);
+      setIsPanningXAxis(true);
+      event.preventDefault();
+    };
+
+    const finishXAxisPan = (event: PointerEvent) => {
+      if (xPanPointerId !== event.pointerId) return;
+      if (plot?.over.hasPointerCapture(event.pointerId)) {
+        plot.over.releasePointerCapture(event.pointerId);
+      }
+      xPanPointerId = null;
+      setIsPanningXAxis(false);
     };
 
     const closeTimeMenu = (event: MouseEvent) => {
@@ -1329,6 +1413,10 @@ const SignalChart: Component<SignalChartProps> = (props) => {
       if (event.key === 'Escape') setIsTimeMenuOpen(false);
     };
     plotStageRef.addEventListener('wheel', handleWheelZoom, { passive: false });
+    plotStageRef.addEventListener('pointerdown', handleXAxisPointerDown);
+    plotStageRef.addEventListener('pointermove', handleXAxisPointerMove);
+    plotStageRef.addEventListener('pointerup', finishXAxisPan);
+    plotStageRef.addEventListener('pointercancel', finishXAxisPan);
     document.addEventListener('mousedown', closeTimeMenu);
     document.addEventListener('keydown', onTimeMenuKeyDown);
 
@@ -1343,7 +1431,9 @@ const SignalChart: Component<SignalChartProps> = (props) => {
         setXAxisBoundaryTicks([]);
         setXAxisBoundaries([]);
         setXAxisContext((previous) => previous.text ? { text: '', left: 0, top: 0 } : previous);
-        userZoomedX = false;
+        xAxisFollowSpan = null;
+        setXAxisFollowingLatest(true);
+        setIsPanningXAxis(false);
         setCursorCoordinates({ timestamp: null, value: null });
         if (sigs.length > 0) {
           programmaticScaleChange = true;
@@ -1360,6 +1450,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
       const paused = viewPaused();
       const d = data();
       const activePlot = plot;
+      const followingLatest = xAxisFollowingLatest();
       if (!activePlot || paused) return;
 
       untrack(() => {
@@ -1371,13 +1462,27 @@ const SignalChart: Component<SignalChartProps> = (props) => {
         activePlot.setData(d, true);
         if (
           hasData &&
-          userZoomedX &&
+          !followingLatest &&
           previousMin != null &&
           previousMax != null
         ) {
           activePlot.setScale('x', { min: previousMin, max: previousMax });
+        } else if (hasData && followingLatest && xAxisFollowSpan !== null) {
+          const timestamps = d[0];
+          const dataMin = timestamps[0];
+          const dataMax = timestamps[timestamps.length - 1];
+          const dataSpan = dataMax - dataMin;
+          if (dataSpan > 0) {
+            const span = Math.min(xAxisFollowSpan, dataSpan);
+            activePlot.setScale('x', { min: dataMax - span, max: dataMax });
+          } else {
+            activePlot.setScale('x', { min: dataMax - 0.0005, max: dataMax + 0.0005 });
+          }
         }
-        if (!hasData) userZoomedX = false;
+        if (!hasData) {
+          xAxisFollowSpan = null;
+          setXAxisFollowingLatest(true);
+        }
         programmaticScaleChange = false;
         activePlot.setSize({ width: containerRef.clientWidth, height: containerRef.clientHeight });
       });
@@ -1394,6 +1499,10 @@ const SignalChart: Component<SignalChartProps> = (props) => {
       if (plotResizeFrame !== undefined) cancelAnimationFrame(plotResizeFrame);
       window.removeEventListener('resize', onResize);
       plotStageRef.removeEventListener('wheel', handleWheelZoom);
+      plotStageRef.removeEventListener('pointerdown', handleXAxisPointerDown);
+      plotStageRef.removeEventListener('pointermove', handleXAxisPointerMove);
+      plotStageRef.removeEventListener('pointerup', finishXAxisPan);
+      plotStageRef.removeEventListener('pointercancel', finishXAxisPan);
       document.removeEventListener('mousedown', closeTimeMenu);
       document.removeEventListener('keydown', onTimeMenuKeyDown);
       clearPlot();
@@ -1488,6 +1597,15 @@ const SignalChart: Component<SignalChartProps> = (props) => {
         >
           {viewPaused() ? <Play size={14} strokeWidth={2} /> : <Pause size={14} strokeWidth={2} />}
         </button>
+        <Show when={!xAxisFollowingLatest()}>
+          <button
+            class="signal-chart__tool-btn signal-chart__tool-btn--text"
+            onClick={returnToLatest}
+            title="返回最新数据并恢复自动跟随"
+          >
+            回到最新
+          </button>
+        </Show>
 
         <div ref={timeMenuRef} class="signal-chart__time-control">
           <button
@@ -1597,7 +1715,11 @@ const SignalChart: Component<SignalChartProps> = (props) => {
           <div ref={splitterRef} class="signal-chart__splitter" onMouseDown={onSplitterDown} />
         </Show>
 
-        <div ref={plotStageRef} class="signal-chart__plot-stage">
+        <div
+          ref={plotStageRef}
+          class="signal-chart__plot-stage"
+          classList={{ 'signal-chart__plot-stage--panning': isPanningXAxis() }}
+        >
           <div ref={containerRef} class="signal-chart__plot">
             <Show when={xAxisContext().text}>
               {(context) => (
