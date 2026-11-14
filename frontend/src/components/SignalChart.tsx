@@ -263,6 +263,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
   let axisViewportRef!: HTMLDivElement;
   let plot: uPlot | null = null;
   let plotResizeFrame: number | undefined;
+  let yAxisRedrawFrame: number | undefined;
   let seriesCanvas: HTMLCanvasElement | null = null;
   let seriesCanvasContext: CanvasRenderingContext2D | null = null;
   let cursorPointCanvas: HTMLCanvasElement | null = null;
@@ -1562,6 +1563,19 @@ const SignalChart: Component<SignalChartProps> = (props) => {
     drawSeriesWindow(u, historyForView(), visibleSignals(), range);
   };
 
+  const scheduleYAxisRedraw = (u: uPlot) => {
+    if (yAxisRedrawFrame !== undefined) return;
+    yAxisRedrawFrame = requestAnimationFrame(() => {
+      yAxisRedrawFrame = undefined;
+      if (plot !== u) return;
+      const range = activeXAxisRange ?? {
+        min: u.scales.x.min ?? 0,
+        max: u.scales.x.max ?? DEFAULT_X_AXIS_WINDOW_SECONDS,
+      };
+      drawSeriesWindow(u, historyForView(), visibleSignals(), range);
+    });
+  };
+
   const expandYAxisForNewPoints = (
     u: uPlot,
     signals: ChartSignal[],
@@ -2040,11 +2054,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
         programmaticScaleChange = true;
         plot.setScale(scaleKey, { min: nextMin, max: nextMax });
         programmaticScaleChange = false;
-        const range = activeXAxisRange ?? {
-          min: plot.scales.x.min ?? 0,
-          max: plot.scales.x.max ?? DEFAULT_X_AXIS_WINDOW_SECONDS,
-        };
-        drawSeriesWindow(plot, historyForView(), visibleSignals(), range);
+        scheduleYAxisRedraw(plot);
         event.preventDefault();
         return;
       }
@@ -2250,6 +2260,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
       resizeObserver.disconnect();
       yAxisResizeCleanup?.();
       if (plotResizeFrame !== undefined) cancelAnimationFrame(plotResizeFrame);
+      if (yAxisRedrawFrame !== undefined) cancelAnimationFrame(yAxisRedrawFrame);
       window.removeEventListener('resize', onResize);
       plotStageRef.removeEventListener('wheel', handleWheelZoom);
       plotStageRef.removeEventListener('pointerdown', handleXAxisPointerDown);
