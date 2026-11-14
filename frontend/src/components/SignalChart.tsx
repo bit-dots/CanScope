@@ -1732,6 +1732,23 @@ const SignalChart: Component<SignalChartProps> = (props) => {
     return values;
   });
 
+  const statusBarCoordinates = createMemo(() => {
+    const coordinates = cursorCoordinates();
+    if (coordinates.timestamp != null) return coordinates;
+
+    const signal = selectedSignal();
+    if (!signal?.visible) return coordinates;
+
+    const latest = latestValues().get(chartSignalKey(signal));
+    if (!latest) return coordinates;
+
+    return {
+      timestamp: latest.timestamp,
+      enumDescription: getEnumDescription(getDbcSignalInfo(signal), latest.value) ?? null,
+      sampleAgeSeconds: 0,
+    };
+  });
+
   const toggleVisibility = (e: MouseEvent, key: string) => {
     e.stopPropagation();
     const signal = props.signals.find((item) => chartSignalKey(item) === key);
@@ -2675,8 +2692,8 @@ const SignalChart: Component<SignalChartProps> = (props) => {
           <div class="signal-chart__status-item">
             <span class="signal-chart__status-label">X:</span>
             <span class="signal-chart__status-value">
-              {cursorCoordinates().timestamp != null
-                ? formatXAxisValue(cursorCoordinates().timestamp!)
+              {statusBarCoordinates().timestamp != null
+                ? formatXAxisValue(statusBarCoordinates().timestamp!)
                 : '\u2014'}
             </span>
           </div>
@@ -2693,8 +2710,10 @@ const SignalChart: Component<SignalChartProps> = (props) => {
                   CAN {selectedSignal()!.busId + 1} {selectedSignal()!.signalName}
                 </span>
                 <span class="signal-chart__status-value">
-                  {cursorCoordinates().enumDescription
-                    ? `${cursorCoordinates().enumDescription} · ${formatSampleAge(cursorCoordinates().sampleAgeSeconds ?? 0)}`
+                  {statusBarCoordinates().enumDescription
+                    ? `${statusBarCoordinates().enumDescription} · ${cursorCoordinates().timestamp != null
+                      ? formatSampleAge(statusBarCoordinates().sampleAgeSeconds ?? 0)
+                      : '最新'}`
                     : selectedSignal()!.visible ? '\u2014' : '请先显示所选信号'}
                 </span>
               </>
