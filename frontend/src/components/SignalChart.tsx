@@ -24,6 +24,7 @@ import type {
   ChartDataPoint,
   ChartSignal,
   DbcBinding,
+  DbcSignalInfo,
   DbcTreeInfo,
   PlaylistFileInfo,
 } from '../types';
@@ -62,7 +63,8 @@ interface SignalChartProps {
 
 interface CursorCoordinates {
   timestamp: number | null;
-  value: number | null;
+  enumDescription: string | null;
+  sampleAgeSeconds: number | null;
 }
 
 interface LatestValue {
@@ -225,6 +227,55 @@ function nearestChartPoint(
       : after;
 }
 
+function previousChartPoint(
+  points: ChartDataPoint[],
+  timestamp: number,
+): ChartDataPoint | undefined {
+  const insertion = lowerBoundChartPoint(points, timestamp);
+  const current = points[insertion];
+  return current?.timestamp === timestamp ? current : points[insertion - 1];
+}
+
+function getEnumDescription(
+  dbcSignal: DbcSignalInfo | undefined,
+  physicalValue: number,
+): string | undefined {
+  if (!dbcSignal) return undefined;
+
+  const { factor, offset, bitLength, isSigned, valueDescriptions } = dbcSignal;
+  const rawValue = Number.isFinite(factor) && factor !== 0 && Number.isFinite(offset)
+    ? (physicalValue - offset) / factor
+    : Number.NaN;
+  const rawCode = Math.round(rawValue);
+  const codeRange = 2 ** Math.min(bitLength, 32);
+  const rawRange = 2 ** bitLength;
+  const rawInRange = isSigned
+    ? rawCode >= -rawRange / 2 && rawCode < rawRange / 2
+    : rawCode >= 0 && rawCode < rawRange;
+  const rawTolerance = Number.EPSILON * Math.max(1, Math.abs(rawValue)) * 16;
+  if (
+    !Number.isFinite(rawValue)
+    || !rawInRange
+    || Math.abs(rawValue - rawCode) > rawTolerance
+  ) return undefined;
+
+  const enumCode = ((rawCode % codeRange) + codeRange) % codeRange;
+  return valueDescriptions[String(enumCode)];
+}
+
+function formatSampleAge(seconds: number): string {
+  if (seconds < 60) return `${seconds.toFixed(1)} 秒前`;
+
+  const totalMinutes = Math.floor(seconds / 60);
+  if (totalMinutes < 60) return `${totalMinutes} 分钟前`;
+
+  const totalHours = Math.floor(totalMinutes / 60);
+  const remainingMinutes = totalMinutes % 60;
+  return remainingMinutes > 0
+    ? `${totalHours} 小时 ${remainingMinutes} 分钟前`
+    : `${totalHours} 小时前`;
+}
+
 function formatRelativeSeconds(seconds: number, precision: number): string {
   return seconds.toFixed(precision);
 }
@@ -305,7 +356,8 @@ const SignalChart: Component<SignalChartProps> = (props) => {
 
   const [cursorCoordinates, setCursorCoordinates] = createSignal<CursorCoordinates>({
     timestamp: null,
-    value: null,
+    enumDescription: null,
+    sampleAgeSeconds: null,
   });
   const [showAddDialog, setShowAddDialog] = createSignal(false);
   const [selectedKey, setSelectedKey] = createSignal<string | null>(null);
@@ -345,6 +397,14 @@ const SignalChart: Component<SignalChartProps> = (props) => {
       ? [primary, ...signals.filter((signal) => chartSignalKey(signal) !== chartSignalKey(primary))]
       : [];
   });
+  const getDbcSignalInfo = (signal: ChartSignal) => {
+    const message = props.dbcTree?.messages.find((candidate) =>
+      candidate.busId === signal.busId
+      && candidate.canId === signal.canId
+      && candidate.isExtended === signal.isExtended,
+    );
+    return message?.signals.find((candidate) => candidate.name === signal.signalName);
+  };
   const maxYAxisViewportWidth = () =>
     Math.max(64, Math.min(400, Math.floor((plotStageRef?.clientWidth ?? 800) / 2)));
   const clampYAxisViewportWidth = (width: number) =>
@@ -458,34 +518,11 @@ const SignalChart: Component<SignalChartProps> = (props) => {
 
     const scale = `signal:${key}`;
     const precision = Math.max(0, Math.min(12, Math.ceil(-Math.log10(step))));
-    const message = props.dbcTree?.messages.find((candidate) =>
-      candidate.busId === signal.busId
-      && candidate.canId === signal.canId
-      && candidate.isExtended === signal.isExtended,
-    );
-    const dbcSignal = message?.signals.find((candidate) => candidate.name === signal.signalName);
+    const dbcSignal = getDbcSignalInfo(signal);
     return Array.from({ length: tickCount }, (_, index) => {
       const value = Number(((firstIndex + index) * step).toFixed(precision));
       const position = plot?.valToPos(value, scale) ?? 0;
-      const factor = dbcSignal?.factor ?? 1;
-      const offset = dbcSignal?.offset ?? 0;
-      const rawValue = Number.isFinite(factor) && factor !== 0 && Number.isFinite(offset)
-        ? (value - offset) / factor
-        : Number.NaN;
-      const rawCode = Math.round(rawValue);
-      const bitLength = dbcSignal?.bitLength ?? 32;
-      const codeRange = 2 ** Math.min(bitLength, 32);
-      const rawRange = 2 ** bitLength;
-      const rawInRange = dbcSignal?.isSigned
-        ? rawCode >= -rawRange / 2 && rawCode < rawRange / 2
-        : rawCode >= 0 && rawCode < rawRange;
-      const enumCode = ((rawCode % codeRange) + codeRange) % codeRange;
-      const rawTolerance = Number.EPSILON * Math.max(1, Math.abs(rawValue)) * 16;
-      const label = Number.isFinite(rawValue)
-        && rawInRange
-        && Math.abs(rawValue - rawCode) <= rawTolerance
-        ? dbcSignal?.valueDescriptions[String(enumCode)]
-        : undefined;
+      const label = getEnumDescription(dbcSignal, value);
       return {
         value: label ?? value.toString(),
         title: label ? `${value} = ${label}` : undefined,
@@ -883,7 +920,11 @@ const SignalChart: Component<SignalChartProps> = (props) => {
   const updateCursorCoordinates = (u: uPlot) => {
     const { left, top } = u.cursor;
     if (left == null || top == null) {
-      setCursorCoordinates({ timestamp: null, value: null });
+      setCursorCoordinates({
+        timestamp: null,
+        enumDescription: null,
+        sampleAgeSeconds: null,
+      });
       drawCursorPoints(u);
       return;
     }
@@ -893,20 +934,16 @@ const SignalChart: Component<SignalChartProps> = (props) => {
     const points = signal?.visible
       ? historyForView()[chartSignalKey(signal)] ?? []
       : [];
-    const point = signal && visibleSignals().some(
+    const point = signal?.visible && visibleSignals().some(
       (item) => chartSignalKey(item) === chartSignalKey(signal),
-    ) ? nearestChartPoint(points, timestamp) : undefined;
-    const range = activeXAxisRange;
-    const value = point
-      && range
-      && point.timestamp >= range.min
-      && point.timestamp <= range.max
-      && Number.isFinite(point.value)
-      ? point.value
+    ) ? previousChartPoint(points, timestamp) : undefined;
+    const enumDescription = signal && point
+      ? getEnumDescription(getDbcSignalInfo(signal), point.value) ?? null
       : null;
     setCursorCoordinates({
       timestamp,
-      value,
+      enumDescription,
+      sampleAgeSeconds: enumDescription && point ? timestamp - point.timestamp : null,
     });
     drawCursorPoints(u);
   };
@@ -1558,7 +1595,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
     renderedSeriesRange = range;
     rememberRenderedHistory(history, signals);
     refreshXAxisContext(u, range);
-    drawCursorPoints(u);
+    updateCursorCoordinates(u);
   };
 
   const redrawChartWindow = (u: uPlot) => {
@@ -1662,7 +1699,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
     drawAddedChartPoints(u, history, signals, added);
     renderedSeriesRange = range;
     rememberRenderedHistory(history, signals);
-    drawCursorPoints(u);
+    updateCursorCoordinates(u);
   };
 
   const setPlotWindow = (
@@ -1700,10 +1737,12 @@ const SignalChart: Component<SignalChartProps> = (props) => {
     const signal = props.signals.find((item) => chartSignalKey(item) === key);
     if (signal) props.onToggleSignalVisibility(signal);
     setSelectedKey(null);
+    if (plot) updateCursorCoordinates(plot);
   };
 
   const handleSelect = (key: string) => {
     setSelectedKey(prev => prev === key ? null : key);
+    if (plot) updateCursorCoordinates(plot);
   };
 
   const handleRemoveSelected = () => {
@@ -1712,6 +1751,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
     const signal = props.signals.find(s => chartSignalKey(s) === key);
     if (signal) props.onRemoveSignal(signal);
     setSelectedKey(null);
+    if (plot) updateCursorCoordinates(plot);
   };
 
   const selectedSignalIndex = () =>
@@ -2222,7 +2262,11 @@ const SignalChart: Component<SignalChartProps> = (props) => {
         setXAxisContext((previous) => previous.text ? { text: '', left: 0, top: 0 } : previous);
         setXAxisFollowingLatest(true);
         setIsPanningXAxis(false);
-        setCursorCoordinates({ timestamp: null, value: null });
+        setCursorCoordinates({
+          timestamp: null,
+          enumDescription: null,
+          sampleAgeSeconds: null,
+        });
         if (sigs.length > 0) {
           plot = new uPlot(buildOpts(sigs), initialData, containerRef);
           plot.setScale('x', initialRange);
@@ -2638,7 +2682,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
           </div>
           <div class="signal-chart__status-divider" />
           <div class="signal-chart__status-item">
-            <span class="signal-chart__status-label">Y:</span>
+            <span class="signal-chart__status-label">状态:</span>
             {selectedSignal() ? (
               <>
                 <span
@@ -2649,8 +2693,8 @@ const SignalChart: Component<SignalChartProps> = (props) => {
                   CAN {selectedSignal()!.busId + 1} {selectedSignal()!.signalName}
                 </span>
                 <span class="signal-chart__status-value">
-                  {cursorCoordinates().value != null
-                    ? `${cursorCoordinates().value!.toFixed(3)}${selectedSignal()!.unit ? ` ${selectedSignal()!.unit}` : ''}`
+                  {cursorCoordinates().enumDescription
+                    ? `${cursorCoordinates().enumDescription} · ${formatSampleAge(cursorCoordinates().sampleAgeSeconds ?? 0)}`
                     : selectedSignal()!.visible ? '\u2014' : '请先显示所选信号'}
                 </span>
               </>
