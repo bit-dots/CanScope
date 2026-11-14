@@ -211,6 +211,20 @@ function lowerBoundChartPoint(points: ChartDataPoint[], timestamp: number): numb
   return low;
 }
 
+function nearestChartPoint(
+  points: ChartDataPoint[],
+  timestamp: number,
+): ChartDataPoint | undefined {
+  const insertion = lowerBoundChartPoint(points, timestamp);
+  const before = points[insertion - 1];
+  const after = points[insertion];
+  return !before
+    ? after
+    : !after || timestamp - before.timestamp <= after.timestamp - timestamp
+      ? before
+      : after;
+}
+
 function formatRelativeSeconds(seconds: number, precision: number): string {
   return seconds.toFixed(precision);
 }
@@ -874,16 +888,25 @@ const SignalChart: Component<SignalChartProps> = (props) => {
       return;
     }
 
+    const timestamp = timestampAtPlotX(u, left);
     const signal = selectedSignal();
-    const scale = signal ? `signal:${chartSignalKey(signal)}` : null;
-    const value = signal?.visible && scale && visibleSignals().some(
+    const points = signal?.visible
+      ? historyForView()[chartSignalKey(signal)] ?? []
+      : [];
+    const point = signal && visibleSignals().some(
       (item) => chartSignalKey(item) === chartSignalKey(signal),
-    )
-      ? u.posToVal(top, scale)
+    ) ? nearestChartPoint(points, timestamp) : undefined;
+    const range = activeXAxisRange;
+    const value = point
+      && range
+      && point.timestamp >= range.min
+      && point.timestamp <= range.max
+      && Number.isFinite(point.value)
+      ? point.value
       : null;
     setCursorCoordinates({
-      timestamp: timestampAtPlotX(u, left),
-      value: value !== undefined && Number.isFinite(value) ? value : null,
+      timestamp,
+      value,
     });
     drawCursorPoints(u);
   };
@@ -1143,14 +1166,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
       const points = history[chartSignalKey(signal)] ?? [];
       if (points.length === 0) return;
 
-      const insertion = lowerBoundChartPoint(points, timestamp);
-      const before = points[insertion - 1];
-      const after = points[insertion];
-      const point = !before
-        ? after
-        : !after || timestamp - before.timestamp <= after.timestamp - timestamp
-          ? before
-          : after;
+      const point = nearestChartPoint(points, timestamp);
       if (!point || point.timestamp < range.min || point.timestamp > range.max) return;
 
       const x = (point.timestamp - range.min) / (range.max - range.min) * canvasState.width;
