@@ -372,7 +372,15 @@
   cursor: grab;
 }
 
+.signal-chart__plot-stage .u-axis {
+  cursor: grab;
+}
+
 .signal-chart__plot-stage--panning .u-over {
+  cursor: grabbing;
+}
+
+.signal-chart__plot-stage--panning .u-axis {
   cursor: grabbing;
 }
 

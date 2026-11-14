@@ -1356,7 +1356,13 @@ const SignalChart: Component<SignalChartProps> = (props) => {
     };
 
     const handleXAxisPointerDown = (event: PointerEvent) => {
-      if (!plot || event.button !== 0 || !plot.over.contains(event.target as Node)) return;
+      if (!plot || event.button !== 0) return;
+      const target = event.target as Node;
+      const inPlot = plot.over.contains(target);
+      const inXAxis = [...plot.root.querySelectorAll<HTMLElement>('.u-axis')]
+        .some((axis) => axis.contains(target));
+      if (!inPlot && !inXAxis) return;
+
       const { min, max } = plot.scales.x;
       if (min == null || max == null || max <= min || plot.bbox.width <= 0) return;
 
