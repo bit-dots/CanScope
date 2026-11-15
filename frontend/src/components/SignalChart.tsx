@@ -1260,6 +1260,12 @@ const SignalChart: Component<SignalChartProps> = (props) => {
 
     const range = activeXAxisRange;
     if (range && range.max > range.min) {
+      const labelPlacements: Array<{
+        left: number;
+        right: number;
+        top: number;
+        bottom: number;
+      }> = [];
       const drawMeasurementLine = (
         timestamp: number | null,
         label: string,
@@ -1267,6 +1273,35 @@ const SignalChart: Component<SignalChartProps> = (props) => {
       ) => {
         if (timestamp == null || timestamp < range.min || timestamp > range.max) return;
         const x = (timestamp - range.min) / (range.max - range.min) * canvasState.width;
+        const text = `${label}  ${formatXAxisValue(timestamp)}`;
+        ctx.font = '10px "JetBrains Mono", monospace';
+        const labelWidth = Math.min(
+          ctx.measureText(text).width + 14,
+          Math.max(1, canvasState.width - 8),
+        );
+        const labelLeft = Math.max(
+          4,
+          Math.min(x + 6, canvasState.width - labelWidth - 4),
+        );
+        let labelTop = Math.max(2, canvasState.height - 20);
+        while (
+          labelTop > 2 &&
+          labelPlacements.some((placement) =>
+            labelLeft < placement.right &&
+            labelLeft + labelWidth > placement.left &&
+            labelTop < placement.bottom &&
+            labelTop + 16 > placement.top
+          )
+        ) {
+          labelTop = Math.max(2, labelTop - 18);
+        }
+        labelPlacements.push({
+          left: labelLeft,
+          right: labelLeft + labelWidth,
+          top: labelTop,
+          bottom: labelTop + 16,
+        });
+
         ctx.save();
         ctx.strokeStyle = color;
         ctx.lineWidth = 1.5;
@@ -1276,13 +1311,15 @@ const SignalChart: Component<SignalChartProps> = (props) => {
         ctx.lineTo(x, canvasState.height);
         ctx.stroke();
         ctx.setLineDash([]);
-        ctx.font = '10px "JetBrains Mono", monospace';
-        const labelWidth = ctx.measureText(label).width + 8;
-        const labelX = Math.max(0, Math.min(x + 4, canvasState.width - labelWidth));
+        ctx.beginPath();
+        ctx.roundRect(labelLeft, labelTop, labelWidth, 16, 3);
+        ctx.fillStyle = 'rgba(25, 30, 34, 0.94)';
+        ctx.fill();
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 1;
+        ctx.stroke();
         ctx.fillStyle = color;
-        ctx.fillRect(labelX, 4, labelWidth, 15);
-        ctx.fillStyle = '#101412';
-        ctx.fillText(label, labelX + 4, 15);
+        ctx.fillText(text, labelLeft + 7, labelTop + 11, Math.max(1, labelWidth - 14));
         ctx.restore();
       };
 
