@@ -1,4 +1,5 @@
 export type SignalChartTimeFormat = 'relative-seconds' | 'relative-days' | 'absolute';
+export type SignalChartViewMode = 'overlay' | 'stacked';
 
 const STORAGE_PREFIX = 'canscope.signal-chart.settings';
 const DEFAULT_TIME_FORMAT: SignalChartTimeFormat = 'relative-seconds';
@@ -30,8 +31,17 @@ export function loadYAxisViewportWidth(projectName: string): number | null {
     : null;
 }
 
+export function loadViewMode(projectName: string): SignalChartViewMode {
+  const viewMode = loadSettings(projectName).viewMode;
+  return viewMode === 'stacked' ? 'stacked' : 'overlay';
+}
+
 export function saveTimeFormat(projectName: string, timeFormat: SignalChartTimeFormat): void {
   saveSettings(projectName, { timeFormat });
+}
+
+export function saveViewMode(projectName: string, viewMode: SignalChartViewMode): void {
+  saveSettings(projectName, { viewMode });
 }
 
 export function saveGridEnabled(projectName: string, gridEnabled: boolean): void {

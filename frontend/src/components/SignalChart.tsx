@@ -19,6 +19,7 @@ import {
   Scaling,
   Pause,
   Play,
+  PanelsTopLeft,
 } from 'lucide-solid';
 import type {
   ChartDataPoint,
@@ -34,11 +35,14 @@ import {
   loadTimeFormat,
   loadYAxisAutoFit,
   loadYAxisViewportWidth,
+  loadViewMode,
   saveGridEnabled,
   saveTimeFormat,
   saveYAxisAutoFit,
   saveYAxisViewportWidth,
+  saveViewMode,
   type SignalChartTimeFormat,
+  type SignalChartViewMode,
 } from './SignalChartSettings';
 import AddSignalDialog from './AddSignalDialog';
 import './SignalChart.css';
@@ -193,6 +197,8 @@ const X_AXIS_MIN_LABEL_SPACE = 70;
 const X_AXIS_TICK_SIZE = 4;
 const X_AXIS_TICK_GAP = 6;
 const DEFAULT_X_AXIS_WINDOW_SECONDS = 60;
+const MIN_STACKED_LANE_HEIGHT = 120;
+const STACKED_CHART_CHROME_HEIGHT = 64;
 const MAX_CHART_POINTS_PER_PIXEL = 4;
 
 function getTimePrecision(step: number): number {
@@ -353,6 +359,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
   const [xAxisUnit, setXAxisUnit] = createSignal('');
   const [axisRanges, setAxisRanges] = createSignal<Record<string, { min: number; max: number }>>({});
   let xAxisIncrement = 0;
+  const [plotStageHeight, setPlotStageHeight] = createSignal(0);
 
   const [cursorCoordinates, setCursorCoordinates] = createSignal<CursorCoordinates>({
     timestamp: null,
@@ -376,7 +383,12 @@ const SignalChart: Component<SignalChartProps> = (props) => {
   const [hasManualYOverrides, setHasManualYOverrides] = createSignal(false);
   const [pausedHistory, setPausedHistory] = createSignal<Record<string, ChartDataPoint[]> | null>(null);
   const [isTimeMenuOpen, setIsTimeMenuOpen] = createSignal(false);
+  const [isViewMenuOpen, setIsViewMenuOpen] = createSignal(false);
+  const [viewMode, setViewMode] = createSignal<SignalChartViewMode>(
+    loadViewMode(props.projectName),
+  );
   let timeMenuRef!: HTMLDivElement;
+  let viewMenuRef!: HTMLDivElement;
   let xAxisFollowSpan = DEFAULT_X_AXIS_WINDOW_SECONDS;
   const frozenYRanges = new Map<string, { min: number; max: number }>();
 
@@ -397,6 +409,20 @@ const SignalChart: Component<SignalChartProps> = (props) => {
       ? [primary, ...signals.filter((signal) => chartSignalKey(signal) !== chartSignalKey(primary))]
       : [];
   });
+  const axisDisplaySignals = createMemo(() =>
+    viewMode() === 'stacked' ? visibleSignals() : axisSignals(),
+  );
+  const getPlotContentHeight = () => Math.max(
+    plotStageHeight(),
+    visibleSignals().length * MIN_STACKED_LANE_HEIGHT + STACKED_CHART_CHROME_HEIGHT,
+  );
+  const getSignalLaneHeight = (height = plotArea().height) =>
+    visibleSignals().length > 0 ? height / visibleSignals().length : 0;
+  const getSignalLaneIndex = (signal: ChartSignal) =>
+    visibleSignals().findIndex((item) => chartSignalKey(item) === chartSignalKey(signal));
+  const getYAxisContentWidth = () => viewMode() === 'stacked'
+    ? Math.max(0, ...axisColumnWidths())
+    : axisColumnWidths().reduce((total, width) => total + width, 0);
   const getDbcSignalInfo = (signal: ChartSignal) => {
     const message = props.dbcTree?.messages.find((candidate) =>
       candidate.busId === signal.busId
@@ -478,6 +504,8 @@ const SignalChart: Component<SignalChartProps> = (props) => {
     if (plotResizeFrame !== undefined) return;
     plotResizeFrame = requestAnimationFrame(() => {
       plotResizeFrame = undefined;
+      const stageHeight = plotStageRef?.clientHeight ?? 0;
+      if (stageHeight > 0) setPlotStageHeight(stageHeight);
       if (!plot || !containerRef) return;
       plot.setSize({ width: containerRef.clientWidth, height: containerRef.clientHeight });
       const currentRange = activeXAxisRange ?? {
@@ -509,7 +537,9 @@ const SignalChart: Component<SignalChartProps> = (props) => {
     const span = range.max - range.min;
     if (!Number.isFinite(span) || span <= 0) return [];
 
-    const intervalCount = Math.max(1, Math.floor(plotArea().height / 44));
+    const laneHeight = getSignalLaneHeight();
+    const tickAreaHeight = viewMode() === 'stacked' ? laneHeight : plotArea().height;
+    const intervalCount = Math.max(1, Math.floor(tickAreaHeight / 44));
     const step = Math.min(getNiceYAxisStep(span / intervalCount), span);
     const firstIndex = Math.ceil(range.min / step - 1e-10);
     const lastIndex = Math.floor(range.max / step + 1e-10);
@@ -521,7 +551,9 @@ const SignalChart: Component<SignalChartProps> = (props) => {
     const dbcSignal = getDbcSignalInfo(signal);
     return Array.from({ length: tickCount }, (_, index) => {
       const value = Number(((firstIndex + index) * step).toFixed(precision));
-      const position = plot?.valToPos(value, scale) ?? 0;
+      const position = viewMode() === 'stacked'
+        ? (range.max - value) / span * laneHeight
+        : plot?.valToPos(value, scale) ?? 0;
       const label = getEnumDescription(dbcSignal, value);
       return {
         value: label ?? value.toString(),
@@ -548,7 +580,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
     const horizontalPadding = tickStyle
       ? Number.parseFloat(tickStyle.paddingLeft) + Number.parseFloat(tickStyle.paddingRight)
       : 17;
-    const widths = axisSignals().map((signal) => {
+    const widths = axisDisplaySignals().map((signal) => {
       const labelWidth = axisTicks(signal).reduce(
         (widest, tick) => Math.max(
           widest,
@@ -563,9 +595,6 @@ const SignalChart: Component<SignalChartProps> = (props) => {
       ? previous
       : widths;
   }, []);
-
-  const getYAxisContentWidth = () =>
-    axisColumnWidths().reduce((total, width) => total + width, 0);
 
   createEffect(() => {
     getYAxisViewportWidth();
@@ -1212,7 +1241,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
       if (!point || point.timestamp < range.min || point.timestamp > range.max) return;
 
       const x = (point.timestamp - range.min) / (range.max - range.min) * canvasState.width;
-      const y = u.valToPos(point.value, `signal:${chartSignalKey(signal)}`);
+      const y = signalValueToCanvasY(u, signal, point.value, canvasState.height);
       if (!Number.isFinite(x) || !Number.isFinite(y)) return;
       const color = signalColorMap().get(chartSignalKey(signal)) ?? '#888';
       ctx.beginPath();
@@ -1227,6 +1256,31 @@ const SignalChart: Component<SignalChartProps> = (props) => {
 
   const timestampToCanvasX = (timestamp: number) =>
     ((timestamp - canvasTimeOrigin) / canvasTimeSpan) * canvasViewportWidth;
+
+  const signalValueToCanvasY = (
+    u: uPlot,
+    signal: ChartSignal,
+    value: number,
+    height: number,
+  ) => {
+    if (viewMode() !== 'stacked') {
+      return u.valToPos(value, `signal:${chartSignalKey(signal)}`);
+    }
+
+    const scale = u.scales[`signal:${chartSignalKey(signal)}`];
+    const laneIndex = getSignalLaneIndex(signal);
+    const laneHeight = height / visibleSignals().length;
+    if (
+      laneIndex < 0 ||
+      !scale ||
+      scale.min == null ||
+      scale.max == null ||
+      scale.max <= scale.min
+    ) return Number.NaN;
+
+    return laneIndex * laneHeight
+      + (scale.max - value) / (scale.max - scale.min) * laneHeight;
+  };
 
   const timestampAtPlotX = (u: uPlot, x: number) => {
     const range = activeXAxisRange ?? {
@@ -1451,11 +1505,43 @@ const SignalChart: Component<SignalChartProps> = (props) => {
     ctx.rect(0, 0, canvasState.width * 2, canvasState.height);
     ctx.clip();
 
+    if (viewMode() === 'stacked') {
+      const laneHeight = canvasState.height / signals.length;
+      ctx.lineWidth = 0.7;
+      for (let laneIndex = 0; laneIndex < signals.length; laneIndex++) {
+        const laneTop = laneIndex * laneHeight;
+        if (gridEnabled()) {
+          ctx.strokeStyle = 'rgba(161, 168, 165, 0.22)';
+          ctx.beginPath();
+          for (const tick of axisTicks(signals[laneIndex])) {
+            const y = laneTop + tick.position;
+            ctx.moveTo(0, y);
+            ctx.lineTo(canvasState.width * 2, y);
+          }
+          ctx.stroke();
+        }
+        if (laneIndex > 0) {
+          ctx.strokeStyle = 'rgba(161, 168, 165, 0.4)';
+          ctx.beginPath();
+          ctx.moveTo(0, laneTop);
+          ctx.lineTo(canvasState.width * 2, laneTop);
+          ctx.stroke();
+        }
+      }
+    }
+
     signals.forEach((signal, signalIndex) => {
       if (u.series[signalIndex + 1]?.show === false) return;
       const points = seriesPoints.get(chartSignalKey(signal)) ?? [];
       const color = signalColorMap().get(chartSignalKey(signal)) ?? '#888';
-      const scale = `signal:${chartSignalKey(signal)}`;
+      const laneIndex = getSignalLaneIndex(signal);
+      const laneHeight = canvasState.height / signals.length;
+      ctx.save();
+      if (viewMode() === 'stacked') {
+        ctx.beginPath();
+        ctx.rect(0, laneIndex * laneHeight, canvasState.width * 2, laneHeight);
+        ctx.clip();
+      }
       ctx.beginPath();
       ctx.strokeStyle = color;
       ctx.lineWidth = 1.8;
@@ -1465,7 +1551,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
 
       for (const point of points) {
         const x = timestampToCanvasX(point.timestamp);
-        const y = u.valToPos(point.value, scale);
+        const y = signalValueToCanvasY(u, signal, point.value, canvasState.height);
         if (!Number.isFinite(x) || !Number.isFinite(y)) {
           hasPoint = false;
           continue;
@@ -1475,6 +1561,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
         hasPoint = true;
       }
       ctx.stroke();
+      ctx.restore();
     });
 
     ctx.restore();
@@ -1504,7 +1591,14 @@ const SignalChart: Component<SignalChartProps> = (props) => {
         ? history[chartSignalKey(signal)]?.[previousState.length - 1]
         : undefined;
       const color = signalColorMap().get(chartSignalKey(signal)) ?? '#888';
-      const scale = `signal:${chartSignalKey(signal)}`;
+      const laneIndex = getSignalLaneIndex(signal);
+      const laneHeight = canvasState.height / signals.length;
+      ctx.save();
+      if (viewMode() === 'stacked') {
+        ctx.beginPath();
+        ctx.rect(0, laneIndex * laneHeight, canvasState.width * 2, laneHeight);
+        ctx.clip();
+      }
       ctx.beginPath();
       ctx.strokeStyle = color;
       ctx.lineWidth = 1.8;
@@ -1514,7 +1608,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
 
       if (previous) {
         const x = timestampToCanvasX(previous.timestamp);
-        const y = u.valToPos(previous.value, scale);
+        const y = signalValueToCanvasY(u, signal, previous.value, canvasState.height);
         if (Number.isFinite(x) && Number.isFinite(y)) {
           ctx.moveTo(x, y);
           hasPoint = true;
@@ -1523,7 +1617,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
 
       for (const point of points) {
         const x = timestampToCanvasX(point.timestamp);
-        const y = u.valToPos(point.value, scale);
+        const y = signalValueToCanvasY(u, signal, point.value, canvasState.height);
         if (!Number.isFinite(x) || !Number.isFinite(y)) {
           hasPoint = false;
           continue;
@@ -1533,6 +1627,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
         hasPoint = true;
       }
       ctx.stroke();
+      ctx.restore();
     });
 
     ctx.restore();
@@ -1790,6 +1885,12 @@ const SignalChart: Component<SignalChartProps> = (props) => {
 
   const toggleSidebar = () => setSidebarVisible(prev => !prev);
 
+  const selectViewMode = (mode: SignalChartViewMode) => {
+    setViewMode(mode);
+    saveViewMode(props.projectName, mode);
+    setIsViewMenuOpen(false);
+  };
+
   const clearPlot = () => {
     if (plot) {
       plot.destroy();
@@ -2037,6 +2138,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
       setGridEnabled(loadGridEnabled(props.projectName));
       setYAxisAutoFit(loadYAxisAutoFit(props.projectName));
       setYAxisViewportWidthOverride(loadYAxisViewportWidth(props.projectName));
+      setViewMode(loadViewMode(props.projectName));
       queueMicrotask(() => plot && redrawChartWindow(plot));
     });
 
@@ -2083,6 +2185,14 @@ const SignalChart: Component<SignalChartProps> = (props) => {
       });
     });
 
+    createEffect(() => {
+      viewMode();
+      const activePlot = plot;
+      if (activePlot) queueMicrotask(() => {
+        if (plot === activePlot) schedulePlotResize();
+      });
+    });
+
     const handleWheelZoom = (event: WheelEvent) => {
       if (!plot) return;
       const target = event.target instanceof Element ? event.target : null;
@@ -2090,6 +2200,10 @@ const SignalChart: Component<SignalChartProps> = (props) => {
       const signalKey = axisColumn?.dataset.signalKey;
 
       if (axisColumn && signalKey && plotStageRef.contains(axisColumn)) {
+        const signal = visibleSignals().find(
+          (item) => chartSignalKey(item) === signalKey,
+        );
+        if (!signal) return;
         if (!viewPaused() && yAxisAutoFit()) {
           event.preventDefault();
           return;
@@ -2104,12 +2218,19 @@ const SignalChart: Component<SignalChartProps> = (props) => {
 
         const currentRange = scale.max - scale.min;
         if (!Number.isFinite(currentRange) || currentRange <= 0) return;
+        const stacked = viewMode() === 'stacked';
+        const laneHeight = stacked
+          ? plot.bbox.height / visibleSignals().length
+          : plot.bbox.height;
+        const laneTop = stacked ? getSignalLaneIndex(signal) * laneHeight : 0;
 
         const pointerY = Math.max(
           0,
-          Math.min(plot.bbox.height, event.clientY - overRect.top),
+          Math.min(laneHeight, event.clientY - overRect.top - laneTop),
         );
-        const anchor = plot.posToVal(pointerY, scaleKey);
+        const anchor = stacked
+          ? scale.max - pointerY / laneHeight * currentRange
+          : plot.posToVal(pointerY, scaleKey);
         const anchorRatio = Math.max(0, Math.min(1, (anchor - scale.min) / currentRange));
         const minRange = Math.max(
           Number.MIN_VALUE,
@@ -2222,7 +2343,9 @@ const SignalChart: Component<SignalChartProps> = (props) => {
       yPanStartY = event.clientY;
       yPanStartMin = scale.min;
       yPanStartMax = scale.max;
-      yPanPlotHeight = plot.bbox.height;
+      yPanPlotHeight = viewMode() === 'stacked'
+        ? plot.bbox.height / visibleSignals().length
+        : plot.bbox.height;
       axisColumn.setPointerCapture(event.pointerId);
       axisColumn.classList.add('signal-chart__y-axis-column--panning');
       event.preventDefault();
@@ -2302,11 +2425,16 @@ const SignalChart: Component<SignalChartProps> = (props) => {
       setIsPanningXAxis(false);
     };
 
-    const closeTimeMenu = (event: MouseEvent) => {
-      if (!timeMenuRef?.contains(event.target as Node)) setIsTimeMenuOpen(false);
+    const closeMenus = (event: MouseEvent) => {
+      const target = event.target as Node;
+      if (!timeMenuRef?.contains(target)) setIsTimeMenuOpen(false);
+      if (!viewMenuRef?.contains(target)) setIsViewMenuOpen(false);
     };
-    const onTimeMenuKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setIsTimeMenuOpen(false);
+    const onMenuKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setIsTimeMenuOpen(false);
+        setIsViewMenuOpen(false);
+      }
     };
     const flushXAxisPanRedraw = () => {
       if (xPanRedrawFrame !== undefined) cancelAnimationFrame(xPanRedrawFrame);
@@ -2336,8 +2464,8 @@ const SignalChart: Component<SignalChartProps> = (props) => {
     plotStageRef.addEventListener('pointerup', finishYAxisPan);
     plotStageRef.addEventListener('pointercancel', finishXAxisPan);
     plotStageRef.addEventListener('pointercancel', finishYAxisPan);
-    document.addEventListener('mousedown', closeTimeMenu);
-    document.addEventListener('keydown', onTimeMenuKeyDown);
+    document.addEventListener('mousedown', closeMenus);
+    document.addEventListener('keydown', onMenuKeyDown);
 
     createEffect(() => {
       const sigs = visibleSignals();
@@ -2439,8 +2567,8 @@ const SignalChart: Component<SignalChartProps> = (props) => {
       plotStageRef.removeEventListener('pointerup', finishYAxisPan);
       plotStageRef.removeEventListener('pointercancel', finishXAxisPan);
       plotStageRef.removeEventListener('pointercancel', finishYAxisPan);
-      document.removeEventListener('mousedown', closeTimeMenu);
-      document.removeEventListener('keydown', onTimeMenuKeyDown);
+      document.removeEventListener('mousedown', closeMenus);
+      document.removeEventListener('keydown', onMenuKeyDown);
       clearPlot();
       seriesCanvas = null;
       seriesCanvasContext = null;
@@ -2546,6 +2674,44 @@ const SignalChart: Component<SignalChartProps> = (props) => {
         >
           {viewPaused() ? <Play size={14} strokeWidth={2} /> : <Pause size={14} strokeWidth={2} />}
         </button>
+
+        <div ref={viewMenuRef} class="signal-chart__time-control">
+          <button
+            class="signal-chart__tool-btn signal-chart__time-button"
+            classList={{ 'signal-chart__tool-btn--active': isViewMenuOpen() }}
+            title="视图模式"
+            aria-label="视图模式"
+            aria-haspopup="menu"
+            aria-expanded={isViewMenuOpen()}
+            onClick={() => setIsViewMenuOpen((open) => !open)}
+          >
+            <PanelsTopLeft size={14} strokeWidth={2} />
+            {isViewMenuOpen() ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
+          </button>
+          <Show when={isViewMenuOpen()}>
+            <div class="signal-chart__time-menu" role="menu" aria-label="信号图视图模式">
+              <For each={[
+                { value: 'overlay' as const, label: '叠加视图' },
+                { value: 'stacked' as const, label: '信号分轨' },
+              ]}>
+                {(option) => (
+                  <button
+                    class="signal-chart__time-menu-item"
+                    classList={{ 'signal-chart__time-menu-item--selected': viewMode() === option.value }}
+                    role="menuitemradio"
+                    aria-checked={viewMode() === option.value}
+                    onClick={() => selectViewMode(option.value)}
+                  >
+                    <span class="signal-chart__time-menu-check">
+                      {viewMode() === option.value && <Check size={12} />}
+                    </span>
+                    <span>{option.label}</span>
+                  </button>
+                )}
+              </For>
+            </div>
+          </Show>
+        </div>
 
         <div ref={timeMenuRef} class="signal-chart__time-control">
           <button
@@ -2657,9 +2823,16 @@ const SignalChart: Component<SignalChartProps> = (props) => {
         <div
           ref={plotStageRef}
           class="signal-chart__plot-stage"
-          classList={{ 'signal-chart__plot-stage--panning': isPanningXAxis() }}
+          classList={{
+            'signal-chart__plot-stage--panning': isPanningXAxis(),
+            'signal-chart__plot-stage--stacked': viewMode() === 'stacked',
+          }}
         >
-          <div ref={containerRef} class="signal-chart__plot">
+          <div
+            ref={containerRef}
+            class="signal-chart__plot"
+            style={{ height: viewMode() === 'stacked' ? `${getPlotContentHeight()}px` : '100%' }}
+          >
             <Show when={xAxisContext().text}>
               {(context) => (
                 <div
@@ -2689,7 +2862,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
                 </div>
               )}
             </Show>
-            <Show when={gridEnabled() && primaryAxisSignal()}>
+            <Show when={gridEnabled() && viewMode() === 'overlay' && primaryAxisSignal()}>
               {(signal) => (
                 <div class="signal-chart__grid-overlay" aria-hidden="true">
                   <For each={axisTicks(signal())}>
@@ -2716,36 +2889,51 @@ const SignalChart: Component<SignalChartProps> = (props) => {
               <div
                 ref={axisViewportRef}
                 class="signal-chart__y-axis-viewport"
-                style={{ width: `${getYAxisViewportWidth()}px` }}
+                style={{
+                  width: `${getYAxisViewportWidth()}px`,
+                  height: viewMode() === 'stacked' ? `${getPlotContentHeight()}px` : '100%',
+                }}
                 aria-label="信号 Y 轴"
               >
                 <div
                   class="signal-chart__y-axis-content"
+                  classList={{ 'signal-chart__y-axis-content--stacked': viewMode() === 'stacked' }}
                   style={{ width: `${getYAxisContentWidth()}px` }}
                 >
-                  <For each={axisSignals()}>
+                  <Show when={viewMode() === 'stacked'}>
+                    <div
+                      class="signal-chart__y-axis-top-spacer"
+                      style={{ height: `${plotArea().top}px` }}
+                    />
+                  </Show>
+                  <For each={axisDisplaySignals()}>
                     {(signal, index) => {
                       const key = chartSignalKey(signal);
                       const color = signalColorMap().get(key) ?? '#888';
+                      const laneHeight = getSignalLaneHeight();
                       return (
                         <div
                           class="signal-chart__y-axis-column"
                           classList={{
                             'signal-chart__y-axis-column--primary': index() === 0,
                             'signal-chart__y-axis-column--draggable': !yAxisAutoFit() || viewPaused(),
+                            'signal-chart__y-axis-column--stacked': viewMode() === 'stacked',
                           }}
                           data-signal-key={key}
                           style={{
                             color,
-                            width: `${axisColumnWidths()[index()] ?? 64}px`,
+                            width: `${viewMode() === 'stacked'
+                              ? getYAxisContentWidth()
+                              : axisColumnWidths()[index()] ?? 64}px`,
+                            height: viewMode() === 'stacked' ? `${laneHeight}px` : '100%',
                           }}
                           title={`CAN ${signal.busId + 1} ${signal.signalName}（拖动平移，滚轮缩放 Y 轴）`}
                         >
                           <div
                             class="signal-chart__y-axis-track"
                             style={{
-                              top: `${plotArea().top}px`,
-                              height: `${plotArea().height}px`,
+                              top: viewMode() === 'stacked' ? '0px' : `${plotArea().top}px`,
+                              height: viewMode() === 'stacked' ? `${laneHeight}px` : `${plotArea().height}px`,
                               'border-color': color,
                             }}
                           >
