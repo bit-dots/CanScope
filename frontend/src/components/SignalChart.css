@@ -397,6 +397,14 @@
   cursor: crosshair;
 }
 
+.signal-chart__plot-stage--measurement-handle .u-over {
+  cursor: grab;
+}
+
+.signal-chart__plot-stage--measurement-dragging .u-over {
+  cursor: grabbing;
+}
+
 .signal-chart__plot {
   position: relative;
   flex: 1;

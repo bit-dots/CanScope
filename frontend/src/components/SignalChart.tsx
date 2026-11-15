@@ -382,6 +382,8 @@ const SignalChart: Component<SignalChartProps> = (props) => {
     a: number | null;
     b: number | null;
   }>({ a: null, b: null });
+  const [isHoveringMeasurementCursor, setIsHoveringMeasurementCursor] = createSignal(false);
+  const [isDraggingXMeasurementCursor, setIsDraggingXMeasurementCursor] = createSignal(false);
   const [showAddDialog, setShowAddDialog] = createSignal(false);
   const [selectedKey, setSelectedKey] = createSignal<string | null>(null);
   const [sidebarWidth, setSidebarWidth] = createSignal(220);
@@ -2071,6 +2073,8 @@ const SignalChart: Component<SignalChartProps> = (props) => {
     setXMeasurementMode(mode);
     setTimeCursorTimestamp(null);
     setTimeDifferenceCursors({ a: null, b: null });
+    setIsHoveringMeasurementCursor(false);
+    setIsDraggingXMeasurementCursor(false);
     setIsMeasurementMenuOpen(false);
     if (plot) drawCursorPoints(plot);
   };
@@ -2477,6 +2481,37 @@ const SignalChart: Component<SignalChartProps> = (props) => {
       event.preventDefault();
     };
 
+    const getMeasurementCursorAtPointer = (
+      event: PointerEvent,
+    ): XMeasurementCursor | null => {
+      if (!plot || xMeasurementMode() === null || !plot.over.contains(event.target as Node)) {
+        return null;
+      }
+
+      const range = activeXAxisRange;
+      const overRect = plot.over.getBoundingClientRect();
+      if (!range || range.max <= range.min || overRect.width <= 0) return null;
+      const pointerX = event.clientX - overRect.left;
+      const cursors: Array<{ key: XMeasurementCursor; timestamp: number | null }> =
+        xMeasurementMode() === 'time'
+          ? [{ key: 'time', timestamp: timeCursorTimestamp() }]
+          : [
+              { key: 'a', timestamp: timeDifferenceCursors().a },
+              { key: 'b', timestamp: timeDifferenceCursors().b },
+            ];
+
+      let nearest: { key: XMeasurementCursor; distance: number } | null = null;
+      for (const cursor of cursors) {
+        if (cursor.timestamp == null) continue;
+        const cursorX = (cursor.timestamp - range.min) / (range.max - range.min) * overRect.width;
+        const distance = Math.abs(pointerX - cursorX);
+        if (distance <= 8 && (!nearest || distance < nearest.distance)) {
+          nearest = { key: cursor.key, distance };
+        }
+      }
+      return nearest?.key ?? null;
+    };
+
     const handleXAxisPointerDown = (event: PointerEvent) => {
       if (!plot || event.button !== 0) return;
       const target = event.target as Node;
@@ -2500,19 +2535,24 @@ const SignalChart: Component<SignalChartProps> = (props) => {
           setTimeCursorTimestamp(timestamp);
         } else {
           const cursors = timeDifferenceCursors();
-          draggingMeasurementCursor = cursors.a == null
-            ? 'a'
-            : cursors.b == null
-              ? 'b'
-              : Math.abs(timestamp - cursors.a) <= Math.abs(timestamp - cursors.b)
-                ? 'a'
-                : 'b';
+          const hitCursor = getMeasurementCursorAtPointer(event);
+          draggingMeasurementCursor = hitCursor === 'a' || hitCursor === 'b'
+            ? hitCursor
+            : cursors.a == null
+              ? 'a'
+              : cursors.b == null
+                ? 'b'
+                : Math.abs(timestamp - cursors.a) <= Math.abs(timestamp - cursors.b)
+                  ? 'a'
+                  : 'b';
           setTimeDifferenceCursors({
             ...cursors,
             [draggingMeasurementCursor]: timestamp,
           });
         }
         measurementPointerId = event.pointerId;
+        setIsDraggingXMeasurementCursor(true);
+        setIsHoveringMeasurementCursor(false);
         plot.over.setPointerCapture(event.pointerId);
         drawCursorPoints(plot);
         event.preventDefault();
@@ -2633,6 +2673,8 @@ const SignalChart: Component<SignalChartProps> = (props) => {
         return;
       }
 
+      setIsHoveringMeasurementCursor(getMeasurementCursorAtPointer(event) !== null);
+
       if (!plot || xPanPointerId !== event.pointerId) return;
       const deltaX = event.clientX - xPanStartX;
       if (Math.abs(deltaX) < 1) return;
@@ -2679,6 +2721,12 @@ const SignalChart: Component<SignalChartProps> = (props) => {
       }
       measurementPointerId = null;
       draggingMeasurementCursor = null;
+      setIsDraggingXMeasurementCursor(false);
+      setIsHoveringMeasurementCursor(getMeasurementCursorAtPointer(event) !== null);
+    };
+
+    const handleMeasurementPointerLeave = () => {
+      if (measurementPointerId === null) setIsHoveringMeasurementCursor(false);
     };
 
     const closeMenus = (event: MouseEvent) => {
@@ -2718,6 +2766,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
     plotStageRef.addEventListener('pointerdown', handleYAxisPointerDown);
     plotStageRef.addEventListener('pointermove', handleXAxisPointerMove);
     plotStageRef.addEventListener('pointermove', handleYAxisPointerMove);
+    plotStageRef.addEventListener('pointerleave', handleMeasurementPointerLeave);
     plotStageRef.addEventListener('pointerup', finishXAxisPan);
     plotStageRef.addEventListener('pointerup', finishMeasurementPointer);
     plotStageRef.addEventListener('pointerup', finishYAxisPan);
@@ -2824,6 +2873,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
       plotStageRef.removeEventListener('pointerdown', handleYAxisPointerDown);
       plotStageRef.removeEventListener('pointermove', handleXAxisPointerMove);
       plotStageRef.removeEventListener('pointermove', handleYAxisPointerMove);
+      plotStageRef.removeEventListener('pointerleave', handleMeasurementPointerLeave);
       plotStageRef.removeEventListener('pointerup', finishXAxisPan);
       plotStageRef.removeEventListener('pointerup', finishMeasurementPointer);
       plotStageRef.removeEventListener('pointerup', finishYAxisPan);
@@ -3156,6 +3206,8 @@ const SignalChart: Component<SignalChartProps> = (props) => {
             'signal-chart__plot-stage--panning': isPanningXAxis(),
             'signal-chart__plot-stage--stacked': viewMode() === 'stacked',
             'signal-chart__plot-stage--measuring': xMeasurementMode() !== null,
+            'signal-chart__plot-stage--measurement-handle': isHoveringMeasurementCursor(),
+            'signal-chart__plot-stage--measurement-dragging': isDraggingXMeasurementCursor(),
           }}
         >
           <div
