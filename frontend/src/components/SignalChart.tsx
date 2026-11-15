@@ -22,6 +22,7 @@ import {
   Play,
   PanelsTopLeft,
   RulerDimensionLine,
+  Settings,
 } from 'lucide-solid';
 import type {
   ChartDataPoint,
@@ -49,6 +50,7 @@ import {
   type SignalChartViewMode,
 } from './SignalChartSettings';
 import AddSignalDialog from './AddSignalDialog';
+import SignalChartSettingsDialog from './SignalChartSettingsDialog';
 import './SignalChart.css';
 
 interface SignalChartProps {
@@ -385,6 +387,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
   const [isHoveringMeasurementCursor, setIsHoveringMeasurementCursor] = createSignal(false);
   const [isDraggingXMeasurementCursor, setIsDraggingXMeasurementCursor] = createSignal(false);
   const [showAddDialog, setShowAddDialog] = createSignal(false);
+  const [showSettings, setShowSettings] = createSignal(false);
   const [selectedKey, setSelectedKey] = createSignal<string | null>(null);
   const [sidebarWidth, setSidebarWidth] = createSignal(220);
   const [sidebarVisible, setSidebarVisible] = createSignal(true);
@@ -3120,6 +3123,15 @@ const SignalChart: Component<SignalChartProps> = (props) => {
             </div>
           </Show>
         </div>
+
+        <button
+          class="signal-chart__tool-btn"
+          title="信号图设置"
+          aria-label="信号图设置"
+          onClick={() => setShowSettings(true)}
+        >
+          <Settings size={14} strokeWidth={2} />
+        </button>
       </div>
 
       <Show when={props.cacheWarning}>
@@ -3407,6 +3419,10 @@ const SignalChart: Component<SignalChartProps> = (props) => {
           }}
           onCancel={() => setShowAddDialog(false)}
         />
+      </Show>
+
+      <Show when={showSettings()}>
+        <SignalChartSettingsDialog onClose={() => setShowSettings(false)} />
       </Show>
     </div>
   );

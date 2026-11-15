@@ -176,6 +176,13 @@
   flex-shrink: 0;
 }
 
+.signal-chart-settings__description {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
 /* ============================================
    内容区：侧栏 + 分隔条 + 图形区
    ============================================ */
