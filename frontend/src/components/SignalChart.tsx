@@ -2123,9 +2123,13 @@ const SignalChart: Component<SignalChartProps> = (props) => {
   const getMeasurementSnapAnchor = () => {
     const storedAnchor = measurementSnapAnchorSignalKey
       ? props.signals.find((signal) =>
-        chartSignalKey(signal) === measurementSnapAnchorSignalKey && signal.visible
+        chartSignalKey(signal) === measurementSnapAnchorSignalKey
       )
       : null;
+    if (measurementSnapAnchorSignalKey && !storedAnchor) {
+      setTimeCursorTimestamp(null);
+      setTimeDifferenceCursors({ a: null, b: null });
+    }
     const anchor = storedAnchor ?? primaryAxisSignal();
     measurementSnapAnchorSignalKey = anchor ? chartSignalKey(anchor) : null;
     return anchor;
