@@ -486,6 +486,12 @@
   font-variant-numeric: tabular-nums;
 }
 
+.signal-chart__y-axis-column--draggable {
+  cursor: ns-resize;
+  touch-action: none;
+  user-select: none;
+}
+
 .signal-chart__y-axis-track {
   position: absolute;
   inset-inline: 0;

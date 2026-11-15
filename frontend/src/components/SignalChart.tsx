@@ -1970,6 +1970,13 @@ const SignalChart: Component<SignalChartProps> = (props) => {
   let xPanStartMax = 0;
   let xPanRedrawFrame: number | undefined;
   let pendingXAxisPanRange: { min: number; max: number } | null = null;
+  let yPanPointerId: number | null = null;
+  let yPanTarget: HTMLElement | null = null;
+  let yPanSignalKey: string | null = null;
+  let yPanStartY = 0;
+  let yPanStartMin = 0;
+  let yPanStartMax = 0;
+  let yPanPlotHeight = 0;
 
   const onSplitterDown = (e: MouseEvent) => {
     e.preventDefault();
@@ -2192,6 +2199,67 @@ const SignalChart: Component<SignalChartProps> = (props) => {
       event.preventDefault();
     };
 
+    const handleYAxisPointerDown = (event: PointerEvent) => {
+      if (!plot || event.button !== 0 || (!viewPaused() && yAxisAutoFit())) return;
+      const target = event.target instanceof Element ? event.target : null;
+      const axisColumn = target?.closest<HTMLElement>('.signal-chart__y-axis-column');
+      const signalKey = axisColumn?.dataset.signalKey;
+      if (!axisColumn || !signalKey || !plotStageRef.contains(axisColumn)) return;
+
+      const scale = plot.scales[`signal:${signalKey}`];
+      if (
+        scale?.min == null ||
+        scale.max == null ||
+        !Number.isFinite(scale.min) ||
+        !Number.isFinite(scale.max) ||
+        scale.max <= scale.min ||
+        plot.bbox.height <= 0
+      ) return;
+
+      yPanPointerId = event.pointerId;
+      yPanTarget = axisColumn;
+      yPanSignalKey = signalKey;
+      yPanStartY = event.clientY;
+      yPanStartMin = scale.min;
+      yPanStartMax = scale.max;
+      yPanPlotHeight = plot.bbox.height;
+      axisColumn.setPointerCapture(event.pointerId);
+      event.preventDefault();
+    };
+
+    const handleYAxisPointerMove = (event: PointerEvent) => {
+      if (!plot || yPanPointerId !== event.pointerId || !yPanSignalKey) return;
+      const deltaY = event.clientY - yPanStartY;
+      if (Math.abs(deltaY) < 1) return;
+
+      const span = yPanStartMax - yPanStartMin;
+      const deltaValue = -deltaY / yPanPlotHeight * span;
+      const min = yPanStartMin + deltaValue;
+      const max = yPanStartMax + deltaValue;
+      if (!Number.isFinite(min) || !Number.isFinite(max)) return;
+
+      const scaleKey = `signal:${yPanSignalKey}`;
+      const scale = plot.scales[scaleKey];
+      if (!scale) return;
+
+      frozenYRanges.set(yPanSignalKey, { min, max });
+      setHasManualYOverrides(true);
+      scale.auto = () => false;
+      plot.setScale(scaleKey, { min, max });
+      scheduleYAxisRedraw(plot);
+      event.preventDefault();
+    };
+
+    const finishYAxisPan = (event: PointerEvent) => {
+      if (yPanPointerId !== event.pointerId) return;
+      if (yPanTarget?.hasPointerCapture(event.pointerId)) {
+        yPanTarget.releasePointerCapture(event.pointerId);
+      }
+      yPanPointerId = null;
+      yPanTarget = null;
+      yPanSignalKey = null;
+    };
+
     const handleXAxisPointerMove = (event: PointerEvent) => {
       if (!plot || xPanPointerId !== event.pointerId) return;
       const deltaX = event.clientX - xPanStartX;
@@ -2259,9 +2327,13 @@ const SignalChart: Component<SignalChartProps> = (props) => {
     };
     plotStageRef.addEventListener('wheel', handleWheelZoom, { passive: false });
     plotStageRef.addEventListener('pointerdown', handleXAxisPointerDown);
+    plotStageRef.addEventListener('pointerdown', handleYAxisPointerDown);
     plotStageRef.addEventListener('pointermove', handleXAxisPointerMove);
+    plotStageRef.addEventListener('pointermove', handleYAxisPointerMove);
     plotStageRef.addEventListener('pointerup', finishXAxisPan);
+    plotStageRef.addEventListener('pointerup', finishYAxisPan);
     plotStageRef.addEventListener('pointercancel', finishXAxisPan);
+    plotStageRef.addEventListener('pointercancel', finishYAxisPan);
     document.addEventListener('mousedown', closeTimeMenu);
     document.addEventListener('keydown', onTimeMenuKeyDown);
 
@@ -2358,9 +2430,13 @@ const SignalChart: Component<SignalChartProps> = (props) => {
       window.removeEventListener('resize', onResize);
       plotStageRef.removeEventListener('wheel', handleWheelZoom);
       plotStageRef.removeEventListener('pointerdown', handleXAxisPointerDown);
+      plotStageRef.removeEventListener('pointerdown', handleYAxisPointerDown);
       plotStageRef.removeEventListener('pointermove', handleXAxisPointerMove);
+      plotStageRef.removeEventListener('pointermove', handleYAxisPointerMove);
       plotStageRef.removeEventListener('pointerup', finishXAxisPan);
+      plotStageRef.removeEventListener('pointerup', finishYAxisPan);
       plotStageRef.removeEventListener('pointercancel', finishXAxisPan);
+      plotStageRef.removeEventListener('pointercancel', finishYAxisPan);
       document.removeEventListener('mousedown', closeTimeMenu);
       document.removeEventListener('keydown', onTimeMenuKeyDown);
       clearPlot();
@@ -2652,13 +2728,16 @@ const SignalChart: Component<SignalChartProps> = (props) => {
                       return (
                         <div
                           class="signal-chart__y-axis-column"
-                          classList={{ 'signal-chart__y-axis-column--primary': index() === 0 }}
+                          classList={{
+                            'signal-chart__y-axis-column--primary': index() === 0,
+                            'signal-chart__y-axis-column--draggable': !yAxisAutoFit() || viewPaused(),
+                          }}
                           data-signal-key={key}
                           style={{
                             color,
                             width: `${axisColumnWidths()[index()] ?? 64}px`,
                           }}
-                          title={`CAN ${signal.busId + 1} ${signal.signalName}（滚轮缩放 Y 轴）`}
+                          title={`CAN ${signal.busId + 1} ${signal.signalName}（拖动平移，滚轮缩放 Y 轴）`}
                         >
                           <div
                             class="signal-chart__y-axis-track"
