@@ -1992,25 +1992,6 @@ const SignalChart: Component<SignalChartProps> = (props) => {
   });
 
   const statusBarCoordinates = createMemo(() => {
-    const pinnedTimestamp = xMeasurementMode() === 'time' ? timeCursorTimestamp() : null;
-    if (pinnedTimestamp != null) {
-      const signal = selectedSignal();
-      const point = signal?.visible
-        ? previousChartPoint(
-          historyForView()[chartSignalKey(signal)] ?? [],
-          pinnedTimestamp,
-        )
-        : undefined;
-      return {
-        timestamp: pinnedTimestamp,
-        value: point?.value ?? null,
-        enumDescription: signal && point
-          ? getEnumDescription(getDbcSignalInfo(signal), point.value) ?? null
-          : null,
-        sampleAgeSeconds: point ? pinnedTimestamp - point.timestamp : null,
-      };
-    }
-
     const coordinates = cursorCoordinates();
     if (coordinates.timestamp != null) return coordinates;
 
@@ -2039,9 +2020,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
     const value = `${coordinates.value.toFixed(3)}${signal.unit ? ` ${signal.unit}` : ''}`;
     if (!coordinates.enumDescription) return value;
 
-    const hasCursorTime = cursorCoordinates().timestamp != null
-      || (xMeasurementMode() === 'time' && timeCursorTimestamp() != null);
-    const sampleAge = hasCursorTime
+    const sampleAge = cursorCoordinates().timestamp != null
       ? formatSampleAge(coordinates.sampleAgeSeconds ?? 0)
       : '最新';
     return `${value}（${coordinates.enumDescription}） · ${sampleAge}`;
