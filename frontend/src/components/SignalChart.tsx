@@ -67,6 +67,7 @@ interface SignalChartProps {
 
 interface CursorCoordinates {
   timestamp: number | null;
+  value: number | null;
   enumDescription: string | null;
   sampleAgeSeconds: number | null;
 }
@@ -363,6 +364,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
 
   const [cursorCoordinates, setCursorCoordinates] = createSignal<CursorCoordinates>({
     timestamp: null,
+    value: null,
     enumDescription: null,
     sampleAgeSeconds: null,
   });
@@ -956,6 +958,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
     if (left == null || top == null) {
       setCursorCoordinates({
         timestamp: null,
+        value: null,
         enumDescription: null,
         sampleAgeSeconds: null,
       });
@@ -976,6 +979,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
       : null;
     setCursorCoordinates({
       timestamp,
+      value: point?.value ?? null,
       enumDescription,
       sampleAgeSeconds: enumDescription && point ? timestamp - point.timestamp : null,
     });
@@ -1845,10 +1849,28 @@ const SignalChart: Component<SignalChartProps> = (props) => {
 
     return {
       timestamp: latest.timestamp,
+      value: latest.value,
       enumDescription: getEnumDescription(getDbcSignalInfo(signal), latest.value) ?? null,
       sampleAgeSeconds: 0,
     };
   });
+
+  const formatStatusSignalValue = () => {
+    const signal = selectedSignal();
+    if (!signal) return '请先选择信号';
+    if (!signal.visible) return '请先显示所选信号';
+
+    const coordinates = statusBarCoordinates();
+    if (coordinates.value == null) return '\u2014';
+
+    const value = `${coordinates.value.toFixed(3)}${signal.unit ? ` ${signal.unit}` : ''}`;
+    if (!coordinates.enumDescription) return value;
+
+    const sampleAge = cursorCoordinates().timestamp != null
+      ? formatSampleAge(coordinates.sampleAgeSeconds ?? 0)
+      : '最新';
+    return `${value}（${coordinates.enumDescription}） · ${sampleAge}`;
+  };
 
   const toggleVisibility = (e: MouseEvent, key: string) => {
     e.stopPropagation();
@@ -2489,6 +2511,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
         setIsPanningXAxis(false);
         setCursorCoordinates({
           timestamp: null,
+          value: null,
           enumDescription: null,
           sampleAgeSeconds: null,
         });
@@ -2977,7 +3000,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
           </div>
           <div class="signal-chart__status-divider" />
           <div class="signal-chart__status-item">
-            <span class="signal-chart__status-label">状态:</span>
+            <span class="signal-chart__status-label">信号值:</span>
             {selectedSignal() ? (
               <>
                 <span
@@ -2988,11 +3011,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
                   CAN {selectedSignal()!.busId + 1} {selectedSignal()!.signalName}
                 </span>
                 <span class="signal-chart__status-value">
-                  {statusBarCoordinates().enumDescription
-                    ? `${statusBarCoordinates().enumDescription} · ${cursorCoordinates().timestamp != null
-                      ? formatSampleAge(statusBarCoordinates().sampleAgeSeconds ?? 0)
-                      : '最新'}`
-                    : selectedSignal()!.visible ? '\u2014' : '请先显示所选信号'}
+                  {formatStatusSignalValue()}
                 </span>
               </>
             ) : (
