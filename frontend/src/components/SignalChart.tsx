@@ -2234,7 +2234,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
       if (Math.abs(deltaY) < 1) return;
 
       const span = yPanStartMax - yPanStartMin;
-      const deltaValue = -deltaY / yPanPlotHeight * span;
+      const deltaValue = deltaY / yPanPlotHeight * span;
       const min = yPanStartMin + deltaValue;
       const max = yPanStartMax + deltaValue;
       if (!Number.isFinite(min) || !Number.isFinite(max)) return;
