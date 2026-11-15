@@ -2910,7 +2910,6 @@ const SignalChart: Component<SignalChartProps> = (props) => {
                     {(signal, index) => {
                       const key = chartSignalKey(signal);
                       const color = signalColorMap().get(key) ?? '#888';
-                      const laneHeight = getSignalLaneHeight();
                       return (
                         <div
                           class="signal-chart__y-axis-column"
@@ -2925,7 +2924,9 @@ const SignalChart: Component<SignalChartProps> = (props) => {
                             width: `${viewMode() === 'stacked'
                               ? getYAxisContentWidth()
                               : axisColumnWidths()[index()] ?? 64}px`,
-                            height: viewMode() === 'stacked' ? `${laneHeight}px` : '100%',
+                            height: viewMode() === 'stacked'
+                              ? `${getSignalLaneHeight()}px`
+                              : '100%',
                           }}
                           title={`CAN ${signal.busId + 1} ${signal.signalName}（拖动平移，滚轮缩放 Y 轴）`}
                         >
@@ -2933,7 +2934,9 @@ const SignalChart: Component<SignalChartProps> = (props) => {
                             class="signal-chart__y-axis-track"
                             style={{
                               top: viewMode() === 'stacked' ? '0px' : `${plotArea().top}px`,
-                              height: viewMode() === 'stacked' ? `${laneHeight}px` : `${plotArea().height}px`,
+                              height: viewMode() === 'stacked'
+                                ? `${getSignalLaneHeight()}px`
+                                : `${plotArea().height}px`,
                               'border-color': color,
                             }}
                           >
