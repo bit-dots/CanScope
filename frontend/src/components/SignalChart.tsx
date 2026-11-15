@@ -21,6 +21,7 @@ import {
   Pause,
   Play,
   PanelsTopLeft,
+  RulerDimensionLine,
 } from 'lucide-solid';
 import type {
   ChartDataPoint,
@@ -79,6 +80,9 @@ interface LatestValue {
   value: number;
   timestamp: number;
 }
+
+type XMeasurementMode = 'time' | 'delta-time' | null;
+type XMeasurementCursor = 'time' | 'a' | 'b';
 
 function hashString(str: string): number {
   let hash = 0;
@@ -372,6 +376,12 @@ const SignalChart: Component<SignalChartProps> = (props) => {
     enumDescription: null,
     sampleAgeSeconds: null,
   });
+  const [xMeasurementMode, setXMeasurementMode] = createSignal<XMeasurementMode>(null);
+  const [timeCursorTimestamp, setTimeCursorTimestamp] = createSignal<number | null>(null);
+  const [timeDifferenceCursors, setTimeDifferenceCursors] = createSignal<{
+    a: number | null;
+    b: number | null;
+  }>({ a: null, b: null });
   const [showAddDialog, setShowAddDialog] = createSignal(false);
   const [selectedKey, setSelectedKey] = createSignal<string | null>(null);
   const [sidebarWidth, setSidebarWidth] = createSignal(220);
@@ -393,11 +403,15 @@ const SignalChart: Component<SignalChartProps> = (props) => {
   const [pausedHistory, setPausedHistory] = createSignal<Record<string, ChartDataPoint[]> | null>(null);
   const [isTimeMenuOpen, setIsTimeMenuOpen] = createSignal(false);
   const [isViewMenuOpen, setIsViewMenuOpen] = createSignal(false);
+  const [isMeasurementMenuOpen, setIsMeasurementMenuOpen] = createSignal(false);
   const [viewMode, setViewMode] = createSignal<SignalChartViewMode>(
     loadViewMode(props.projectName),
   );
   let timeMenuRef!: HTMLDivElement;
   let viewMenuRef!: HTMLDivElement;
+  let measurementMenuRef!: HTMLDivElement;
+  let measurementPointerId: number | null = null;
+  let draggingMeasurementCursor: XMeasurementCursor | null = null;
   let xAxisFollowSpan = DEFAULT_X_AXIS_WINDOW_SECONDS;
   const frozenYRanges = new Map<string, { min: number; max: number }>();
 
@@ -1155,7 +1169,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
       cursorPointCanvas.style.width = '100%';
       cursorPointCanvas.style.height = '100%';
       cursorPointCanvas.style.pointerEvents = 'none';
-      cursorPointCanvas.style.zIndex = '2';
+      cursorPointCanvas.style.zIndex = '4';
       cursorPointContext = cursorPointCanvas.getContext('2d');
     }
     if (!xAxisViewport) {
@@ -1244,8 +1258,44 @@ const SignalChart: Component<SignalChartProps> = (props) => {
     if (!ctx) return;
     ctx.clearRect(0, 0, canvasState.width, canvasState.height);
 
-    const cursorLeft = u.cursor.left;
     const range = activeXAxisRange;
+    if (range && range.max > range.min) {
+      const drawMeasurementLine = (
+        timestamp: number | null,
+        label: string,
+        color: string,
+      ) => {
+        if (timestamp == null || timestamp < range.min || timestamp > range.max) return;
+        const x = (timestamp - range.min) / (range.max - range.min) * canvasState.width;
+        ctx.save();
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 1.5;
+        ctx.setLineDash([5, 4]);
+        ctx.beginPath();
+        ctx.moveTo(x, 0);
+        ctx.lineTo(x, canvasState.height);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.font = '10px "JetBrains Mono", monospace';
+        const labelWidth = ctx.measureText(label).width + 8;
+        const labelX = Math.max(0, Math.min(x + 4, canvasState.width - labelWidth));
+        ctx.fillStyle = color;
+        ctx.fillRect(labelX, 4, labelWidth, 15);
+        ctx.fillStyle = '#101412';
+        ctx.fillText(label, labelX + 4, 15);
+        ctx.restore();
+      };
+
+      if (xMeasurementMode() === 'time') {
+        drawMeasurementLine(timeCursorTimestamp(), 'T', '#f4c95d');
+      } else if (xMeasurementMode() === 'delta-time') {
+        const cursors = timeDifferenceCursors();
+        drawMeasurementLine(cursors.a, 'A', '#f4c95d');
+        drawMeasurementLine(cursors.b, 'B', '#67c7eb');
+      }
+    }
+
+    const cursorLeft = u.cursor.left;
     if (cursorLeft == null || !range || range.max <= range.min) return;
     const timestamp = timestampAtPlotX(u, cursorLeft);
     const history = historyForView();
@@ -1884,7 +1934,46 @@ const SignalChart: Component<SignalChartProps> = (props) => {
     return values;
   });
 
+  const sidebarValues = createMemo(() => {
+    const values = new Map<string, LatestValue>();
+    const timestamp = xMeasurementMode() === 'time' ? timeCursorTimestamp() : null;
+    const history = historyForView();
+    for (const signal of props.signals) {
+      const points = history[chartSignalKey(signal)] ?? [];
+      const point = timestamp == null
+        ? points[points.length - 1]
+        : previousChartPoint(points, timestamp);
+      if (point) values.set(chartSignalKey(signal), point);
+    }
+    return values;
+  });
+
+  const timeDeltaSeconds = createMemo(() => {
+    if (xMeasurementMode() !== 'delta-time') return null;
+    const { a, b } = timeDifferenceCursors();
+    return a != null && b != null ? b - a : null;
+  });
+
   const statusBarCoordinates = createMemo(() => {
+    const pinnedTimestamp = xMeasurementMode() === 'time' ? timeCursorTimestamp() : null;
+    if (pinnedTimestamp != null) {
+      const signal = selectedSignal();
+      const point = signal?.visible
+        ? previousChartPoint(
+          historyForView()[chartSignalKey(signal)] ?? [],
+          pinnedTimestamp,
+        )
+        : undefined;
+      return {
+        timestamp: pinnedTimestamp,
+        value: point?.value ?? null,
+        enumDescription: signal && point
+          ? getEnumDescription(getDbcSignalInfo(signal), point.value) ?? null
+          : null,
+        sampleAgeSeconds: point ? pinnedTimestamp - point.timestamp : null,
+      };
+    }
+
     const coordinates = cursorCoordinates();
     if (coordinates.timestamp != null) return coordinates;
 
@@ -1913,7 +2002,9 @@ const SignalChart: Component<SignalChartProps> = (props) => {
     const value = `${coordinates.value.toFixed(3)}${signal.unit ? ` ${signal.unit}` : ''}`;
     if (!coordinates.enumDescription) return value;
 
-    const sampleAge = cursorCoordinates().timestamp != null
+    const hasCursorTime = cursorCoordinates().timestamp != null
+      || (xMeasurementMode() === 'time' && timeCursorTimestamp() != null);
+    const sampleAge = hasCursorTime
       ? formatSampleAge(coordinates.sampleAgeSeconds ?? 0)
       : '最新';
     return `${value}（${coordinates.enumDescription}） · ${sampleAge}`;
@@ -1958,6 +2049,14 @@ const SignalChart: Component<SignalChartProps> = (props) => {
     setViewMode(mode);
     saveViewMode(props.projectName, mode);
     setIsViewMenuOpen(false);
+  };
+
+  const selectXMeasurementMode = (mode: XMeasurementMode) => {
+    setXMeasurementMode(mode);
+    setTimeCursorTimestamp(null);
+    setTimeDifferenceCursors({ a: null, b: null });
+    setIsMeasurementMenuOpen(false);
+    if (plot) drawCursorPoints(plot);
   };
 
   const clearPlot = () => {
@@ -2365,6 +2464,45 @@ const SignalChart: Component<SignalChartProps> = (props) => {
     const handleXAxisPointerDown = (event: PointerEvent) => {
       if (!plot || event.button !== 0) return;
       const target = event.target as Node;
+      if (xMeasurementMode() !== null) {
+        if (!plot.over.contains(target)) return;
+        const overRect = plot.over.getBoundingClientRect();
+        if (
+          event.clientX < overRect.left ||
+          event.clientX > overRect.right ||
+          event.clientY < overRect.top ||
+          event.clientY > overRect.bottom ||
+          overRect.width <= 0
+        ) return;
+
+        const timestamp = timestampAtPlotX(
+          plot,
+          Math.max(0, Math.min(overRect.width, event.clientX - overRect.left)),
+        );
+        if (xMeasurementMode() === 'time') {
+          draggingMeasurementCursor = 'time';
+          setTimeCursorTimestamp(timestamp);
+        } else {
+          const cursors = timeDifferenceCursors();
+          draggingMeasurementCursor = cursors.a == null
+            ? 'a'
+            : cursors.b == null
+              ? 'b'
+              : Math.abs(timestamp - cursors.a) <= Math.abs(timestamp - cursors.b)
+                ? 'a'
+                : 'b';
+          setTimeDifferenceCursors({
+            ...cursors,
+            [draggingMeasurementCursor]: timestamp,
+          });
+        }
+        measurementPointerId = event.pointerId;
+        plot.over.setPointerCapture(event.pointerId);
+        drawCursorPoints(plot);
+        event.preventDefault();
+        return;
+      }
+
       const inPlot = plot.over.contains(target);
       const plotRect = plot.over.getBoundingClientRect();
       const legend = plot.root.querySelector('.u-legend');
@@ -2456,6 +2594,29 @@ const SignalChart: Component<SignalChartProps> = (props) => {
     };
 
     const handleXAxisPointerMove = (event: PointerEvent) => {
+      if (
+        plot &&
+        measurementPointerId === event.pointerId &&
+        draggingMeasurementCursor !== null
+      ) {
+        const overRect = plot.over.getBoundingClientRect();
+        const timestamp = timestampAtPlotX(
+          plot,
+          Math.max(0, Math.min(overRect.width, event.clientX - overRect.left)),
+        );
+        if (draggingMeasurementCursor === 'time') {
+          setTimeCursorTimestamp(timestamp);
+        } else {
+          setTimeDifferenceCursors((cursors) => ({
+            ...cursors,
+            [draggingMeasurementCursor!]: timestamp,
+          }));
+        }
+        drawCursorPoints(plot);
+        event.preventDefault();
+        return;
+      }
+
       if (!plot || xPanPointerId !== event.pointerId) return;
       const deltaX = event.clientX - xPanStartX;
       if (Math.abs(deltaX) < 1) return;
@@ -2495,15 +2656,26 @@ const SignalChart: Component<SignalChartProps> = (props) => {
       setIsPanningXAxis(false);
     };
 
+    const finishMeasurementPointer = (event: PointerEvent) => {
+      if (measurementPointerId !== event.pointerId) return;
+      if (plot?.over.hasPointerCapture(event.pointerId)) {
+        plot.over.releasePointerCapture(event.pointerId);
+      }
+      measurementPointerId = null;
+      draggingMeasurementCursor = null;
+    };
+
     const closeMenus = (event: MouseEvent) => {
       const target = event.target as Node;
       if (!timeMenuRef?.contains(target)) setIsTimeMenuOpen(false);
       if (!viewMenuRef?.contains(target)) setIsViewMenuOpen(false);
+      if (!measurementMenuRef?.contains(target)) setIsMeasurementMenuOpen(false);
     };
     const onMenuKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         setIsTimeMenuOpen(false);
         setIsViewMenuOpen(false);
+        setIsMeasurementMenuOpen(false);
       }
     };
     const flushXAxisPanRedraw = () => {
@@ -2531,8 +2703,10 @@ const SignalChart: Component<SignalChartProps> = (props) => {
     plotStageRef.addEventListener('pointermove', handleXAxisPointerMove);
     plotStageRef.addEventListener('pointermove', handleYAxisPointerMove);
     plotStageRef.addEventListener('pointerup', finishXAxisPan);
+    plotStageRef.addEventListener('pointerup', finishMeasurementPointer);
     plotStageRef.addEventListener('pointerup', finishYAxisPan);
     plotStageRef.addEventListener('pointercancel', finishXAxisPan);
+    plotStageRef.addEventListener('pointercancel', finishMeasurementPointer);
     plotStageRef.addEventListener('pointercancel', finishYAxisPan);
     document.addEventListener('mousedown', closeMenus);
     document.addEventListener('keydown', onMenuKeyDown);
@@ -2635,8 +2809,10 @@ const SignalChart: Component<SignalChartProps> = (props) => {
       plotStageRef.removeEventListener('pointermove', handleXAxisPointerMove);
       plotStageRef.removeEventListener('pointermove', handleYAxisPointerMove);
       plotStageRef.removeEventListener('pointerup', finishXAxisPan);
+      plotStageRef.removeEventListener('pointerup', finishMeasurementPointer);
       plotStageRef.removeEventListener('pointerup', finishYAxisPan);
       plotStageRef.removeEventListener('pointercancel', finishXAxisPan);
+      plotStageRef.removeEventListener('pointercancel', finishMeasurementPointer);
       plotStageRef.removeEventListener('pointercancel', finishYAxisPan);
       document.removeEventListener('mousedown', closeMenus);
       document.removeEventListener('keydown', onMenuKeyDown);
@@ -2730,6 +2906,51 @@ const SignalChart: Component<SignalChartProps> = (props) => {
         >
           <ChartScatter size={14} strokeWidth={2} />
         </button>
+
+        <div ref={measurementMenuRef} class="signal-chart__time-control">
+          <button
+            class="signal-chart__tool-btn signal-chart__time-button"
+            classList={{
+              'signal-chart__tool-btn--active':
+                xMeasurementMode() !== null || isMeasurementMenuOpen(),
+            }}
+            title="X 轴测量游标"
+            aria-label="X 轴测量游标"
+            aria-haspopup="menu"
+            aria-expanded={isMeasurementMenuOpen()}
+            onClick={() => setIsMeasurementMenuOpen((open) => !open)}
+          >
+            <RulerDimensionLine size={14} strokeWidth={2} />
+            {isMeasurementMenuOpen() ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
+          </button>
+          <Show when={isMeasurementMenuOpen()}>
+            <div class="signal-chart__time-menu" role="menu" aria-label="X 轴测量游标">
+              <For each={[
+                { value: 'time' as const, label: '时间游标（读取信号值）' },
+                { value: 'delta-time' as const, label: '时间差测量（Δt）' },
+                { value: null as XMeasurementMode, label: '关闭测量游标' },
+              ]}>
+                {(option) => (
+                  <button
+                    class="signal-chart__time-menu-item"
+                    classList={{
+                      'signal-chart__time-menu-item--selected':
+                        xMeasurementMode() === option.value,
+                    }}
+                    role="menuitemradio"
+                    aria-checked={xMeasurementMode() === option.value}
+                    onClick={() => selectXMeasurementMode(option.value)}
+                  >
+                    <span class="signal-chart__time-menu-check">
+                      {xMeasurementMode() === option.value && <Check size={12} />}
+                    </span>
+                    <span>{option.label}</span>
+                  </button>
+                )}
+              </For>
+            </div>
+          </Show>
+        </div>
 
         <button
           class="signal-chart__tool-btn"
@@ -2885,9 +3106,19 @@ const SignalChart: Component<SignalChartProps> = (props) => {
                       </div>
                       <div class="signal-chart__sig-row-bottom">
                         <span class="signal-chart__sig-value">
-                          {latestValues().get(key)?.value.toFixed(3) ?? '\u2014'}
+                          {sidebarValues().get(key)?.value.toFixed(3) ?? '\u2014'}
                         </span>
                         <span class="signal-chart__sig-unit">{s.unit || ''}</span>
+                        <Show when={xMeasurementMode() === 'time' && timeCursorTimestamp() != null}>
+                          <span
+                            class="signal-chart__sig-range"
+                            title={sidebarValues().has(key)
+                              ? `游标时刻前最近采样: ${formatXAxisValue(sidebarValues().get(key)!.timestamp)}`
+                              : '游标时刻前没有采样'}
+                          >
+                            游标值
+                          </span>
+                        </Show>
                         {hasRange && (
                           <span class="signal-chart__sig-range">[{s.min} .. {s.max}]</span>
                         )}
@@ -2908,6 +3139,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
           classList={{
             'signal-chart__plot-stage--panning': isPanningXAxis(),
             'signal-chart__plot-stage--stacked': viewMode() === 'stacked',
+            'signal-chart__plot-stage--measuring': xMeasurementMode() !== null,
           }}
         >
           <div
@@ -3079,6 +3311,14 @@ const SignalChart: Component<SignalChartProps> = (props) => {
           </div>
         </div>
         <div class="signal-chart__statusbar-right">
+          <Show when={timeDeltaSeconds() != null}>
+            <div class="signal-chart__status-item">
+              <span class="signal-chart__status-label">Δt:</span>
+              <span class="signal-chart__status-value">
+                {Number(timeDeltaSeconds()!.toFixed(6))} s
+              </span>
+            </div>
+          </Show>
           <div class="signal-chart__status-item">
             <span class="signal-chart__status-label">数据点:</span>
             <span class="signal-chart__status-value">{formatCount(dataPointCount())}</span>
