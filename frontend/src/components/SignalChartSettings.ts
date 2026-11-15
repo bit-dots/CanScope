@@ -24,6 +24,10 @@ export function loadSampleMarkersEnabled(projectName: string): boolean {
   return loadSettings(projectName).sampleMarkersEnabled === true;
 }
 
+export function loadSnapToSamples(projectName: string): boolean {
+  return loadSettings(projectName).snapToSamples !== false;
+}
+
 export function loadYAxisAutoFit(projectName: string): boolean {
   return loadSettings(projectName).yAxisAutoFit !== false;
 }
@@ -54,6 +58,10 @@ export function saveGridEnabled(projectName: string, gridEnabled: boolean): void
 
 export function saveSampleMarkersEnabled(projectName: string, enabled: boolean): void {
   saveSettings(projectName, { sampleMarkersEnabled: enabled });
+}
+
+export function saveSnapToSamples(projectName: string, enabled: boolean): void {
+  saveSettings(projectName, { snapToSamples: enabled });
 }
 
 export function saveYAxisAutoFit(projectName: string, yAxisAutoFit: boolean): void {

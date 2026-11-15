@@ -36,12 +36,14 @@ import { chartSignalKey } from '../types';
 import {
   loadGridEnabled,
   loadSampleMarkersEnabled,
+  loadSnapToSamples,
   loadTimeFormat,
   loadYAxisAutoFit,
   loadYAxisViewportWidth,
   loadViewMode,
   saveGridEnabled,
   saveSampleMarkersEnabled,
+  saveSnapToSamples,
   saveTimeFormat,
   saveYAxisAutoFit,
   saveYAxisViewportWidth,
@@ -253,6 +255,39 @@ function previousChartPoint(
   return current?.timestamp === timestamp ? current : points[insertion - 1];
 }
 
+function nearestChartPointInRange(
+  points: ChartDataPoint[],
+  timestamp: number,
+  min: number,
+  max: number,
+): ChartDataPoint | undefined {
+  const first = lowerBoundChartPoint(points, min);
+  let low = first;
+  let high = points.length;
+  while (low < high) {
+    const midpoint = Math.floor((low + high) / 2);
+    if (points[midpoint].timestamp <= max) low = midpoint + 1;
+    else high = midpoint;
+  }
+  const end = low;
+  if (first >= end) return undefined;
+
+  low = first;
+  high = end;
+  while (low < high) {
+    const midpoint = Math.floor((low + high) / 2);
+    if (points[midpoint].timestamp < timestamp) low = midpoint + 1;
+    else high = midpoint;
+  }
+  const before = points[low - 1];
+  const after = points[low];
+  return !before
+    ? after
+    : !after || timestamp - before.timestamp <= after.timestamp - timestamp
+      ? before
+      : after;
+}
+
 function getEnumDescription(
   dbcSignal: DbcSignalInfo | undefined,
   physicalValue: number,
@@ -401,6 +436,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
   const [sampleMarkersEnabled, setSampleMarkersEnabled] = createSignal(
     loadSampleMarkersEnabled(props.projectName),
   );
+  const [snapToSamples, setSnapToSamples] = createSignal(loadSnapToSamples(props.projectName));
   const [yAxisAutoFit, setYAxisAutoFit] = createSignal(loadYAxisAutoFit(props.projectName));
   const [xAxisFollowingLatest, setXAxisFollowingLatest] = createSignal(true);
   const [isPanningXAxis, setIsPanningXAxis] = createSignal(false);
@@ -417,6 +453,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
   let measurementMenuRef!: HTMLDivElement;
   let measurementPointerId: number | null = null;
   let draggingMeasurementCursor: XMeasurementCursor | null = null;
+  let measurementSnapAnchorSignalKey: string | null = null;
   let xAxisFollowSpan = DEFAULT_X_AXIS_WINDOW_SECONDS;
   const frozenYRanges = new Map<string, { min: number; max: number }>();
 
@@ -2076,9 +2113,53 @@ const SignalChart: Component<SignalChartProps> = (props) => {
     setXMeasurementMode(mode);
     setTimeCursorTimestamp(null);
     setTimeDifferenceCursors({ a: null, b: null });
+    measurementSnapAnchorSignalKey = null;
     setIsHoveringMeasurementCursor(false);
     setIsDraggingXMeasurementCursor(false);
     setIsMeasurementMenuOpen(false);
+    if (plot) drawCursorPoints(plot);
+  };
+
+  const getMeasurementSnapAnchor = () => {
+    const storedAnchor = measurementSnapAnchorSignalKey
+      ? props.signals.find((signal) =>
+        chartSignalKey(signal) === measurementSnapAnchorSignalKey && signal.visible
+      )
+      : null;
+    const anchor = storedAnchor ?? primaryAxisSignal();
+    measurementSnapAnchorSignalKey = anchor ? chartSignalKey(anchor) : null;
+    return anchor;
+  };
+
+  const snapMeasurementTimestamp = (timestamp: number) => {
+    const anchor = getMeasurementSnapAnchor();
+    const range = activeXAxisRange;
+    if (!snapToSamples() || !anchor || !range) return timestamp;
+
+    const point = nearestChartPointInRange(
+      historyForView()[chartSignalKey(anchor)] ?? [],
+      timestamp,
+      range.min,
+      range.max,
+    );
+    return point?.timestamp ?? timestamp;
+  };
+
+  const applySnapToSamples = (enabled: boolean) => {
+    setSnapToSamples(enabled);
+    saveSnapToSamples(props.projectName, enabled);
+    if (!enabled) return;
+
+    if (xMeasurementMode() === 'time') {
+      const timestamp = timeCursorTimestamp();
+      if (timestamp != null) setTimeCursorTimestamp(snapMeasurementTimestamp(timestamp));
+    } else if (xMeasurementMode() === 'delta-time') {
+      const cursors = timeDifferenceCursors();
+      setTimeDifferenceCursors({
+        a: cursors.a == null ? null : snapMeasurementTimestamp(cursors.a),
+        b: cursors.b == null ? null : snapMeasurementTimestamp(cursors.b),
+      });
+    }
     if (plot) drawCursorPoints(plot);
   };
 
@@ -2529,10 +2610,11 @@ const SignalChart: Component<SignalChartProps> = (props) => {
           overRect.width <= 0
         ) return;
 
-        const timestamp = timestampAtPlotX(
+        const pointerTimestamp = timestampAtPlotX(
           plot,
           Math.max(0, Math.min(overRect.width, event.clientX - overRect.left)),
         );
+        const timestamp = snapMeasurementTimestamp(pointerTimestamp);
         if (xMeasurementMode() === 'time') {
           draggingMeasurementCursor = 'time';
           setTimeCursorTimestamp(timestamp);
@@ -2659,10 +2741,11 @@ const SignalChart: Component<SignalChartProps> = (props) => {
         draggingMeasurementCursor !== null
       ) {
         const overRect = plot.over.getBoundingClientRect();
-        const timestamp = timestampAtPlotX(
+        const pointerTimestamp = timestampAtPlotX(
           plot,
           Math.max(0, Math.min(overRect.width, event.clientX - overRect.left)),
         );
+        const timestamp = snapMeasurementTimestamp(pointerTimestamp);
         if (draggingMeasurementCursor === 'time') {
           setTimeCursorTimestamp(timestamp);
         } else {
@@ -3422,7 +3505,11 @@ const SignalChart: Component<SignalChartProps> = (props) => {
       </Show>
 
       <Show when={showSettings()}>
-        <SignalChartSettingsDialog onClose={() => setShowSettings(false)} />
+        <SignalChartSettingsDialog
+          snapToSamples={snapToSamples()}
+          onApply={applySnapToSamples}
+          onClose={() => setShowSettings(false)}
+        />
       </Show>
     </div>
   );
