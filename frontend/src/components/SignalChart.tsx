@@ -16,6 +16,7 @@ import {
   ChevronUp,
   Check,
   Grid3X3,
+  ChartScatter,
   Scaling,
   Pause,
   Play,
@@ -32,11 +33,13 @@ import type {
 import { chartSignalKey } from '../types';
 import {
   loadGridEnabled,
+  loadSampleMarkersEnabled,
   loadTimeFormat,
   loadYAxisAutoFit,
   loadYAxisViewportWidth,
   loadViewMode,
   saveGridEnabled,
+  saveSampleMarkersEnabled,
   saveTimeFormat,
   saveYAxisAutoFit,
   saveYAxisViewportWidth,
@@ -200,6 +203,7 @@ const X_AXIS_TICK_GAP = 6;
 const DEFAULT_X_AXIS_WINDOW_SECONDS = 60;
 const MIN_STACKED_LANE_HEIGHT = 120;
 const STACKED_CHART_CHROME_HEIGHT = 64;
+const SAMPLE_MARKER_MIN_SPACING = 5;
 const MAX_CHART_POINTS_PER_PIXEL = 4;
 
 function getTimePrecision(step: number): number {
@@ -379,6 +383,9 @@ const SignalChart: Component<SignalChartProps> = (props) => {
     loadTimeFormat(props.projectName),
   );
   const [gridEnabled, setGridEnabled] = createSignal(loadGridEnabled(props.projectName));
+  const [sampleMarkersEnabled, setSampleMarkersEnabled] = createSignal(
+    loadSampleMarkersEnabled(props.projectName),
+  );
   const [yAxisAutoFit, setYAxisAutoFit] = createSignal(loadYAxisAutoFit(props.projectName));
   const [xAxisFollowingLatest, setXAxisFollowingLatest] = createSignal(true);
   const [isPanningXAxis, setIsPanningXAxis] = createSignal(false);
@@ -840,6 +847,13 @@ const SignalChart: Component<SignalChartProps> = (props) => {
     saveGridEnabled(props.projectName, enabled);
   };
 
+  const toggleSampleMarkers = () => {
+    const enabled = !sampleMarkersEnabled();
+    setSampleMarkersEnabled(enabled);
+    saveSampleMarkersEnabled(props.projectName, enabled);
+    if (plot) redrawChartWindow(plot);
+  };
+
   const viewPaused = () => pausedHistory() !== null;
   const historyForView = () => pausedHistory() ?? props.history;
   const captureChartHistorySnapshot = (history: Record<string, ChartDataPoint[]>) =>
@@ -1286,6 +1300,37 @@ const SignalChart: Component<SignalChartProps> = (props) => {
       + (scale.max - value) / (scale.max - scale.min) * laneHeight;
   };
 
+  const drawSampleMarkers = (
+    ctx: CanvasRenderingContext2D,
+    u: uPlot,
+    signal: ChartSignal,
+    points: ChartDataPoint[],
+    height: number,
+    color: string,
+    previousPoint?: ChartDataPoint,
+  ) => {
+    if (!sampleMarkersEnabled()) return;
+
+    let lastMarkerX = previousPoint
+      ? timestampToCanvasX(previousPoint.timestamp)
+      : Number.NEGATIVE_INFINITY;
+    ctx.save();
+    ctx.fillStyle = color;
+    for (const point of points) {
+      const x = timestampToCanvasX(point.timestamp);
+      if (x - lastMarkerX < SAMPLE_MARKER_MIN_SPACING) continue;
+
+      const y = signalValueToCanvasY(u, signal, point.value, height);
+      if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+
+      ctx.beginPath();
+      ctx.arc(x, y, 2.1, 0, Math.PI * 2);
+      ctx.fill();
+      lastMarkerX = x;
+    }
+    ctx.restore();
+  };
+
   const timestampAtPlotX = (u: uPlot, x: number) => {
     const range = activeXAxisRange ?? {
       min: u.scales.x.min ?? 0,
@@ -1565,6 +1610,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
         hasPoint = true;
       }
       ctx.stroke();
+      drawSampleMarkers(ctx, u, signal, points, canvasState.height, color);
       ctx.restore();
     });
 
@@ -1631,6 +1677,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
         hasPoint = true;
       }
       ctx.stroke();
+      drawSampleMarkers(ctx, u, signal, points, canvasState.height, color, previous);
       ctx.restore();
     });
 
@@ -2158,6 +2205,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
     createEffect(() => {
       setTimeFormat(loadTimeFormat(props.projectName));
       setGridEnabled(loadGridEnabled(props.projectName));
+      setSampleMarkersEnabled(loadSampleMarkersEnabled(props.projectName));
       setYAxisAutoFit(loadYAxisAutoFit(props.projectName));
       setYAxisViewportWidthOverride(loadYAxisViewportWidth(props.projectName));
       setViewMode(loadViewMode(props.projectName));
@@ -2670,6 +2718,17 @@ const SignalChart: Component<SignalChartProps> = (props) => {
           aria-pressed={gridEnabled()}
         >
           <Grid3X3 size={14} strokeWidth={2} />
+        </button>
+
+        <button
+          class="signal-chart__tool-btn"
+          classList={{ 'signal-chart__tool-btn--active': sampleMarkersEnabled() }}
+          onClick={toggleSampleMarkers}
+          title={sampleMarkersEnabled() ? '隐藏采样点' : '显示采样点'}
+          aria-label={sampleMarkersEnabled() ? '隐藏采样点' : '显示采样点'}
+          aria-pressed={sampleMarkersEnabled()}
+        >
+          <ChartScatter size={14} strokeWidth={2} />
         </button>
 
         <button

@@ -20,6 +20,10 @@ export function loadGridEnabled(projectName: string): boolean {
   return loadSettings(projectName).gridEnabled !== false;
 }
 
+export function loadSampleMarkersEnabled(projectName: string): boolean {
+  return loadSettings(projectName).sampleMarkersEnabled === true;
+}
+
 export function loadYAxisAutoFit(projectName: string): boolean {
   return loadSettings(projectName).yAxisAutoFit !== false;
 }
@@ -46,6 +50,10 @@ export function saveViewMode(projectName: string, viewMode: SignalChartViewMode)
 
 export function saveGridEnabled(projectName: string, gridEnabled: boolean): void {
   saveSettings(projectName, { gridEnabled });
+}
+
+export function saveSampleMarkersEnabled(projectName: string, enabled: boolean): void {
+  saveSettings(projectName, { sampleMarkersEnabled: enabled });
 }
 
 export function saveYAxisAutoFit(projectName: string, yAxisAutoFit: boolean): void {
