@@ -1365,12 +1365,60 @@ const SignalChart: Component<SignalChartProps> = (props) => {
         ctx.restore();
       };
 
+      const drawTimeDifference = (a: number | null, b: number | null) => {
+        if (a == null || b == null) return;
+        const xA = (a - range.min) / (range.max - range.min) * canvasState.width;
+        const xB = (b - range.min) / (range.max - range.min) * canvasState.width;
+        const text = `Δt  ${Number((b - a).toFixed(6))} s`;
+        ctx.font = '10px "JetBrains Mono", monospace';
+        const labelWidth = Math.min(
+          ctx.measureText(text).width + 14,
+          Math.max(1, canvasState.width - 8),
+        );
+        const midpoint = Math.max(0, Math.min(canvasState.width, (xA + xB) / 2));
+        const labelLeft = Math.max(
+          4,
+          Math.min(midpoint - labelWidth / 2, canvasState.width - labelWidth - 4),
+        );
+        let labelTop = Math.max(2, canvasState.height - 20);
+        while (
+          labelTop > 2 &&
+          labelPlacements.some((placement) =>
+            labelLeft < placement.right &&
+            labelLeft + labelWidth > placement.left &&
+            labelTop < placement.bottom &&
+            labelTop + 16 > placement.top
+          )
+        ) {
+          labelTop = Math.max(2, labelTop - 18);
+        }
+        labelPlacements.push({
+          left: labelLeft,
+          right: labelLeft + labelWidth,
+          top: labelTop,
+          bottom: labelTop + 16,
+        });
+
+        ctx.save();
+        ctx.beginPath();
+        ctx.roundRect(labelLeft, labelTop, labelWidth, 16, 3);
+        ctx.fillStyle = 'rgba(25, 30, 34, 0.94)';
+        ctx.fill();
+        ctx.strokeStyle = '#9ca8b3';
+        ctx.lineWidth = 1;
+        ctx.stroke();
+        ctx.fillStyle = '#e2e8ec';
+        ctx.fillText(text, labelLeft + 7, labelTop + 11, Math.max(1, labelWidth - 14));
+        ctx.restore();
+      };
+
       if (xMeasurementMode() === 'time') {
         drawMeasurementLine(timeCursorTimestamp(), 'T', '#f4c95d');
       } else if (xMeasurementMode() === 'delta-time') {
         const cursors = timeDifferenceCursors();
         drawMeasurementLine(cursors.a, 'A', '#f4c95d');
         drawMeasurementLine(cursors.b, 'B', '#67c7eb');
+        drawTimeDifference(cursors.a, cursors.b);
       }
     }
 
@@ -2025,12 +2073,6 @@ const SignalChart: Component<SignalChartProps> = (props) => {
       if (point) values.set(chartSignalKey(signal), point);
     }
     return values;
-  });
-
-  const timeDeltaSeconds = createMemo(() => {
-    if (xMeasurementMode() !== 'delta-time') return null;
-    const { a, b } = timeDifferenceCursors();
-    return a != null && b != null ? b - a : null;
   });
 
   const statusBarCoordinates = createMemo(() => {
@@ -3478,14 +3520,6 @@ const SignalChart: Component<SignalChartProps> = (props) => {
           </div>
         </div>
         <div class="signal-chart__statusbar-right">
-          <Show when={timeDeltaSeconds() != null}>
-            <div class="signal-chart__status-item">
-              <span class="signal-chart__status-label">Δt:</span>
-              <span class="signal-chart__status-value">
-                {Number(timeDeltaSeconds()!.toFixed(6))} s
-              </span>
-            </div>
-          </Show>
           <div class="signal-chart__status-item">
             <span class="signal-chart__status-label">数据点:</span>
             <span class="signal-chart__status-value">{formatCount(dataPointCount())}</span>
