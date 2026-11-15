@@ -2224,6 +2224,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
       yPanStartMax = scale.max;
       yPanPlotHeight = plot.bbox.height;
       axisColumn.setPointerCapture(event.pointerId);
+      axisColumn.classList.add('signal-chart__y-axis-column--panning');
       event.preventDefault();
     };
 
@@ -2255,6 +2256,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
       if (yPanTarget?.hasPointerCapture(event.pointerId)) {
         yPanTarget.releasePointerCapture(event.pointerId);
       }
+      yPanTarget?.classList.remove('signal-chart__y-axis-column--panning');
       yPanPointerId = null;
       yPanTarget = null;
       yPanSignalKey = null;

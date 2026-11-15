@@ -487,9 +487,13 @@
 }
 
 .signal-chart__y-axis-column--draggable {
-  cursor: ns-resize;
+  cursor: grab;
   touch-action: none;
   user-select: none;
+}
+
+.signal-chart__y-axis-column--panning {
+  cursor: grabbing;
 }
 
 .signal-chart__y-axis-track {
