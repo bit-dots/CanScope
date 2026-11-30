@@ -572,20 +572,31 @@ const SignalChart: Component<SignalChartProps> = (props) => {
       plotResizeFrame = undefined;
       const stageHeight = plotStageRef?.clientHeight ?? 0;
       if (stageHeight > 0) setPlotStageHeight(stageHeight);
-      if (!plot || !containerRef) return;
-      plot.setSize({ width: containerRef.clientWidth, height: containerRef.clientHeight });
+      const activePlot = plot;
+      if (!activePlot || !containerRef) return;
+      const width = containerRef.clientWidth;
+      const height = containerRef.clientHeight;
+      if (width <= 0 || height <= 0) return;
+
       const currentRange = activeXAxisRange ?? {
-        min: plot.scales.x.min ?? 0,
-        max: plot.scales.x.max ?? DEFAULT_X_AXIS_WINDOW_SECONDS,
+        min: activePlot.scales.x.min ?? 0,
+        max: activePlot.scales.x.max ?? DEFAULT_X_AXIS_WINDOW_SECONDS,
       };
       const range = xAxisFollowingLatest()
         ? getFollowRange(historyForView(), xAxisFollowSpan) ?? currentRange
         : currentRange;
+
+      // uPlot 的 setSize/setScale 只把更新排进微任务；batch 会同步提交，
+      // 否则下面的 drawSeriesWindow 量到的 u.over 仍是旧尺寸。
+      activePlot.batch(() => {
+        activePlot.setSize({ width, height });
+        if (range.max > range.min) activePlot.setScale('x', range);
+      });
+
       if (range.max > range.min) {
-        plot.setScale('x', range);
-        drawSeriesWindow(plot, historyForView(), visibleSignals(), range);
+        drawSeriesWindow(activePlot, historyForView(), visibleSignals(), range);
       }
-      refreshYAxisLayout(plot);
+      refreshYAxisLayout(activePlot);
     });
   };
 
@@ -1299,6 +1310,18 @@ const SignalChart: Component<SignalChartProps> = (props) => {
     const canvasState = ensureSeriesCanvas(u);
     const ctx = cursorPointContext;
     if (!ctx) return;
+
+    // ensureSeriesCanvas 调整 backing 尺寸时会清空曲线画布，而这条路径只画游标点；
+    // 尺寸刚变化时补一次全量重绘，避免曲线被清空后消失。
+    if (canvasState.resized) {
+      const range = activeXAxisRange;
+      if (range && range.max > range.min) {
+        // drawSeriesWindow 末尾会再调用 drawCursorPoints，此时 resized 已为 false。
+        drawSeriesWindow(u, historyForView(), visibleSignals(), range);
+        return;
+      }
+    }
+
     ctx.clearRect(0, 0, canvasState.width, canvasState.height);
 
     const range = activeXAxisRange;
