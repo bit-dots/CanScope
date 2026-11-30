@@ -400,6 +400,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
     lastTimestamp: number | null;
     lastValue: number | null;
   }>();
+  const lastSampleMarkerTimestamps = new Map<string, number>();
   const [plotArea, setPlotArea] = createSignal({ top: 0, height: 0 });
   const [xAxisContext, setXAxisContext] = createSignal({ text: '', left: 0, top: 0 });
   const [xAxisUnit, setXAxisUnit] = createSignal('');
@@ -1484,13 +1485,14 @@ const SignalChart: Component<SignalChartProps> = (props) => {
     points: ChartDataPoint[],
     height: number,
     color: string,
-    previousPoint?: ChartDataPoint,
-  ) => {
-    if (!sampleMarkersEnabled()) return;
+    previousMarkerTimestamp?: number,
+  ): number | null => {
+    if (!sampleMarkersEnabled()) return null;
 
-    let lastMarkerX = previousPoint
-      ? timestampToCanvasX(previousPoint.timestamp)
+    let lastMarkerX = previousMarkerTimestamp != null
+      ? timestampToCanvasX(previousMarkerTimestamp)
       : Number.NEGATIVE_INFINITY;
+    let lastMarkerTimestamp = previousMarkerTimestamp ?? null;
     ctx.save();
     ctx.fillStyle = color;
     for (const point of points) {
@@ -1504,8 +1506,10 @@ const SignalChart: Component<SignalChartProps> = (props) => {
       ctx.arc(x, y, 2.1, 0, Math.PI * 2);
       ctx.fill();
       lastMarkerX = x;
+      lastMarkerTimestamp = point.timestamp;
     }
     ctx.restore();
+    return lastMarkerTimestamp;
   };
 
   const timestampAtPlotX = (u: uPlot, x: number) => {
@@ -1787,7 +1791,19 @@ const SignalChart: Component<SignalChartProps> = (props) => {
         hasPoint = true;
       }
       ctx.stroke();
-      drawSampleMarkers(ctx, u, signal, points, canvasState.height, color);
+      const lastMarkerTimestamp = drawSampleMarkers(
+        ctx,
+        u,
+        signal,
+        points,
+        canvasState.height,
+        color,
+      );
+      if (lastMarkerTimestamp == null) {
+        lastSampleMarkerTimestamps.delete(chartSignalKey(signal));
+      } else {
+        lastSampleMarkerTimestamps.set(chartSignalKey(signal), lastMarkerTimestamp);
+      }
       ctx.restore();
     });
 
@@ -1854,7 +1870,21 @@ const SignalChart: Component<SignalChartProps> = (props) => {
         hasPoint = true;
       }
       ctx.stroke();
-      drawSampleMarkers(ctx, u, signal, points, canvasState.height, color, previous);
+      const key = chartSignalKey(signal);
+      const lastMarkerTimestamp = drawSampleMarkers(
+        ctx,
+        u,
+        signal,
+        points,
+        canvasState.height,
+        color,
+        lastSampleMarkerTimestamps.get(key),
+      );
+      if (lastMarkerTimestamp == null) {
+        lastSampleMarkerTimestamps.delete(key);
+      } else {
+        lastSampleMarkerTimestamps.set(key, lastMarkerTimestamp);
+      }
       ctx.restore();
     });
 
@@ -1919,6 +1949,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
 
     const ticks = drawXAxisBufferSegment(u, 0, canvasViewportWidth * 2);
     drawVerticalGridSegment(u, ticks, 0, canvasViewportWidth * 2);
+    lastSampleMarkerTimestamps.clear();
     drawSeriesWindowData(u, history, signals, range);
     renderedSeriesRange = range;
     rememberRenderedHistory(history, signals);
@@ -3028,6 +3059,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
       canvasViewportWidth = 0;
       renderedSeriesRange = null;
       renderedHistoryState.clear();
+      lastSampleMarkerTimestamps.clear();
     });
   });
 
