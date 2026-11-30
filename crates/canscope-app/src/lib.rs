@@ -1658,14 +1658,13 @@ fn playlist_add(
 }
 
 fn validate_asc_path(path: &Path) -> Result<(), String> {
-    if path
-        .extension()
-        .is_some_and(|extension| extension.eq_ignore_ascii_case("asc"))
-    {
+    if path.extension().is_some_and(|extension| {
+        extension.eq_ignore_ascii_case("asc") || extension.eq_ignore_ascii_case("csv")
+    }) {
         Ok(())
     } else {
         Err(format!(
-            "回放目前仅支持 ASC 格式的 CAN 日志文件：{}",
+            "回放目前仅支持 ASC 或 CSV 格式的 CAN 日志文件：{}",
             path.display()
         ))
     }
@@ -1682,7 +1681,7 @@ fn find_asc_files(folder: &Path) -> Vec<PathBuf> {
                 if path.is_dir() {
                     dirs.push(path);
                 } else if let Some(ext) = path.extension() {
-                    if ext.eq_ignore_ascii_case("asc") {
+                    if ext.eq_ignore_ascii_case("asc") || ext.eq_ignore_ascii_case("csv") {
                         result.push(path);
                     }
                 }
@@ -1803,7 +1802,7 @@ fn playlist_add_folder(
 
     let asc_paths = find_asc_files(&folder);
     if asc_paths.is_empty() {
-        return Err(format!("文件夹中未找到 .asc 文件: {}", folder_path));
+        return Err(format!("文件夹中未找到 .asc 或 .csv 文件: {}", folder_path));
     }
 
     let saved_channel_mappings = state
@@ -2845,12 +2844,14 @@ mod tests {
     }
 
     #[test]
-    fn playback_accepts_asc_extensions_case_insensitively() {
+    fn playback_accepts_asc_and_csv_extensions_case_insensitively() {
         assert!(validate_asc_path(Path::new("capture.asc")).is_ok());
         assert!(validate_asc_path(Path::new("capture.ASC")).is_ok());
+        assert!(validate_asc_path(Path::new("capture.csv")).is_ok());
+        assert!(validate_asc_path(Path::new("capture.CSV")).is_ok());
         assert!(validate_asc_path(Path::new("capture.blf"))
             .unwrap_err()
-            .contains("仅支持 ASC"));
+            .contains("仅支持 ASC 或 CSV"));
     }
 
     #[test]

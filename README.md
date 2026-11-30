@@ -18,7 +18,7 @@
 
 ## ✨ Features
 
-- 📂 **Multi-format Support** — Load CAN log files in ASC / CSV format, with BLF / TRC planned
+- 📂 **ASC / CSV Log Loading** — Load CAN logs in ASC or the supported first-version CSV format; BLF / TRC support is planned
 - 🗂️ **DBC Signal Decoding** — Load DBC databases and decode signal values automatically; supports Intel / Motorola byte order, multiplexed signals, floating-point signals, and value table mapping
 - 🚀 **Virtual Scrolling** — Browse 100k+ frames smoothly with virtual scrolling at 60 fps
 - ▶️ **Playback Control** — Play / Pause / Stop / Seek / Frame stepping — replay CAN data like a video player

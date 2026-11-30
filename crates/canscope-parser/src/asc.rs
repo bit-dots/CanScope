@@ -1,5 +1,5 @@
-use std::collections::hash_map::DefaultHasher;
 use std::collections::VecDeque;
+use std::collections::hash_map::DefaultHasher;
 use std::fs::{self, File};
 use std::hash::{Hash, Hasher};
 use std::io::{BufRead, BufReader};
@@ -10,7 +10,7 @@ use std::time::UNIX_EPOCH;
 use canscope_core::{
     BusType, CanFrame, CanFrameStream, FileFormat, SeekError, SourceType, StreamMetadata,
 };
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::error::ParseError;
 
@@ -19,7 +19,126 @@ const MONTH_NAMES: [&str; 12] = [
 ];
 const READ_PAGE_SIZE: usize = 512;
 const MAX_PAGE_SIZE: usize = 4096;
-const INDEX_SCHEMA_VERSION: i64 = 4;
+const INDEX_SCHEMA_VERSION: i64 = 5;
+
+fn normalized_csv_header(value: &str) -> String {
+    value
+        .trim_start_matches('\u{feff}')
+        .trim()
+        .to_ascii_lowercase()
+        .chars()
+        .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '_' })
+        .collect::<String>()
+        .trim_matches('_')
+        .to_string()
+}
+
+fn find_csv_column(headers: &[String], aliases: &[&str]) -> Option<usize> {
+    headers
+        .iter()
+        .position(|header| aliases.contains(&header.as_str()))
+}
+
+fn parse_csv_timestamp(value: &str, header: &str) -> Result<f64, ()> {
+    let value = value.trim().replace(',', ".");
+    let mut timestamp = value.parse::<f64>().map_err(|_| ())?;
+    let normalized = normalized_csv_header(header);
+    if normalized.contains("ms")
+        || normalized.contains("millisecond")
+        || normalized.contains("milliseconds")
+    {
+        timestamp /= 1000.0;
+    }
+    if !timestamp.is_finite() || timestamp < 0.0 {
+        return Err(());
+    }
+    Ok(timestamp)
+}
+
+fn parse_csv_can_id(value: &str) -> Result<(u32, bool), ()> {
+    let value = value.trim();
+    if value.is_empty() {
+        return Err(());
+    }
+    let (digits, explicit_hex) = value
+        .strip_prefix("0x")
+        .or_else(|| value.strip_prefix("0X"))
+        .map_or((value, false), |digits| (digits, true));
+    let can_id = if explicit_hex {
+        u32::from_str_radix(digits, 16).map_err(|_| ())?
+    } else if digits.chars().all(|ch| ch.is_ascii_digit()) {
+        digits.parse::<u32>().map_err(|_| ())?
+    } else {
+        u32::from_str_radix(digits, 16).map_err(|_| ())?
+    };
+    if can_id > 0x1fff_ffff {
+        return Err(());
+    }
+    Ok((can_id, can_id > 0x7ff))
+}
+
+fn parse_csv_bus_id(value: Option<&str>) -> Result<u8, ()> {
+    let Some(value) = value.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(0);
+    };
+    let bus_id = if let Some(hex) = value
+        .strip_prefix("0x")
+        .or_else(|| value.strip_prefix("0X"))
+    {
+        u8::from_str_radix(hex, 16).map_err(|_| ())?
+    } else {
+        value.parse::<u8>().map_err(|_| ())?
+    };
+    Ok(bus_id)
+}
+
+fn parse_csv_data(value: &str) -> Result<(u8, [u8; 64]), ()> {
+    let mut data = [0u8; 64];
+    let value = value.trim();
+    if value.is_empty() {
+        return Ok((0, data));
+    }
+    let has_byte_separators = value
+        .chars()
+        .any(|ch| matches!(ch, ' ' | ',' | ';' | '\t' | '-' | ':'));
+    let bytes = if has_byte_separators {
+        value
+            .split(|ch| matches!(ch, ' ' | ',' | ';' | '\t' | '-' | ':'))
+            .filter(|token| !token.trim().is_empty())
+            .map(|token| {
+                let token = token
+                    .trim()
+                    .trim_start_matches("0x")
+                    .trim_start_matches("0X");
+                if token.len() != 2 {
+                    return Err(());
+                }
+                u8::from_str_radix(token, 16).map_err(|_| ())
+            })
+            .collect::<Result<Vec<_>, ()>>()?
+    } else {
+        let compact = value.trim_start_matches("0x").trim_start_matches("0X");
+        if compact.len() % 2 != 0 {
+            return Err(());
+        }
+        compact
+            .as_bytes()
+            .chunks(2)
+            .map(|pair| {
+                std::str::from_utf8(pair)
+                    .ok()
+                    .and_then(|hex| u8::from_str_radix(hex, 16).ok())
+                    .ok_or(())
+            })
+            .collect::<Result<Vec<_>, ()>>()?
+    };
+    if bytes.len() > 64 {
+        return Err(());
+    }
+    let dlc = bytes.len() as u8;
+    data[..bytes.len()].copy_from_slice(&bytes);
+    Ok((dlc, data))
+}
 
 fn parse_asc_can_id(value: &str) -> Result<(u32, bool), ()> {
     let (digits, explicit_extended) = value
@@ -101,6 +220,15 @@ impl AscReader {
     ) -> Result<Self, ParseError> {
         let path = path.as_ref();
         let canonical_path = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let source_format = if path
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("csv"))
+        {
+            FileFormat::Csv
+        } else {
+            FileFormat::Asc
+        };
         let file_metadata = fs::metadata(path).map_err(|e| ParseError::FileRead {
             path: path.to_path_buf(),
             source: e,
@@ -213,7 +341,7 @@ impl AscReader {
         let metadata = StreamMetadata {
             source_type: SourceType::File {
                 path: canonical_path,
-                format: FileFormat::Asc,
+                format: source_format,
             },
             bus_type: BusType::Can,
             bus_count: cached.2,
@@ -233,6 +361,260 @@ impl AscReader {
         })
     }
 
+    fn build_csv_index(
+        path: &Path,
+        connection: &mut Connection,
+        source_size: i64,
+        modified_ns: i64,
+        progress: &mut impl FnMut(u64) -> Result<(), String>,
+    ) -> Result<(), ParseError> {
+        let mut first_line = String::new();
+        std::io::BufRead::read_line(
+            &mut std::io::BufReader::new(File::open(path).map_err(|e| ParseError::FileRead {
+                path: path.to_path_buf(),
+                source: e,
+            })?),
+            &mut first_line,
+        )
+        .map_err(|e| ParseError::FileRead {
+            path: path.to_path_buf(),
+            source: e,
+        })?;
+        let delimiter = if first_line.contains(';') && !first_line.contains(',') {
+            b';'
+        } else {
+            b','
+        };
+
+        let mut csv_reader = csv::ReaderBuilder::new()
+            .has_headers(true)
+            .delimiter(delimiter)
+            .flexible(true)
+            .from_path(path)
+            .map_err(|e| ParseError::FileRead {
+                path: path.to_path_buf(),
+                source: std::io::Error::new(std::io::ErrorKind::InvalidData, e),
+            })?;
+        let headers = csv_reader
+            .headers()
+            .map_err(|e| ParseError::InvalidHeader {
+                line: 1,
+                text: e.to_string(),
+            })?
+            .iter()
+            .map(normalized_csv_header)
+            .collect::<Vec<_>>();
+
+        let timestamp_column = find_csv_column(
+            &headers,
+            &[
+                "timestamp",
+                "timestamp_s",
+                "time",
+                "time_s",
+                "seconds",
+                "timestamp_ms",
+                "time_ms",
+                "millisecond",
+                "milliseconds",
+            ],
+        );
+        let can_id_column = find_csv_column(
+            &headers,
+            &[
+                "can_id",
+                "canid",
+                "identifier",
+                "arbitration_id",
+                "arb_id",
+                "id",
+            ],
+        );
+        let data_column = find_csv_column(
+            &headers,
+            &["data", "payload", "bytes", "data_bytes", "data_hex"],
+        );
+        let timestamp_column = timestamp_column.ok_or_else(|| ParseError::InvalidHeader {
+            line: 1,
+            text: "missing timestamp/time column".to_string(),
+        })?;
+        let can_id_column = can_id_column.ok_or_else(|| ParseError::InvalidHeader {
+            line: 1,
+            text: "missing can_id/identifier column".to_string(),
+        })?;
+        let data_column = data_column.ok_or_else(|| ParseError::InvalidHeader {
+            line: 1,
+            text: "missing data/payload column".to_string(),
+        })?;
+        let dlc_column = find_csv_column(&headers, &["dlc", "data_length", "length"]);
+        let bus_column = find_csv_column(
+            &headers,
+            &["bus_id", "bus", "channel", "channel_id", "can_channel"],
+        );
+        let extended_column = find_csv_column(
+            &headers,
+            &["is_extended", "extended", "frame_format", "ide"],
+        );
+        let remote_column = find_csv_column(&headers, &["is_remote", "remote", "rtr"]);
+        let fd_column = find_csv_column(&headers, &["is_fd", "fd", "canfd"]);
+        let tx_column = find_csv_column(&headers, &["is_tx", "tx", "direction"]);
+
+        let transaction = connection
+            .transaction()
+            .map_err(|e| ParseError::IndexError(e.to_string()))?;
+        transaction
+            .execute("DELETE FROM frames", [])
+            .map_err(|e| ParseError::IndexError(e.to_string()))?;
+        transaction
+            .execute("DELETE FROM source_metadata", [])
+            .map_err(|e| ParseError::IndexError(e.to_string()))?;
+        let mut insert_frame = transaction
+            .prepare_cached(
+                "INSERT INTO frames (seq, timestamp, bus_id, can_id, flags, dlc, data)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            )
+            .map_err(|e| ParseError::IndexError(e.to_string()))?;
+
+        let timestamp_header = headers[timestamp_column].clone();
+        let mut frame_count = 0u64;
+        let mut min_timestamp = f64::INFINITY;
+        let mut max_timestamp = f64::NEG_INFINITY;
+        let mut max_bus = 0u8;
+
+        for (record_index, record) in csv_reader.records().enumerate() {
+            let line_number = record_index + 2;
+            let record = record.map_err(|e| ParseError::InvalidFrame {
+                line: line_number,
+                text: e.to_string(),
+            })?;
+            let get = |column: usize| record.get(column).unwrap_or("").trim();
+            let timestamp =
+                parse_csv_timestamp(get(timestamp_column), &timestamp_header).map_err(|_| {
+                    ParseError::InvalidFrame {
+                        line: line_number,
+                        text: format!("invalid timestamp '{}'", get(timestamp_column)),
+                    }
+                })?;
+            let (can_id, inferred_extended) =
+                parse_csv_can_id(get(can_id_column)).map_err(|_| ParseError::InvalidFrame {
+                    line: line_number,
+                    text: format!("invalid CAN ID '{}'", get(can_id_column)),
+                })?;
+            let (dlc_from_data, data) =
+                parse_csv_data(get(data_column)).map_err(|_| ParseError::InvalidFrame {
+                    line: line_number,
+                    text: format!("invalid data payload '{}'", get(data_column)),
+                })?;
+            let dlc = if let Some(column) = dlc_column {
+                get(column)
+                    .parse::<u8>()
+                    .map_err(|_| ParseError::InvalidFrame {
+                        line: line_number,
+                        text: format!("invalid DLC '{}'", get(column)),
+                    })?
+            } else {
+                dlc_from_data
+            };
+            if dlc > 64 {
+                return Err(ParseError::InvalidFrame {
+                    line: line_number,
+                    text: format!("DLC exceeds 64: {dlc}"),
+                });
+            }
+
+            let bus_id = if let Some(column) = bus_column {
+                parse_csv_bus_id(Some(get(column))).map_err(|_| ParseError::InvalidFrame {
+                    line: line_number,
+                    text: format!("invalid bus/channel '{}'", get(column)),
+                })?
+            } else {
+                0
+            };
+            let is_extended = if let Some(column) = extended_column {
+                let value = get(column).to_ascii_lowercase();
+                matches!(value.as_str(), "1" | "true" | "yes" | "y" | "extended")
+            } else {
+                inferred_extended
+            };
+            let is_remote = remote_column
+                .map(|column| {
+                    matches!(
+                        get(column).to_ascii_lowercase().as_str(),
+                        "1" | "true" | "yes" | "y" | "rtr"
+                    )
+                })
+                .unwrap_or(false);
+            let is_fd = fd_column
+                .map(|column| {
+                    matches!(
+                        get(column).to_ascii_lowercase().as_str(),
+                        "1" | "true" | "yes" | "y"
+                    )
+                })
+                .unwrap_or(false);
+            let is_tx = tx_column
+                .map(|column| {
+                    matches!(
+                        get(column).to_ascii_lowercase().as_str(),
+                        "1" | "true" | "tx" | "yes" | "y"
+                    )
+                })
+                .unwrap_or(false);
+
+            let flags = i64::from(is_extended)
+                | (i64::from(is_remote) << 1)
+                | (i64::from(is_fd) << 2)
+                | (i64::from(is_tx) << 3);
+            insert_frame
+                .execute(params![
+                    frame_count as i64,
+                    timestamp,
+                    bus_id,
+                    can_id,
+                    flags,
+                    dlc,
+                    &data[..],
+                ])
+                .map_err(|e| ParseError::IndexError(e.to_string()))?;
+
+            min_timestamp = min_timestamp.min(timestamp);
+            max_timestamp = max_timestamp.max(timestamp);
+            max_bus = max_bus.max(bus_id.saturating_add(1));
+            frame_count += 1;
+            if frame_count % 10_000 == 0 {
+                progress(frame_count).map_err(ParseError::IndexError)?;
+            }
+        }
+
+        if frame_count == 0 {
+            return Err(ParseError::InvalidHeader {
+                line: 1,
+                text: "CSV contains no CAN frames".to_string(),
+            });
+        }
+        progress(frame_count).map_err(ParseError::IndexError)?;
+        drop(insert_frame);
+        transaction
+            .execute(
+                "INSERT INTO source_metadata
+                 (id, schema_version, source_size, modified_ns, total_frames, duration, bus_count, start_time)
+                 VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![
+                    INDEX_SCHEMA_VERSION,
+                    source_size,
+                    modified_ns,
+                    frame_count as i64,
+                    max_timestamp,
+                    max_bus,
+                    Option::<String>::None,
+                ],
+            )
+            .map_err(|e| ParseError::IndexError(e.to_string()))?;
+        transaction
+            .commit()
+            .map_err(|e| ParseError::IndexError(e.to_string()))
+    }
+
     fn build_index(
         path: &Path,
         connection: &mut Connection,
@@ -240,6 +622,13 @@ impl AscReader {
         modified_ns: i64,
         progress: &mut impl FnMut(u64) -> Result<(), String>,
     ) -> Result<(), ParseError> {
+        if path
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("csv"))
+        {
+            return Self::build_csv_index(path, connection, source_size, modified_ns, progress);
+        }
         let file = File::open(path).map_err(|e| ParseError::FileRead {
             path: path.to_path_buf(),
             source: e,
@@ -857,7 +1246,7 @@ impl CanFrameStream for AscReader {
 mod tests {
     use std::io::Write;
 
-    use canscope_core::CanFrameStream;
+    use canscope_core::{CanFrameStream, FileFormat};
 
     use crate::AscReader;
 
@@ -867,6 +1256,61 @@ mod tests {
         let mut file = std::fs::File::create(&path).unwrap();
         file.write_all(content.as_bytes()).unwrap();
         path.to_string_lossy().to_string()
+    }
+
+    fn write_temp_csv(name: &str, content: &str) -> String {
+        let dir = std::env::temp_dir();
+        let path = dir.join(format!("canscope_test_{}_{}.csv", std::process::id(), name));
+        let mut file = std::fs::File::create(&path).unwrap();
+        file.write_all(content.as_bytes()).unwrap();
+        path.to_string_lossy().to_string()
+    }
+
+    #[test]
+    fn parse_csv_seconds_and_hex_payload() {
+        let csv = write_temp_csv(
+            "seconds",
+            "timestamp,can_id,dlc,data,bus_id\n0.000,0x100,2,0x11 0x22,0\n1.250,256,2,33 44,0\n",
+        );
+        let cache = std::env::temp_dir().join(format!(
+            "canscope_test_cache_{}_seconds",
+            std::process::id()
+        ));
+        let mut reader = AscReader::open_with_cache(&csv, cache).unwrap();
+
+        assert_eq!(reader.frame_count(), 2);
+        assert_eq!(
+            reader.metadata().source_type,
+            canscope_core::SourceType::File {
+                path: std::fs::canonicalize(&csv).unwrap(),
+                format: FileFormat::Csv,
+            }
+        );
+        let first = reader.next().unwrap().unwrap();
+        assert_eq!(first.timestamp, 0.0);
+        assert_eq!(first.can_id, 0x100);
+        assert_eq!(first.dlc, 2);
+        assert_eq!(first.payload(), &[0x11, 0x22]);
+        std::fs::remove_file(csv).ok();
+    }
+
+    #[test]
+    fn parse_semicolon_csv_milliseconds() {
+        let csv = write_temp_csv(
+            "milliseconds",
+            "timestamp_ms;can_id;data;channel\n1250;18DAF110;AA BB CC;1\n2500;512;0102;1\n",
+        );
+        let cache = std::env::temp_dir().join(format!(
+            "canscope_test_cache_{}_milliseconds",
+            std::process::id()
+        ));
+        let mut reader = AscReader::open_with_cache(&csv, cache).unwrap();
+        let first = reader.next().unwrap().unwrap();
+        assert!((first.timestamp - 1.25).abs() < 1e-9);
+        assert_eq!(first.can_id, 0x18DAF110);
+        assert_eq!(first.payload(), &[0xaa, 0xbb, 0xcc]);
+        assert_eq!(first.bus_id, 1);
+        std::fs::remove_file(csv).ok();
     }
 
     #[test]

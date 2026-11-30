@@ -18,7 +18,7 @@
 
 ## ✨ 特性
 
-- 📂 **ASC 日志加载** — 支持 ASC 格式；CSV / BLF / TRC 当前尚未支持，详见[统一功能状态表](docs/design/REQUIREMENTS.md#0-开发进度)
+- 📂 **ASC / CSV 日志加载** — 支持 ASC 与首版 CSV 格式；BLF / TRC 当前尚未支持，详见[统一功能状态表](docs/design/REQUIREMENTS.md#0-开发进度)
 - 🗂️ **DBC 信号解码** — 加载 DBC 数据库，自动解码信号值，支持 Intel / Motorola 字节序、多路复用、浮点信号、值表映射
 - 🚀 **虚拟滚动** — 基于虚拟滚动的报文列表，10 万帧以上流畅浏览不失帧
 - ▶️ **回放控制** — 播放 / 暂停 / 停止 / Seek 跳转 / 逐帧步进，像视频播放器一样回放 CAN 数据

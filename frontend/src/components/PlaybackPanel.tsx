@@ -263,6 +263,7 @@ const PlaybackPanel: Component<PlaybackPanelProps> = (props) => {
         title: '添加回放文件',
         filters: [
           { name: 'ASC CAN 日志文件', extensions: ['asc'] },
+          { name: 'CSV CAN 日志文件', extensions: ['csv'] },
         ],
         multiple: true,
       });
@@ -292,7 +293,7 @@ const PlaybackPanel: Component<PlaybackPanelProps> = (props) => {
         messages.push(`以下文件已存在，已跳过：\n${duplicates.join('\n')}`);
       }
       if (failures.length > 0) {
-        messages.push(`以下文件未能添加。回放目前仅支持 ASC 格式：\n${failures.join('\n')}`);
+        messages.push(`以下文件未能添加。回放目前支持 ASC 和 CSV 格式：\n${failures.join('\n')}`);
       }
       if (messages.length > 0) {
         alert(messages.join('\n\n'));
@@ -904,7 +905,7 @@ const PlaybackPanel: Component<PlaybackPanelProps> = (props) => {
             <br />
             点击工具栏 <FilePlusCorner size={12} style="display:inline;vertical-align:middle" /> 添加 CAN 日志文件
             <br />
-            目前仅支持 ASC 格式
+            支持 ASC / CSV 格式
           </div>
         </Show>
         <Show when={files().length > 0}>
