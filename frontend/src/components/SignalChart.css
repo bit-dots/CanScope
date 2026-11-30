@@ -9,8 +9,14 @@
   flex-direction: column;
   height: 100%;
   background: var(--bg-primary);
+  -webkit-user-select: none;
   user-select: none;
   overflow: hidden;
+}
+
+.signal-chart * {
+  -webkit-user-select: none;
+  user-select: none;
 }
 
 /* ============================================
