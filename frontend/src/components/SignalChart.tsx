@@ -3331,7 +3331,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
                         >
                           <Circle size={12} fill="currentColor" stroke="none" />
                         </span>
-                        <span class="signal-chart__sig-name">{s.signalName}</span>
+                        <span class="signal-chart__sig-name" title={s.signalName}>{s.signalName}</span>
                         <span class="signal-chart__sig-canid">
                           CAN {s.busId + 1} · {formatHex(s.canId)}
                         </span>
