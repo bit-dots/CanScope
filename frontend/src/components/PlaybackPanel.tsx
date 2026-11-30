@@ -1123,7 +1123,12 @@ const PlaybackPanel: Component<PlaybackPanelProps> = (props) => {
               transform: 'translate(-50%, calc(-100% - 6px))',
             }}
           >
-            {formatTime(hoverTip()!.time)}
+            {(() => {
+              const file = files()[hoverTip()!.fileIndex];
+              return file
+                ? formatBoundaryTime(hoverTip()!.time, file.timestampOrigin, file.startTime)
+                : '--:--:--.---';
+            })()}
           </div>
         </Show>
       </Portal>
