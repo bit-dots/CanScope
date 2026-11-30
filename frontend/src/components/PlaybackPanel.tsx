@@ -176,10 +176,21 @@ const PlaybackPanel: Component<PlaybackPanelProps> = (props) => {
     setIsSpeedMenuOpen(false);
   };
 
+  const clearTimelineHover = () => {
+    setHoverTip(null);
+    setTimelineHover(null);
+  };
+  const handleWindowBlur = () => clearTimelineHover();
+  const handleVisibilityChange = () => {
+    if (document.hidden) clearTimelineHover();
+  };
+
   let handleKeyDown: (e: KeyboardEvent) => void;
 
   onMount(() => {
     document.addEventListener('click', closeSpeedMenu);
+    window.addEventListener('blur', handleWindowBlur);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
     handleKeyDown = (e: KeyboardEvent) => {
       if (showSettings()) {
         if (e.key === 'Escape') {
@@ -224,6 +235,8 @@ const PlaybackPanel: Component<PlaybackPanelProps> = (props) => {
   onCleanup(() => {
     document.removeEventListener('click', closeSpeedMenu);
     document.removeEventListener('keydown', handleKeyDown!);
+    window.removeEventListener('blur', handleWindowBlur);
+    document.removeEventListener('visibilitychange', handleVisibilityChange);
   });
 
   const progress = () => {
