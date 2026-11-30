@@ -380,6 +380,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
   let axisViewportRef!: HTMLDivElement;
   let plot: uPlot | null = null;
   let plotResizeFrame: number | undefined;
+  let plotRedrawFrame: number | undefined;
   let yAxisRedrawFrame: number | undefined;
   let seriesCanvas: HTMLCanvasElement | null = null;
   let seriesCanvasContext: CanvasRenderingContext2D | null = null;
@@ -594,7 +595,25 @@ const SignalChart: Component<SignalChartProps> = (props) => {
       });
 
       if (range.max > range.min) {
-        drawSeriesWindow(activePlot, historyForView(), visibleSignals(), range);
+        const canvasState = ensureSeriesCanvas(activePlot);
+        canvasViewportWidth = canvasState.width;
+        canvasTimeOrigin = range.min;
+        canvasTimeSpan = range.max - range.min;
+        canvasOffset = 0;
+        activeXAxisRange = range;
+        xAxisIncrement = getXAxisStep(canvasTimeSpan, canvasViewportWidth);
+        setXAxisUnit(formatXAxisUnit(xAxisIncrement));
+        setCanvasOffset(0);
+        const ticks = drawXAxisBufferSegment(activePlot, 0, canvasViewportWidth * 2);
+        drawVerticalGridSegment(activePlot, ticks, 0, canvasViewportWidth * 2);
+        refreshXAxisContext(activePlot, range);
+
+        if (plotRedrawFrame !== undefined) cancelAnimationFrame(plotRedrawFrame);
+        plotRedrawFrame = requestAnimationFrame(() => {
+          plotRedrawFrame = undefined;
+          if (plot !== activePlot) return;
+          drawSeriesWindow(activePlot, historyForView(), visibleSignals(), range);
+        });
       }
       refreshYAxisLayout(activePlot);
     });
@@ -3050,6 +3069,7 @@ const SignalChart: Component<SignalChartProps> = (props) => {
       resizeObserver.disconnect();
       yAxisResizeCleanup?.();
       if (plotResizeFrame !== undefined) cancelAnimationFrame(plotResizeFrame);
+      if (plotRedrawFrame !== undefined) cancelAnimationFrame(plotRedrawFrame);
       if (yAxisRedrawFrame !== undefined) cancelAnimationFrame(yAxisRedrawFrame);
       if (xPanRedrawFrame !== undefined) cancelAnimationFrame(xPanRedrawFrame);
       pendingXAxisPanRange = null;
