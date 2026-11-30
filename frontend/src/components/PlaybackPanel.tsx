@@ -388,14 +388,14 @@ const PlaybackPanel: Component<PlaybackPanelProps> = (props) => {
   const [fileTimelineDrag, setFileTimelineDrag] = createSignal<{ fileIndex: number } | null>(null);
 
   // 时间轴 hover 时间提示
-  const [hoverTip, setHoverTip] = createSignal<{ fileIndex: number; time: number; left: number } | null>(null);
+  const [hoverTip, setHoverTip] = createSignal<{ fileIndex: number; time: number; x: number; y: number } | null>(null);
 
   const handleTimelineMouseMove = (e: MouseEvent, fileIndex: number) => {
     const file = files()[fileIndex];
     if (!file || file.duration == null || file.duration === 0) { setHoverTip(null); return; }
     const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
     const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-    setHoverTip({ fileIndex, time: ratio * file.duration, left: e.clientX - rect.left });
+    setHoverTip({ fileIndex, time: ratio * file.duration, x: e.clientX, y: rect.top });
   };
 
   const handleTimelineMouseLeave = () => setHoverTip(null);
@@ -1060,15 +1060,6 @@ const PlaybackPanel: Component<PlaybackPanelProps> = (props) => {
                                 onMouseDown={(e) => handleOffsetMouseDown(e, index(), 'end')}
                                 title="拖拽设置播放结束点"
                               />
-                              {/* Hover 时间提示 */}
-                              <Show when={hoverTip()?.fileIndex === index() && !fileTimelineDrag() && !draggingOffset()}>
-                                <div
-                                  class="playback-panel__file-timeline-tip"
-                                  style={{ left: `${hoverTip()!.left}px` }}
-                                >
-                                  {formatTime(hoverTip()!.time)}
-                                </div>
-                              </Show>
                             </>
                           );
                         })()}
@@ -1120,6 +1111,23 @@ const PlaybackPanel: Component<PlaybackPanelProps> = (props) => {
         </Show>
       </div>
 
+      {/* 文件时间轴 hover 时间提示 — Portal 避免被表格单元格 overflow 裁剪 */}
+      <Portal>
+        <Show when={hoverTip() && !fileTimelineDrag() && !draggingOffset()}>
+          <div
+            class="playback-panel__file-timeline-tip"
+            style={{
+              left: `clamp(70px, ${hoverTip()!.x}px, calc(100vw - 70px))`,
+              top: `${hoverTip()!.y}px`,
+              position: 'fixed',
+              transform: 'translate(-50%, calc(-100% - 6px))',
+            }}
+          >
+            {formatTime(hoverTip()!.time)}
+          </div>
+        </Show>
+      </Portal>
+
       {/* ---- 底部栏: 时间轴 + 摘要 ---- */}
       <div class="playback-panel__footer">
         <div
@@ -1159,7 +1167,7 @@ const PlaybackPanel: Component<PlaybackPanelProps> = (props) => {
           <div
             class="playback-panel__timeline-tooltip"
             style={{
-              left: `${timelineHover()!.x}px`,
+              left: `clamp(70px, ${timelineHover()!.x}px, calc(100vw - 70px))`,
               top: `${timelineHover()!.y}px`,
               position: 'fixed',
               transform: 'translate(-50%, calc(-100% - 6px))',
