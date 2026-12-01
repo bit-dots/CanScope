@@ -14,7 +14,7 @@
 - 开发者/agent 先读 [native-desktop-architecture.md](native-desktop-architecture.md) 的 §1（需求）、§2（决策）、§4（数据层），再按本文实施。
 - **不要更换技术栈**（egui/eframe + wgpu），除非本文 §15 的退出条件被触发并修订文档。
 - 当前状态（2026-12-01）：方案评审中；N0 Spike 已完成；尚未开始编码。
-- 基准与结果见 [native-desktop-architecture.md](native-desktop-architecture.md) §7.6 与仓库 `spikes/README.md`。
+- 基准与结果见 [native-desktop-architecture.md](native-desktop-architecture.md) §7.6；基准代码与运行说明保留在 `spike` 分支（不纳入 main）。
 
 ---
 
@@ -62,7 +62,11 @@
 
 **许可**：egui/eframe/egui_extras/wgpu/egui_kittest 均为 MIT/Apache-2.0；rfd 为 MIT/Apache；自更新与打包工具需在 N5 复核。
 
-**CJK 字体**：egui 默认字体不含中文，必须随应用捆绑一个 CJK 字体（推荐 **Noto Sans SC**，OFL-1.1；或 Source Han Sans）。等宽数据列使用 JetBrains Mono（OFL）+ CJK 回退。禁止依赖系统字体作为唯一方案（Linux 尤其不可靠）。
+**字体体系**（详见 [typography.md](typography.md)）：
+- UI/标签：**IBM Plex Sans**（OFL-1.1）；
+- 等宽数据：**JetBrains Mono**（OFL-1.1）；
+- 中文回退：**Noto Sans SC**（OFL-1.1，完整字体、不做静态子集——DBC 信号名与用户输入可能包含任意中文）；
+- 三个字体均随安装包捆绑，禁止依赖系统字体作为唯一方案（Linux 尤其不可靠）。
 
 ---
 
@@ -114,7 +118,7 @@
 - **默认单 OS 主窗口**：保留现有"工作区 + 浮动面板"的交互模型，由 `workspace/` 在 egui 内实现（拖拽、缩放、吸附、最大化、最小化、层级、关闭）。
   - 曲线窗口、报文监控、资源管理等仍为内部浮动面板，共享进程状态与 GPU 资源；
   - 这样避免把现有复杂窗口管理迁移为多 OS 窗口，降低风险。
-- **可选：弹出独立窗口**（N3 之后）：使用 egui immediate viewport（Spike 已验证双原生窗口 + 联动），把图表面板弹出为独立 OS 窗口；默认不启用，作为高级功能。
+- **仅内部浮动面板**（2026-12-01 决策）：多图表窗口都在主窗口内以浮动面板呈现，不启用独立 OS 窗口——窗口数量多时独立窗口难以管理，也是本次 Spike 后放弃 viewport 弹出的原因。
 - 窗口图标、最小尺寸、标题、macOS 关闭行为在 `NativeOptions` 配置。
 
 ### 4.2 布局
@@ -157,10 +161,10 @@ struct PanelWindow {
 ## 5. 中文 IME 与文本编辑
 
 - 使用 egui `TextEdit::singleline` / `TextEdit::multiline`（Spike 已验证）。
-- 字体：
-  - 捆绑 Noto Sans SC（OFL）作为 proportional 的 CJK 回退；
-  - JetBrains Mono 作等宽字体，CJK 回退到 Noto Sans SC；
-  - 在 `App::new` 中通过 `FontDefinitions` 注册，禁止只依赖系统字体。
+- 字体（遵循 [typography.md](typography.md)）：
+  - Proportional：IBM Plex Sans → Noto Sans SC 回退；
+  - Monospace：JetBrains Mono → Noto Sans SC 回退；
+  - 在 `App::new` 中通过 `FontDefinitions` 注册，三个字体均捆绑，禁止只依赖系统字体。
 - 文本能力：选择、复制/剪切/粘贴、撤销/重做、全选、Home/End、方向键、多行换行；
 - 快捷键策略：全局快捷键仅在无文本控件焦点时生效；输入法组合期间不拦截按键；
 - IME 候选窗：egui-winit 已实现 `set_ime_cursor_area`，Spike 中候选窗跟随光标正常；Windows/Linux 需实机复测；
@@ -229,7 +233,6 @@ chart/
 - 图表窗口由 `app-core` 的图表窗口注册表管理；每个窗口持有 `ChartViewState`；
 - 联动组 `LinkGroup { linked_x, linked_cursor, x_range, cursor_time }`：
   - 内部浮动窗口：共享内存状态，变更即通知其他窗口；
-  - 弹出 viewport（可选）：共享同一 `Arc` 状态（单进程），无需 IPC；
 - 拖拽时 30Hz 广播联动；非活跃窗口降低刷新率/使用更粗 LOD；
 - 联动默认只含 X 范围与光标时间；Y 范围与信号集合按窗口独立。
 
@@ -308,7 +311,7 @@ impl ChartDataStore {
 
 - **单元/属性测试**：chartdata（append/query/LOD/eviction/pin/precision）、布局与刻度、场景生成；
 - **UI 测试**：`egui_kittest` 无头快照 + 交互；覆盖 Ribbon、对话框、表格滚动、图表窗口创建；
-- **性能回归**：保留 `spikes/` 基准思路，新增 `canscope-bench`（或复用 spikes）测量：100 信号图表 prepare/paint、10 万行表格、双窗口联动、查询延迟；
+- **性能回归**：沿用 Spike 基准思路（代码在 `spike` 分支），新增 `canscope-bench` 测量：100 信号图表 prepare/paint、10 万行表格、双窗口联动、查询延迟；
 - **跨平台**：macOS 为主，Windows 与 Linux（wgpu Vulkan/GL）必须各跑一轮；
 - **回归清单**：窗口操作、缩放/平移/暂停/测量、IME/文本编辑、表格、多窗口联动、文件对话框、打包启动。
 
@@ -321,7 +324,7 @@ impl ChartDataStore {
 | N0 | Spike（已完成） | egui 选定；§7.6 基准 | 完成 |
 | N1 | `canscope-chartdata` | 列式存储/LOD/预算/查询 + 单测；查询 ≤ 4ms | 3~4 周 |
 | N2 | 应用外壳 + 图表原型 | eframe 启动、Ribbon/侧栏/状态栏骨架、浮动窗口管理、单个图表窗口（wgpu） | 5~7 周 |
-| N3 | 图表完整 + 多窗口联动 | 交互完整、分轨/独立轴、暂停/测量、联动组、可选 viewport 弹出 | 3~4 周 |
+| N3 | 图表完整 + 多窗口联动 | 交互完整、分轨/独立轴、暂停/测量、联动组（内部浮动面板） | 3~4 周 |
 | N4 | 迁移其余面板 | 报文表格、回放、资源管理、工程/设置对话框、信号列表 | 8~12 周 |
 | N5 | 平台集成与发布 | rfd、拖放、配置、打包、更新、三平台验证 | 3~5 周 |
 | N6 | 稳定与切换 | 功能对照、性能回归、默认发布切换、legacy 保留 | 3~5 周 |
@@ -391,13 +394,13 @@ impl ChartDataStore {
 | 编号 | 决策点 | 建议 |
 |---|---|---|
 | D2 | 文本编辑范围（是否支持富文本/长文本） | 本期纯文本；备注类多行即可 |
-| D3 | 是否启用弹出 viewport | N3 后作为可选功能；默认内部浮动窗口 |
+| D3 | 是否启用弹出独立窗口 | **已定：否**。仅内部浮动面板（2026-12-01 决策） |
 | D4 | 表格组件（TableBuilder vs 自绘虚拟列表） | 先用 TableBuilder；不足再自绘 |
-| D5 | 设置迁移策略 | 提供 legacy 导出或接受重置；N2 定 |
+| D5 | 设置迁移策略 | **已定：接受重置**（2026-12-01 决策）；不提供 legacy 设置迁移 |
 | D6 | 无障碍范围 | 键盘操作 + 高对比度；屏幕阅读器后续 |
-| D7 | 更新机制 | 安装器优先；自更新二选一（N5） |
-| D8 | Linux 目标发行版/后端 | 明确矩阵，Vulkan 优先、GL 兜底 |
-| D9 | CJK 字体与子集策略 | Noto Sans SC 子集 + JetBrains Mono |
+| D7 | 更新机制 | **推荐：安装器优先**——内置“检查更新”下载并启动对应平台安装器；后续可选平台更新器（Sparkle / WinSparkle / AppImageUpdate）。理由：三端自替换（尤其 macOS 签名/Windows 占用文件）风险高，安装器流程更可靠 |
+| D8 | Linux 目标发行版/后端 | **已定：使用 wgpu 默认后端**——macOS Metal、Windows DX12（Vulkan 回退）、Linux Vulkan（GL 回退）；Linux 实机验证 Vulkan 可用性，GL 作兜底 |
+| D9 | CJK 字体与子集策略 | **捆绑完整 Noto Sans SC（OFL）+ JetBrains Mono**；不做静态子集——DBC 信号名与用户输入可能包含任意中文字符，静态子集会缺字；后续若包体不可接受，再评估运行时按需子集 |
 | D10 | 是否引入 egui_dock | 默认否；浮动窗口自研保持现有 UX |
 
 ---
@@ -416,10 +419,13 @@ impl ChartDataStore {
 | egui_kittest | 0.37 | MIT/Apache-2.0 | UI 测试（dev） |
 | cargo-packager | 0.11 | MIT/Apache-2.0 | 打包 |
 | self_update | 1.3 | MIT | 更新（候选） |
-| Noto Sans SC | — | OFL-1.1 | CJK 字体（子集） |
+| IBM Plex Sans | — | OFL-1.1 | 拉丁 UI 字体 |
+| JetBrains Mono | — | OFL-1.1 | 等宽数据字体 |
+| Noto Sans SC | — | OFL-1.1 | CJK 完整字体（不做静态子集） |
 
 ## 附录 B：相关文档
 
 - [native-desktop-architecture.md](native-desktop-architecture.md)：决策、需求、数据层、验收基线；
+- [typography.md](typography.md)：字体族、字号、CJK、加载与许可约束；
 - [chart-rendering-architecture.md](chart-rendering-architecture.md)：WebView legacy 方案与渲染算法参考（已降级）；
-- `spikes/README.md`：Spike 基准与运行方式。
+- `spike` 分支：Spike 基准代码与运行说明（不纳入 main）。
