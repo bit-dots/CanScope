@@ -1,0 +1,19 @@
+[package]
+name = "canscope-chartdata"
+version = "0.1.0"
+edition = "2024"
+description = "CAN 曲线数据的列式分块存储与 LOD 查询"
+
+[dependencies]
+parking_lot = "0.12"
+sysinfo = "0.33"
+thiserror = "2"
+
+[dev-dependencies]
+criterion = "0.5"
+proptest = "1"
+
+[[bench]]
+name = "chartdata"
+harness = false
+
