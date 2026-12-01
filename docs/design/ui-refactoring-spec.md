@@ -142,7 +142,6 @@
 
 | 面板 ID | 名称 | 默认位置 | 默认可见 | 说明 |
 |---------|------|:------:|:------:|------|
-| `dbc-tree` | DBC 信号树 | 左侧 | ✅ | DBC 数据库浏览器，信号绑定 |
 | `signal-decode` | 信号解析 | 左侧 | ✅ | 当前选中帧的信号解析详情 |
 | `frame-monitor` | 报文监控 | 中央 | ✅ | 虚拟滚动报文表 + 变化字节高亮 + 自定义列 |
 | `chart` | 图形曲线 | 底部 | ✅ | uPlot 多信号曲线 |
@@ -235,7 +234,7 @@ interface FloatWindowConfig {
 | 硬件逻辑 | **不实现任何真实 CAN 硬件逻辑**，用 Mock 数据填充展示即可 |
 | 文件结构 | 保持现有目录结构，只重构 UI 层 |
 | 设计规范 | 严格遵循 `docs/design/design.md` 中的设计系统（颜色/字体/间距/组件） |
-| 现有组件 | 尽量复用：FrameTable（虚拟滚动）、SignalTree、SignalChart（uPlot） |
+| 现有组件 | 尽量复用：FrameTable（虚拟滚动）、SignalChart（uPlot） |
 
 ---
 
@@ -256,7 +255,6 @@ interface FloatWindowConfig {
 - [x] 面板关闭/打开/重置
 
 ### Phase 3：面板内容迁移
-- [ ] DBC 信号树面板（迁移现有 SignalTree）
 - [ ] 报文监控面板（迁移 FrameTable + 变化字节高亮 + 列自定义）
 - [ ] 图形曲线面板（迁移 SignalChart）
 - [ ] 信号解析面板（Mock）

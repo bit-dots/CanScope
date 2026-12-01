@@ -1,6 +1,6 @@
 # CanScope — Tab 架构重构设计
 
-> 状态：待实施 | 日期：2026-10-12
+> 状态：历史提案，通道配置约定以 [channel-config.md](./channel-config.md) 为准 | 日期：2026-10-12
 
 ---
 
