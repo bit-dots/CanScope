@@ -244,6 +244,8 @@ chart/
 
 ## 8. 数据层（`canscope-chartdata`）
 
+> 实现级设计（数据模型、分块、LOD、预算、查询、测试与实施步骤）见 [chartdata-detailed-design.md](chartdata-detailed-design.md)。
+
 数据模型、精度、LOD、预算淘汰、暂停 pin 沿用上位文档 §4，差异：
 
 | 项 | 设计 |
