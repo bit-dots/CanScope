@@ -63,3 +63,4 @@ skills-lock.json
 .env
 .env.local
 .env.*.local
+examples/
