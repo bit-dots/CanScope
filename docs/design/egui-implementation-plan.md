@@ -13,7 +13,7 @@
 - 本文是原生化落地的实施基线：模块划分、技术选型、UI/图表/数据设计、迁移阶段与验收。
 - 开发者/agent 先读 [native-desktop-architecture.md](native-desktop-architecture.md) 的 §1（需求）、§2（决策）、§4（数据层），再按本文实施。
 - **不要更换技术栈**（egui/eframe + wgpu），除非本文 §15 的退出条件被触发并修订文档。
-- 当前状态（2026-12-01）：方案评审中；N0 Spike 已完成；尚未开始编码。
+- 当前状态（2026-12-01）：方案评审中；N0 Spike 已完成；开发分支 `egui` 已从 `main` 创建（本地开发，暂不 push）；尚未开始编码。
 - 基准与结果见 [native-desktop-architecture.md](native-desktop-architecture.md) §7.6；基准代码与运行说明保留在 `spike` 分支（不纳入 main）。
 
 ---
@@ -341,7 +341,34 @@ impl ChartDataStore {
 4. 功能对照表逐项勾选，未通过不切换默认发布；
 5. legacy 只修缺陷，新功能只进原生版本。
 
-### 12.2 文件映射（现有 → 新）
+### 12.2 分支与集成策略（本地开发）
+
+```
+main（legacy，可发布）
+  └── egui（长期集成分支，N1~N6）
+        ├── egui-n1-chartdata   （可选阶段分支）
+        ├── egui-n2-shell
+        └── egui-n3-chart ...
+```
+
+- **`main`**：legacy WebView 的可发布基线，只接受缺陷修复，不再加新功能。
+- **`egui`**：原生化集成分支，N1~N6 在此推进；**本地开发，暂不 push 远程**。
+- **阶段分支（可选）**：每个阶段一个短分支（如 `egui-n1-chartdata`），完成后合并回 `egui`；单人顺序开发也可直接在 `egui` 上小步提交。
+
+规则：
+
+1. **共享 crate 先改 main**：`canscope-core/parser/dbc/playback` 的 API 变更先在 main 上以向后兼容方式落地，再把 main 合入 `egui`；避免两边分叉。
+2. **native 专属 crate 只在 `egui`**：`canscope-chartdata`、`canscope-app-core`、`canscope-desktop`。
+3. **定期合并 main → egui**：每 1~2 周或每个阶段开始前执行 `git merge main`，避免最终合并冲突。
+4. **legacy 只修缺陷**；新功能只进 `egui`。
+5. **N6 功能对照与验收通过前，不合并 `egui` → `main`**。
+
+本地开发约定：
+
+- 不 push 远程；但请至少保留里程碑 tag（`egui-n1`、`egui-n2`…），切换前在 main 打 `legacy-webview-<version>` tag 作为回退点；
+- 仓库暂无 CI；N1 期间至少本地执行 `cargo fmt`、`cargo test -p canscope-chartdata` 与相关领域 crate 的测试，后续再补 CI。
+
+### 12.3 文件映射（现有 → 新）
 
 | 现有 | 去向 |
 |---|---|
