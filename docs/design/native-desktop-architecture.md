@@ -173,6 +173,8 @@ cd frontend && npm run build                    # legacy WebView 前端（回退
 
 ## 4. 数据层（`canscope-chartdata`）
 
+> N1 实现级详细设计见 [chartdata-detailed-design.md](chartdata-detailed-design.md)。
+
 数据模型、时间戳/值精度、LOD 金字塔、内存预算与淘汰、暂停 pin 机制**沿用** [chart-rendering-architecture.md](chart-rendering-architecture.md) §4 的设计，差异如下：
 
 | 项 | WebView 方案 | 原生化方案 |
