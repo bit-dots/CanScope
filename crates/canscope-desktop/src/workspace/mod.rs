@@ -180,6 +180,11 @@ pub fn render(root: &mut Ui, state: &mut AppState) {
                                         }
                                     };
                                     if snap == canscope_app_core::SnapState::Floating {
+                                        state.apply(canscope_app_core::Command::SetPanelSnap {
+                                            id: panel_id,
+                                            snap: canscope_app_core::SnapState::Floating,
+                                            pre_max: None,
+                                        });
                                         state.apply(canscope_app_core::Command::SetPanelRect {
                                             id: panel_id,
                                             rect: dragged_rect,
@@ -198,6 +203,11 @@ pub fn render(root: &mut Ui, state: &mut AppState) {
                                         });
                                     }
                                 } else {
+                                    state.apply(canscope_app_core::Command::SetPanelSnap {
+                                        id: panel_id,
+                                        snap: canscope_app_core::SnapState::Floating,
+                                        pre_max: None,
+                                    });
                                     state.apply(canscope_app_core::Command::SetPanelRect {
                                         id: panel_id,
                                         rect: dragged_rect,
