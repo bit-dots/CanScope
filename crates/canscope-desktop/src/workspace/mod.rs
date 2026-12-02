@@ -184,6 +184,7 @@ pub fn render(root: &mut Ui, state: &mut AppState) {
                                             id: panel_id,
                                             snap: canscope_app_core::SnapState::Floating,
                                             pre_max: None,
+                                            pre_snap: None,
                                         });
                                         state.apply(canscope_app_core::Command::SetPanelRect {
                                             id: panel_id,
@@ -195,7 +196,8 @@ pub fn render(root: &mut Ui, state: &mut AppState) {
                                         state.apply(canscope_app_core::Command::SetPanelSnap {
                                             id: panel_id,
                                             snap,
-                                            pre_max: Some(dragged_rect),
+                                            pre_max: None,
+                                            pre_snap: Some(dragged_rect),
                                         });
                                         state.apply(canscope_app_core::Command::SetPanelRect {
                                             id: panel_id,
@@ -207,6 +209,7 @@ pub fn render(root: &mut Ui, state: &mut AppState) {
                                         id: panel_id,
                                         snap: canscope_app_core::SnapState::Floating,
                                         pre_max: None,
+                                        pre_snap: None,
                                     });
                                     state.apply(canscope_app_core::Command::SetPanelRect {
                                         id: panel_id,
@@ -246,6 +249,7 @@ fn toggle_maximized(state: &mut AppState, id: canscope_app_core::PanelId, worksp
                 id,
                 snap: canscope_app_core::SnapState::Floating,
                 pre_max: None,
+                pre_snap: None,
             });
         }
     } else {
@@ -260,6 +264,7 @@ fn toggle_maximized(state: &mut AppState, id: canscope_app_core::PanelId, worksp
             id,
             snap: canscope_app_core::SnapState::Maximized,
             pre_max: Some(pre_max),
+            pre_snap: None,
         });
     }
 }

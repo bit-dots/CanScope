@@ -68,5 +68,6 @@ pub struct PanelWindow {
     pub minimized: bool,
     pub snap: SnapState,
     pub pre_max: Option<PanelRect>,
+    pub pre_snap: Option<PanelRect>,
     pub min_size: PanelSize,
 }
