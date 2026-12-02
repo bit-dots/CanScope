@@ -12,7 +12,7 @@ pub struct WindowRequest<'a> {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum SeriesWindow {
-    Raw { ts_ms: Vec<f32>, values: Vec<f32> },
+    Raw { ts_ms: Vec<f32>, values: Vec<f64> },
     Lod { buckets: Vec<LodBucket> },
     Empty,
 }
@@ -22,6 +22,8 @@ pub struct WindowData {
     pub base_ts: f64,
     pub level: u8,
     pub series: Vec<SeriesWindow>,
+    raw_pools: Vec<(Vec<f32>, Vec<f64>)>,
+    lod_pools: Vec<Vec<LodBucket>>,
 }
 
 impl Default for WindowData {
@@ -30,6 +32,8 @@ impl Default for WindowData {
             base_ts: 0.0,
             level: 0,
             series: Vec::new(),
+            raw_pools: Vec::new(),
+            lod_pools: Vec::new(),
         }
     }
 }
@@ -38,6 +42,22 @@ impl WindowData {
     pub fn prepare(&mut self, base_ts: f64, level: u8, series_count: usize) {
         self.base_ts = base_ts;
         self.level = level;
+
+        for window_index in 0..self.series.len() {
+            let window = &mut self.series[window_index];
+            match window {
+                SeriesWindow::Raw { ts_ms, values } => {
+                    ts_ms.clear();
+                    values.clear();
+                    self.raw_pools
+                        .push((std::mem::take(ts_ms), std::mem::take(values)));
+                }
+                SeriesWindow::Lod { buckets } => {
+                    self.lod_pools.push(std::mem::take(buckets));
+                }
+                SeriesWindow::Empty => {}
+            }
+        }
         self.series.clear();
         self.series.reserve(series_count);
     }
@@ -46,8 +66,16 @@ impl WindowData {
         self.series.push(SeriesWindow::Empty);
     }
 
-    pub fn append_raw(&mut self, ts_ms: Vec<f32>, values: Vec<f32>) {
+    pub fn take_raw_buffers(&mut self) -> (Vec<f32>, Vec<f64>) {
+        self.raw_pools.pop().unwrap_or_default()
+    }
+
+    pub fn append_raw(&mut self, ts_ms: Vec<f32>, values: Vec<f64>) {
         self.series.push(SeriesWindow::Raw { ts_ms, values });
+    }
+
+    pub fn take_lod_buckets(&mut self) -> Vec<LodBucket> {
+        self.lod_pools.pop().unwrap_or_default()
     }
 
     pub fn append_lod(&mut self, buckets: Vec<LodBucket>) {

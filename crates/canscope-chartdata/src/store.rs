@@ -5,7 +5,7 @@ use parking_lot::RwLock;
 use crate::budget::{MemoryBudget, PinRecord, PinToken};
 use crate::chunk::Chunk;
 use crate::error::AppendError;
-use crate::key::{SeriesKey, SeriesMeta};
+use crate::key::{Precision, SeriesKey, SeriesMeta};
 use crate::lod::{LodBucket, LodLevel, MAX_LOD_LEVEL};
 use crate::query::{QueryError, WindowData, WindowRequest, validate_window_request};
 
@@ -104,7 +104,13 @@ impl ChartDataStore {
     }
 
     pub fn append(&self, key: &SeriesKey, samples: &[(f64, f32)]) -> Result<(), AppendError> {
-        self.append_batch(std::slice::from_ref(&(key.clone(), samples.to_vec())))
+        let mut inner = self.inner.write();
+        for &(timestamp, value) in samples {
+            append_one(&mut inner, key, timestamp, f64::from(value))?;
+        }
+        inner.refresh_all_series_bytes();
+        inner.evict();
+        Ok(())
     }
 
     pub fn append_batch(&self, batch: &[(SeriesKey, Vec<(f64, f32)>)]) -> Result<(), AppendError> {
@@ -114,6 +120,46 @@ impl ChartDataStore {
                 append_one(&mut inner, key, timestamp, f64::from(value))?;
             }
         }
+        inner.refresh_all_series_bytes();
+        inner.evict();
+        Ok(())
+    }
+
+    pub fn append_f64(&self, key: &SeriesKey, samples: &[(f64, f64)]) -> Result<(), AppendError> {
+        let mut inner = self.inner.write();
+        if inner
+            .series
+            .get(key)
+            .is_some_and(|series| series.meta.precision != Precision::F64)
+        {
+            return Err(AppendError::PrecisionMismatch);
+        }
+        for &(timestamp, value) in samples {
+            append_one(&mut inner, key, timestamp, value)?;
+        }
+        inner.refresh_all_series_bytes();
+        inner.evict();
+        Ok(())
+    }
+
+    pub fn append_batch_f64(
+        &self,
+        batch: &[(SeriesKey, Vec<(f64, f64)>)],
+    ) -> Result<(), AppendError> {
+        let mut inner = self.inner.write();
+        for (key, samples) in batch {
+            for &(timestamp, value) in samples {
+                if inner
+                    .series
+                    .get(key)
+                    .is_some_and(|series| series.meta.precision != Precision::F64)
+                {
+                    return Err(AppendError::PrecisionMismatch);
+                }
+                append_one(&mut inner, key, timestamp, value)?;
+            }
+        }
+        inner.refresh_all_series_bytes();
         inner.evict();
         Ok(())
     }
@@ -191,45 +237,66 @@ impl ChartDataStore {
         let inner = self.inner.read();
         let series = inner.series.get(key)?;
 
-        let mut candidate: Option<Sample> = None;
-        for chunk in &series.chunks {
-            for index in 0..chunk.len {
-                let sample_timestamp = chunk.timestamp_at(index)?;
-                let value = chunk.value_at(index)?;
-                let sample = Sample {
-                    timestamp: sample_timestamp,
-                    value,
-                };
-                match direction {
-                    Direction::Before => {
-                        if sample_timestamp <= timestamp
-                            && candidate.is_none_or(|earlier| sample_timestamp >= earlier.timestamp)
-                        {
-                            candidate = Some(sample);
-                        }
-                    }
-                    Direction::After => {
-                        if sample_timestamp >= timestamp
-                            && candidate.is_none_or(|later| sample_timestamp <= later.timestamp)
-                        {
-                            candidate = Some(sample);
-                        }
-                    }
-                    Direction::Nearest => {
-                        if candidate.is_none_or(|nearest| {
-                            let distance = (sample_timestamp - timestamp).abs();
-                            let nearest_distance = (nearest.timestamp - timestamp).abs();
-                            distance < nearest_distance
-                                || ((distance - nearest_distance).abs() <= f64::EPSILON
-                                    && sample_timestamp < nearest.timestamp)
-                        }) {
-                            candidate = Some(sample);
-                        }
-                    }
-                }
+        let mut candidates: Vec<Sample> = Vec::with_capacity(2);
+        let mut left = 0usize;
+        let mut right = series.chunks.len();
+        while left < right {
+            let middle = left + (right - left) / 2;
+            let chunk = &series.chunks[middle];
+            if chunk.last_timestamp().is_some_and(|last| last < timestamp) {
+                left = middle + 1;
+            } else {
+                right = middle;
             }
         }
-        candidate
+        let chunk_index = left;
+
+        if chunk_index < series.chunks.len() {
+            let chunk = &series.chunks[chunk_index];
+            if let Some(sample) = chunk_binary_sample(chunk, timestamp, Direction::Before) {
+                candidates.push(sample);
+            }
+            if let Some(sample) = chunk_binary_sample(chunk, timestamp, Direction::After) {
+                candidates.push(sample);
+            }
+        }
+
+        if let Some(before_chunk) = series
+            .chunks
+            .iter()
+            .take(chunk_index)
+            .rev()
+            .find_map(|chunk| chunk_binary_sample(chunk, timestamp, Direction::Before))
+        {
+            candidates.push(before_chunk);
+        }
+        if let Some(after_chunk) = series
+            .chunks
+            .iter()
+            .skip(chunk_index)
+            .find_map(|chunk| chunk_binary_sample(chunk, timestamp, Direction::After))
+        {
+            candidates.push(after_chunk);
+        }
+
+        candidates
+            .into_iter()
+            .filter(|sample| match direction {
+                Direction::Before => sample.timestamp <= timestamp,
+                Direction::After => sample.timestamp >= timestamp,
+                Direction::Nearest => true,
+            })
+            .min_by(|left, right| match direction {
+                Direction::Before => right.timestamp.total_cmp(&left.timestamp),
+                Direction::After => left.timestamp.total_cmp(&right.timestamp),
+                Direction::Nearest => {
+                    let left_distance = (left.timestamp - timestamp).abs();
+                    let right_distance = (right.timestamp - timestamp).abs();
+                    left_distance
+                        .total_cmp(&right_distance)
+                        .then_with(|| left.timestamp.total_cmp(&right.timestamp))
+                }
+            })
     }
 
     pub fn pin_range(&self, series: &[SeriesKey], t0: f64, t1: f64) -> PinToken {
@@ -296,12 +363,19 @@ fn append_one(
         }
     }
 
-    let needs_new_chunk =
-        store.chunks.is_empty() || store.chunks.back().is_some_and(|chunk| chunk.is_full());
-    if needs_new_chunk {
-        store
+    let needs_new_chunk = store.chunks.is_empty()
+        || store
             .chunks
-            .push_back(Chunk::new(timestamp, store.meta.precision));
+            .back()
+            .is_some_and(|chunk| chunk.is_full() || chunk.exceeds_time_span(timestamp));
+    if needs_new_chunk {
+        let mut chunk = Chunk::new(timestamp, store.meta.precision);
+        chunk.pin_count = inner
+            .pins
+            .iter()
+            .filter(|pin| pin.series.contains(key) && pin.t0 <= timestamp && pin.t1 >= timestamp)
+            .count() as u32;
+        store.chunks.push_back(chunk);
     }
 
     let chunk = store.chunks.back_mut().ok_or(AppendError::UnknownSeries)?;
@@ -309,7 +383,6 @@ fn append_one(
         Ok(()) => {
             store.last_ts = Some(timestamp);
             store.total_samples = store.total_samples.saturating_add(1);
-            refresh_series_bytes(store);
             inner.version = inner.version.saturating_add(1);
             Ok(())
         }
@@ -353,6 +426,12 @@ fn refresh_series_bytes(store: &mut SeriesStore) {
 }
 
 impl StoreInner {
+    fn refresh_all_series_bytes(&mut self) {
+        for series in self.series.values_mut() {
+            refresh_series_bytes(series);
+        }
+    }
+
     fn evict(&mut self) {
         loop {
             let total = self
@@ -399,62 +478,175 @@ fn chunk_overlaps(chunk: &Chunk, t0: f64, t1: f64) -> bool {
     chunk_start <= t1 && chunk_end >= t0
 }
 
-fn select_unified_level(inner: &StoreInner, request: &WindowRequest<'_>) -> u8 {
-    let mut counts = vec![0usize; (MAX_LOD_LEVEL + 1) as usize];
-    counts[0] = 0;
+fn chunk_binary_sample(chunk: &Chunk, timestamp: f64, direction: Direction) -> Option<Sample> {
+    let mut left = 0usize;
+    let mut right = chunk.len;
+    let mut result = None;
 
-    for key in request.series {
-        let Some(series) = inner.series.get(key) else {
-            continue;
-        };
-        let mut raw_count = 0;
-        for chunk in &series.chunks {
-            for index in 0..chunk.len {
-                if let Some(timestamp) = chunk.timestamp_at(index) {
-                    if timestamp >= request.t0 && timestamp <= request.t1 {
-                        raw_count += 1;
-                    }
+    while left < right {
+        let middle = left + (right - left) / 2;
+        let sample_timestamp = chunk.timestamp_at(middle)?;
+        match direction {
+            Direction::Before => {
+                if sample_timestamp <= timestamp {
+                    result = Some(Sample {
+                        timestamp: sample_timestamp,
+                        value: chunk.value_at(middle)?,
+                    });
+                    left = middle + 1;
+                } else {
+                    right = middle;
                 }
             }
-            for level in 1..=MAX_LOD_LEVEL as usize {
-                let lod = &chunk.lod[level - 1];
-                counts[level] += count_visible_buckets(chunk, lod, request.t0, request.t1);
+            Direction::After => {
+                if sample_timestamp >= timestamp {
+                    result = Some(Sample {
+                        timestamp: sample_timestamp,
+                        value: chunk.value_at(middle)?,
+                    });
+                    right = middle;
+                } else {
+                    left = middle + 1;
+                }
+            }
+            Direction::Nearest => {
+                return chunk_binary_sample(
+                    chunk,
+                    timestamp,
+                    if sample_timestamp <= timestamp {
+                        Direction::Before
+                    } else {
+                        Direction::After
+                    },
+                );
             }
         }
-        counts[0] += raw_count;
     }
+    result
+}
 
-    crate::lod::select_lod_level(&counts, request.max_points_per_series)
+fn select_unified_level(inner: &StoreInner, request: &WindowRequest<'_>) -> u8 {
+    let mut counts_by_level = vec![0usize; (MAX_LOD_LEVEL + 1) as usize];
+    for level in 0..=MAX_LOD_LEVEL as usize {
+        let mut max_for_series = 0usize;
+        for key in request.series {
+            let Some(series) = inner.series.get(key) else {
+                continue;
+            };
+            let mut count = 0usize;
+            for chunk in visible_chunks(series, request.t0, request.t1) {
+                if level == 0 {
+                    count += count_raw_in_chunk(chunk, request.t0, request.t1);
+                } else {
+                    count +=
+                        count_visible_buckets(chunk, &chunk.lod[level - 1], request.t0, request.t1);
+                }
+            }
+            max_for_series = max_for_series.max(count);
+        }
+        counts_by_level[level] = max_for_series;
+    }
+    crate::lod::select_lod_level(&counts_by_level, request.max_points_per_series)
 }
 
 fn count_visible_buckets(chunk: &Chunk, lod: &LodLevel, t0: f64, t1: f64) -> usize {
-    lod.buckets
+    let mut count = 0usize;
+    let mut start_index = 0usize;
+    let mut end_index = lod.buckets.len();
+    while start_index < end_index {
+        let middle = start_index + (end_index - start_index) / 2;
+        let bucket = lod.buckets[middle];
+        let start = chunk.base_ts + f64::from(bucket.start_ms) / 1000.0;
+        if start < t0 {
+            start_index = middle + 1;
+        } else {
+            end_index = middle;
+        }
+    }
+    let first = start_index.saturating_sub(1);
+    for bucket_index in first..lod.buckets.len() {
+        let bucket = lod.buckets[bucket_index];
+        let start = chunk.base_ts + f64::from(bucket.start_ms) / 1000.0;
+        if start > t1 {
+            break;
+        }
+        count += 1;
+    }
+    count
+}
+
+fn visible_chunks<'a>(
+    series: &'a SeriesStore,
+    t0: f64,
+    t1: f64,
+) -> impl Iterator<Item = &'a Chunk> {
+    let mut left = 0usize;
+    let mut right = series.chunks.len();
+    while left < right {
+        let middle = left + (right - left) / 2;
+        let chunk = &series.chunks[middle];
+        if chunk.last_timestamp().is_some_and(|last| last < t0) {
+            left = middle + 1;
+        } else {
+            right = middle;
+        }
+    }
+    series
+        .chunks
         .iter()
-        .enumerate()
-        .filter(|(index, bucket)| {
-            let start = chunk.base_ts + f64::from(bucket.start_ms) / 1000.0;
-            let end = lod
-                .buckets
-                .get(index + 1)
-                .map(|next| chunk.base_ts + f64::from(next.start_ms) / 1000.0)
-                .unwrap_or_else(|| chunk.last_timestamp().unwrap_or(chunk.base_ts));
-            start <= t1 && end >= t0
-        })
-        .count()
+        .skip(left)
+        .take_while(move |chunk| chunk.first_timestamp().is_some_and(|first| first <= t1))
+}
+
+fn count_raw_in_chunk(chunk: &Chunk, t0: f64, t1: f64) -> usize {
+    first_sample_after(chunk, t1).saturating_sub(first_sample_at_or_after(chunk, t0))
+}
+
+fn first_sample_at_or_after(chunk: &Chunk, timestamp: f64) -> usize {
+    let mut left = 0usize;
+    let mut right = chunk.len;
+    while left < right {
+        let middle = left + (right - left) / 2;
+        if chunk
+            .timestamp_at(middle)
+            .is_some_and(|value| value < timestamp)
+        {
+            left = middle + 1;
+        } else {
+            right = middle;
+        }
+    }
+    left
+}
+
+fn first_sample_after(chunk: &Chunk, timestamp: f64) -> usize {
+    let mut left = 0usize;
+    let mut right = chunk.len;
+    while left < right {
+        let middle = left + (right - left) / 2;
+        if chunk
+            .timestamp_at(middle)
+            .is_some_and(|value| value <= timestamp)
+        {
+            left = middle + 1;
+        } else {
+            right = middle;
+        }
+    }
+    left
 }
 
 fn query_raw_series(series: &SeriesStore, t0: f64, t1: f64, out: &mut WindowData) {
-    let mut ts_ms = Vec::new();
-    let mut values = Vec::new();
-    for chunk in &series.chunks {
-        for index in 0..chunk.len {
-            let Some(timestamp) = chunk.timestamp_at(index) else {
-                continue;
-            };
-            if timestamp >= t0 && timestamp <= t1 {
-                ts_ms.push(((timestamp - t0) * 1000.0) as f32);
-                values.push(chunk.value_at(index).unwrap_or(0.0) as f32);
-            }
+    let (mut ts_ms, mut values) = out.take_raw_buffers();
+    ts_ms.clear();
+    values.clear();
+    for chunk in visible_chunks(series, t0, t1) {
+        let first = first_sample_at_or_after(chunk, t0);
+        let end = first_sample_after(chunk, t1);
+        for index in first..end {
+            let timestamp = chunk.timestamp_at(index).unwrap_or(t0);
+            ts_ms.push(((timestamp - t0) * 1000.0) as f32);
+            values.push(chunk.value_at(index).unwrap_or(0.0));
         }
     }
     if ts_ms.is_empty() {
@@ -465,10 +657,25 @@ fn query_raw_series(series: &SeriesStore, t0: f64, t1: f64, out: &mut WindowData
 }
 
 fn query_lod_series(series: &SeriesStore, t0: f64, t1: f64, level: u8, out: &mut WindowData) {
-    let mut buckets = Vec::new();
-    for chunk in &series.chunks {
+    let mut buckets = out.take_lod_buckets();
+    buckets.clear();
+    for chunk in visible_chunks(series, t0, t1) {
         let lod = &chunk.lod[level as usize - 1];
-        for (index, bucket) in lod.buckets.iter().enumerate() {
+        let mut left = 0usize;
+        let mut right = lod.buckets.len();
+        while left < right {
+            let middle = left + (right - left) / 2;
+            let bucket = lod.buckets[middle];
+            let start = chunk.base_ts + f64::from(bucket.start_ms) / 1000.0;
+            if start < t0 {
+                left = middle + 1;
+            } else {
+                right = middle;
+            }
+        }
+        let first = left.saturating_sub(1);
+
+        for (index, bucket) in lod.buckets.iter().enumerate().skip(first) {
             let start = chunk.base_ts + f64::from(bucket.start_ms) / 1000.0;
             let end = lod
                 .buckets
@@ -634,5 +841,67 @@ mod tests {
             store.register(key, changed_unit),
             Err(AppendError::MetaMismatch)
         );
+    }
+
+    #[test]
+    fn sparse_samples_split_by_time_span() {
+        let store = ChartDataStore::new(MemoryBudget::with_limit(16 * 1024 * 1024));
+        let key = key("sparse");
+        store.register(key.clone(), SeriesMeta::default()).unwrap();
+        store.append(&key, &[(0.0, 1.0), (200.0, 2.0)]).unwrap();
+
+        let inner = store.inner.read();
+        let series = inner.series.get(&key).unwrap();
+        assert_eq!(series.chunks.len(), 2);
+    }
+
+    #[test]
+    fn f64_append_and_raw_query_preserve_value() {
+        let store = ChartDataStore::new(MemoryBudget::with_limit(16 * 1024 * 1024));
+        let key = key("f64");
+        let mut meta = SeriesMeta::default();
+        meta.precision = Precision::F64;
+        store.register(key.clone(), meta).unwrap();
+        store.append_f64(&key, &[(1.0, 1.123456789012345)]).unwrap();
+
+        let request = WindowRequest {
+            series: std::slice::from_ref(&key),
+            t0: 1.0,
+            t1: 1.0,
+            max_points_per_series: 100,
+            level: Some(0),
+        };
+        let mut out = WindowData::default();
+        store.query_window(&request, &mut out).unwrap();
+        match &out.series[0] {
+            SeriesWindow::Raw { values, .. } => {
+                assert_eq!(values[0], 1.123456789012345);
+            }
+            other => panic!("unexpected window: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn unified_level_uses_maximum_per_series_count() {
+        let store = ChartDataStore::new(MemoryBudget::with_limit(16 * 1024 * 1024));
+        let keys = [key("a"), key("b")];
+        for key in &keys {
+            store.register(key.clone(), SeriesMeta::default()).unwrap();
+            let samples: Vec<(f64, f32)> = (0..64)
+                .map(|index| (index as f64 / 100.0, index as f32))
+                .collect();
+            store.append(key, &samples).unwrap();
+        }
+
+        let request = WindowRequest {
+            series: &keys,
+            t0: 0.0,
+            t1: 0.63,
+            max_points_per_series: 16,
+            level: None,
+        };
+        let mut out = WindowData::default();
+        store.query_window(&request, &mut out).unwrap();
+        assert!(out.level <= 2);
     }
 }
