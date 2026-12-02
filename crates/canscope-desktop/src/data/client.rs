@@ -2,17 +2,25 @@ use std::sync::Arc;
 
 use canscope_app_core::ChartSignalRef;
 use canscope_chartdata::{
-    ChartDataStore, Direction, SeriesKey, SeriesWindow, WindowData, WindowRequest,
+    ChartDataStore, QueryError, SeriesKey, SeriesWindow, WindowData, WindowRequest,
 };
 use parking_lot::RwLock;
 
 use crate::chart::scene::{ChartScene, LodPoint, SeriesScene};
 
+struct QueryKey {
+    data_version: u64,
+    max_points: u32,
+    visible_keys: Vec<SeriesKey>,
+}
+
 pub struct ChartDataClient {
     store: Arc<RwLock<ChartDataStore>>,
     signals: Vec<ChartSignalRef>,
     output: WindowData,
-    last_data_version: u64,
+    query_key: Option<QueryKey>,
+    scene: Option<Arc<ChartScene>>,
+    next_revision: u64,
 }
 
 impl ChartDataClient {
@@ -21,33 +29,54 @@ impl ChartDataClient {
             store,
             signals,
             output: WindowData::default(),
-            last_data_version: u64::MAX,
+            query_key: None,
+            scene: None,
+            next_revision: 0,
         }
     }
 
-    pub fn update(&mut self, plot_width_px: u32, visible_keys: &[SeriesKey]) -> ChartScene {
+    pub fn update(
+        &mut self,
+        plot_size: (f32, f32),
+        visible_keys: &[SeriesKey],
+        latest: f64,
+    ) -> Result<Arc<ChartScene>, QueryError> {
         let visible_keys = visible_keys.to_vec();
-        let visible_refs: Vec<_> = self
-            .signals
-            .iter()
-            .filter(|signal| visible_keys.contains(&signal.key))
-            .cloned()
-            .collect();
+        let max_points = ((plot_size.0 * 2.0).clamp(500.0, 4000.0)) as u32;
+        let data_version = self.store.read().data_version();
+        let cache_matches = self.query_key.as_ref().is_some_and(|key| {
+            key.data_version == data_version
+                && key.max_points == max_points
+                && key.visible_keys == visible_keys
+        });
 
-        let (latest, data_version) = {
-            let store = self.store.read();
-            let mut latest = 0.0f64;
-            for key in &visible_keys {
-                if let Some(sample) = store.value_at(key, f64::MAX, Direction::Before) {
-                    latest = latest.max(sample.timestamp);
+        if cache_matches {
+            let size_changed = self
+                .scene
+                .as_ref()
+                .is_some_and(|scene| scene.plot_size != plot_size);
+            let width_changed = self
+                .scene
+                .as_ref()
+                .is_some_and(|scene| scene.plot_size.0 != plot_size.0);
+            if width_changed {
+                self.next_revision = self.next_revision.saturating_add(1);
+            }
+            if size_changed {
+                let scene = self.scene.as_mut().expect("query cache has a scene");
+                let scene = Arc::make_mut(scene);
+                scene.plot_size = plot_size;
+                if width_changed {
+                    scene.revision = self.next_revision;
                 }
             }
-            (latest, store.data_version())
-        };
+            return Ok(Arc::clone(
+                self.scene.as_ref().expect("query cache has a scene"),
+            ));
+        }
 
         let t1 = latest;
         let t0 = (latest - 60.0).max(0.0);
-        let max_points = ((plot_width_px as f32 * 2.0).clamp(500.0, 4000.0)) as u32;
         let request = WindowRequest {
             series: &visible_keys,
             t0,
@@ -59,49 +88,52 @@ impl ChartDataClient {
         let mut y_min = f64::INFINITY;
         let mut y_max = f64::NEG_INFINITY;
         let mut series_scenes = Vec::new();
+        let mut signals = Vec::new();
         {
             let store = self.store.read();
-            if store.query_window(&request, &mut self.output).is_ok() {
-                for (index, window) in self.output.series.iter().enumerate() {
-                    let signal = visible_refs.get(index).cloned();
-                    let Some(signal) = signal else {
-                        continue;
-                    };
-                    let mut lod = Vec::new();
-                    let mut raw = Vec::new();
-                    match window {
-                        SeriesWindow::Raw { ts_ms, values } => {
-                            let points: Vec<_> = ts_ms
-                                .iter()
-                                .copied()
-                                .zip(values.iter().copied())
-                                .map(|(x_ms, value)| {
-                                    y_min = y_min.min(value);
-                                    y_max = y_max.max(value);
-                                    (t0 * 1000.0 + f64::from(x_ms), value)
-                                })
-                                .collect();
-                            raw.push(points);
-                        }
-                        SeriesWindow::Lod { buckets } => {
-                            for bucket in buckets {
-                                y_min = y_min.min(f64::from(bucket.min));
-                                y_max = y_max.max(f64::from(bucket.max));
-                                lod.push(LodPoint {
-                                    x_ms: t0 * 1000.0 + f64::from(bucket.start_ms),
-                                    min: f64::from(bucket.min),
-                                    max: f64::from(bucket.max),
-                                });
-                            }
-                        }
-                        SeriesWindow::Empty => {}
+            store.query_window(&request, &mut self.output)?;
+            for (index, window) in self.output.series.iter().enumerate() {
+                let Some(signal) = visible_keys
+                    .get(index)
+                    .and_then(|key| self.signals.iter().find(|signal| signal.key == *key))
+                else {
+                    continue;
+                };
+                signals.push(signal.clone());
+                let mut lod = Vec::new();
+                let mut raw = Vec::new();
+                match window {
+                    SeriesWindow::Raw { ts_ms, values } => {
+                        let points: Vec<_> = ts_ms
+                            .iter()
+                            .copied()
+                            .zip(values.iter().copied())
+                            .map(|(x_ms, value)| {
+                                y_min = y_min.min(value);
+                                y_max = y_max.max(value);
+                                (t0 * 1000.0 + f64::from(x_ms), value)
+                            })
+                            .collect();
+                        raw.push(points);
                     }
-                    series_scenes.push(SeriesScene {
-                        color: signal.color,
-                        lod,
-                        raw,
-                    });
+                    SeriesWindow::Lod { buckets } => {
+                        for bucket in buckets {
+                            y_min = y_min.min(f64::from(bucket.min));
+                            y_max = y_max.max(f64::from(bucket.max));
+                            lod.push(LodPoint {
+                                x_ms: t0 * 1000.0 + f64::from(bucket.start_ms),
+                                min: f64::from(bucket.min),
+                                max: f64::from(bucket.max),
+                            });
+                        }
+                    }
+                    SeriesWindow::Empty => {}
                 }
+                series_scenes.push(SeriesScene {
+                    color: signal.color,
+                    lod,
+                    raw,
+                });
             }
         }
 
@@ -118,25 +150,105 @@ impl ChartDataClient {
             y_max += margin;
         }
 
-        let revision = if data_version == self.last_data_version {
-            data_version
-        } else {
-            self.last_data_version = data_version;
-            data_version
-        };
-
-        ChartScene {
+        self.next_revision = self.next_revision.saturating_add(1);
+        let scene = Arc::new(ChartScene {
             base_ts: t0,
             x_range: (t0 * 1000.0, t1 * 1000.0),
             y_range: (y_min, y_max),
-            plot_size: (plot_width_px as f32, 1.0),
+            plot_size,
             series: series_scenes,
-            signals: visible_refs,
-            revision,
-        }
+            signals,
+            revision: self.next_revision,
+        });
+        self.query_key = Some(QueryKey {
+            data_version,
+            max_points,
+            visible_keys,
+        });
+        self.scene = Some(Arc::clone(&scene));
+        Ok(scene)
     }
 
     pub fn session_info(&self) -> canscope_chartdata::SessionInfo {
         self.store.read().session_info()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use canscope_chartdata::{MemoryBudget, Precision, SeriesMeta};
+
+    fn client() -> (ChartDataClient, SeriesKey) {
+        let store = Arc::new(RwLock::new(ChartDataStore::new(MemoryBudget::with_limit(
+            1024 * 1024,
+        ))));
+        let key = SeriesKey {
+            bus_id: 0,
+            can_id: 1,
+            is_extended: false,
+            signal_name: "test".into(),
+        };
+        store
+            .write()
+            .register(
+                key.clone(),
+                SeriesMeta {
+                    unit: "V".into(),
+                    physical_min: None,
+                    physical_max: None,
+                    precision: Precision::F32,
+                },
+            )
+            .unwrap();
+        store
+            .write()
+            .append_batch(&[(key.clone(), vec![(1.0, 2.0f32)])])
+            .unwrap();
+        let signals = vec![ChartSignalRef {
+            key: key.clone(),
+            name: "test".to_string(),
+            unit: "V".to_string(),
+            color: [255, 0, 0, 255],
+        }];
+        (ChartDataClient::new(store, signals), key)
+    }
+
+    #[test]
+    fn unchanged_data_and_query_view_reuse_scene() {
+        let (mut client, key) = client();
+        let first = client.update((400.0, 200.0), &[key.clone()], 1.0).unwrap();
+        let second = client.update((400.0, 200.0), &[key], 1.0).unwrap();
+
+        assert!(Arc::ptr_eq(&first, &second));
+        assert_eq!(first.revision, second.revision);
+    }
+
+    #[test]
+    fn plot_resize_updates_scene_without_changing_query_data() {
+        let (mut client, key) = client();
+        let first = client.update((200.0, 200.0), &[key.clone()], 1.0).unwrap();
+        let first_revision = first.revision;
+        let resized = client.update((201.0, 240.0), &[key], 1.0).unwrap();
+
+        assert_eq!(resized.plot_size, (201.0, 240.0));
+        assert!(resized.revision > first_revision);
+    }
+
+    #[test]
+    fn new_data_invalidates_cached_scene() {
+        let (mut client, key) = client();
+        let first = client.update((400.0, 200.0), &[key.clone()], 1.0).unwrap();
+        let first_revision = first.revision;
+
+        client
+            .store
+            .write()
+            .append_batch(&[(key.clone(), vec![(2.0, 3.0f32)])])
+            .unwrap();
+        let updated = client.update((400.0, 200.0), &[key], 2.0).unwrap();
+
+        assert!(updated.revision > first_revision);
+        assert_eq!(updated.series[0].raw[0].len(), 2);
     }
 }

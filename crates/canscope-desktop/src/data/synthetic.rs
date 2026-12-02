@@ -1,5 +1,5 @@
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -10,6 +10,7 @@ use parking_lot::RwLock;
 pub struct SyntheticRuntime {
     pub store: Arc<RwLock<ChartDataStore>>,
     pub signals: Vec<ChartSignalRef>,
+    latest_timestamp: Arc<AtomicU64>,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
 }
@@ -45,6 +46,8 @@ impl SyntheticRuntime {
         let stop = Arc::new(AtomicBool::new(false));
         let thread_stop = Arc::clone(&stop);
         let thread_store = Arc::clone(&store);
+        let latest_timestamp = Arc::new(AtomicU64::new(0.0f64.to_bits()));
+        let thread_latest_timestamp = Arc::clone(&latest_timestamp);
         let thread_signals = signals.clone();
         let interval = Duration::from_secs_f64(1.0 / rate_hz.max(1.0));
         let thread = thread::spawn(move || {
@@ -52,6 +55,7 @@ impl SyntheticRuntime {
             let mut tick = 0u64;
             while !thread_stop.load(Ordering::Acquire) {
                 let elapsed = started.elapsed().as_secs_f64();
+                thread_latest_timestamp.store(elapsed.to_bits(), Ordering::Release);
                 let mut batch = Vec::with_capacity(thread_signals.len());
                 for (index, signal) in thread_signals.iter().enumerate() {
                     let phase = index as f64 * 0.37;
@@ -68,22 +72,14 @@ impl SyntheticRuntime {
         Self {
             store,
             signals,
+            latest_timestamp,
             stop,
             thread: Some(thread),
         }
     }
 
     pub fn latest_timestamp(&self) -> f64 {
-        let mut latest = 0.0f64;
-        let store = self.store.read();
-        for signal in &self.signals {
-            if let Some(sample) =
-                store.value_at(&signal.key, f64::MAX, canscope_chartdata::Direction::Before)
-            {
-                latest = latest.max(sample.timestamp);
-            }
-        }
-        latest
+        f64::from_bits(self.latest_timestamp.load(Ordering::Acquire))
     }
 }
 

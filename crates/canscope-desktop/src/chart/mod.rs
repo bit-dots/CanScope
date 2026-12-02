@@ -8,8 +8,16 @@ use egui::{Align2, Color32, Rect, Sense, Ui};
 use crate::chart::renderer::{ChartRenderer, LodInstance};
 use crate::data::client::ChartDataClient;
 use crate::theme::{BG_PRIMARY, BORDER, TEXT_PRIMARY};
+use wgpu::TextureFormat;
 
-pub fn render(ui: &mut Ui, rect: Rect, state: &AppState, client: &mut ChartDataClient) {
+pub fn render(
+    ui: &mut Ui,
+    rect: Rect,
+    state: &AppState,
+    client: &mut ChartDataClient,
+    latest: f64,
+    target_format: TextureFormat,
+) {
     let toolbar_height = 32.0;
     let toolbar_rect = Rect::from_min_size(rect.min, egui::vec2(rect.width(), toolbar_height));
     ui.painter().rect_filled(toolbar_rect, 4.0, BG_PRIMARY);
@@ -32,10 +40,23 @@ pub fn render(ui: &mut Ui, rect: Rect, state: &AppState, client: &mut ChartDataC
         .as_ref()
         .map(|chart| chart.visible.iter().cloned().collect::<Vec<_>>())
         .unwrap_or_default();
-    let scene = client.update(plot_rect.width() as u32, &visible);
-    let x_range = scene.x_range;
+    let scene = match client.update((plot_rect.width(), plot_rect.height()), &visible, latest) {
+        Ok(scene) => scene,
+        Err(error) => {
+            tracing::error!(?error, "failed to query chart data");
+            ui.painter().text(
+                plot_rect.center(),
+                Align2::CENTER_CENTER,
+                "图表数据查询失败",
+                egui::FontId::proportional(14.0),
+                TEXT_PRIMARY,
+            );
+            let _ = ui.allocate_rect(rect, Sense::hover());
+            return;
+        }
+    };
+    let x_range = (scene.base_ts * 1000.0, scene.x_range.1);
     let y_range = scene.y_range;
-    let _ = (scene.base_ts, scene.plot_size, scene.revision);
 
     ui.painter().rect_filled(plot_rect, 2.0, BG_PRIMARY);
     ui.painter().rect_stroke(
@@ -49,23 +70,10 @@ pub fn render(ui: &mut Ui, rect: Rect, state: &AppState, client: &mut ChartDataC
 
     let mut lod_instances = Vec::new();
     for series in &scene.series {
+        let bucket_count = series.lod.len().max(1) as f32;
+        let half_width_ndc =
+            (scene.plot_size.0 / bucket_count).min(1.0) / scene.plot_size.0.max(1.0);
         for lod in &series.lod {
-            let x1 = layout::map_x(lod.x_ms, x_range, plot_rect.left(), plot_rect.width());
-            let y_min = layout::map_y(lod.min, y_range, plot_rect.bottom(), plot_rect.height());
-            let y_max = layout::map_y(lod.max, y_range, plot_rect.bottom(), plot_rect.height());
-            ui.painter().line_segment(
-                [egui::pos2(x1, y_min), egui::pos2(x1, y_max)],
-                egui::Stroke::new(
-                    1.0,
-                    Color32::from_rgba_unmultiplied(
-                        series.color[0],
-                        series.color[1],
-                        series.color[2],
-                        series.color[3],
-                    ),
-                ),
-            );
-
             let x_fraction = ((lod.x_ms - x_range.0) / (x_range.1 - x_range.0).max(f64::EPSILON))
                 .clamp(0.0, 1.0);
             let y_min_fraction =
@@ -76,6 +84,7 @@ pub fn render(ui: &mut Ui, rect: Rect, state: &AppState, client: &mut ChartDataC
                 x_ndc: x_fraction as f32 * 2.0 - 1.0,
                 y_min_ndc: y_min_fraction as f32 * 2.0 - 1.0,
                 y_max_ndc: y_max_fraction as f32 * 2.0 - 1.0,
+                half_width_ndc,
                 r: series.color[0] as f32 / 255.0,
                 g: series.color[1] as f32 / 255.0,
                 b: series.color[2] as f32 / 255.0,
@@ -109,8 +118,10 @@ pub fn render(ui: &mut Ui, rect: Rect, state: &AppState, client: &mut ChartDataC
     }
 
     if !lod_instances.is_empty() {
-        let callback =
-            egui_wgpu::Callback::new_paint_callback(plot_rect, ChartRenderer::new(lod_instances));
+        let callback = egui_wgpu::Callback::new_paint_callback(
+            plot_rect,
+            ChartRenderer::new(lod_instances, scene.revision, target_format),
+        );
         ui.painter().add(egui::Shape::Callback(callback));
     }
 

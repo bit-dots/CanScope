@@ -172,6 +172,14 @@ impl AppState {
                 }
                 Event::SignalVisibilityChanged(key)
             }
+            Command::SetChartSignals(signals) => {
+                if let Some(chart) = &mut self.chart {
+                    chart.visible = signals.iter().map(|signal| signal.key.clone()).collect();
+                    chart.signals = signals;
+                    self.revision = self.revision.saturating_add(1);
+                }
+                Event::ChartSignalsChanged
+            }
         }
     }
 
@@ -275,6 +283,34 @@ mod tests {
             id,
             rect: PanelRect::new(20.0, 30.0, 500.0, 400.0),
         });
+        assert!(state.revision > revision_before);
+    }
+
+    #[test]
+    fn setting_chart_signals_initializes_visibility_and_revision() {
+        let mut state = AppState::default();
+        state.apply(Command::OpenPanel(PanelKind::Chart));
+        let key = crate::ChartSignalRef {
+            key: canscope_chartdata::SeriesKey {
+                bus_id: 0,
+                can_id: 1,
+                is_extended: false,
+                signal_name: "test".into(),
+            },
+            name: "test".to_string(),
+            unit: "V".to_string(),
+            color: [255, 0, 0, 255],
+        };
+        let revision_before = state.revision;
+
+        assert_eq!(
+            state.apply(Command::SetChartSignals(vec![key.clone()])),
+            Event::ChartSignalsChanged
+        );
+
+        let chart = state.chart.as_ref().unwrap();
+        assert_eq!(chart.signals, vec![key.clone()]);
+        assert!(chart.visible.contains(&key.key));
         assert!(state.revision > revision_before);
     }
 
