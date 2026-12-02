@@ -1,6 +1,6 @@
 use canscope_chartdata::SeriesKey;
 
-use crate::{PanelId, PanelKind, PanelRect, SnapState};
+use crate::{ChartSignalRef, PanelId, PanelKind, PanelRect, SnapState};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Command {
@@ -24,6 +24,7 @@ pub enum Command {
     ToggleSidebar,
     SetSidebarWidth(f32),
     ToggleSignalVisible(SeriesKey),
+    SetChartSignals(Vec<ChartSignalRef>),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -34,4 +35,5 @@ pub enum Event {
     PanelChanged(PanelId),
     SidebarChanged,
     SignalVisibilityChanged(SeriesKey),
+    ChartSignalsChanged,
 }

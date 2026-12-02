@@ -9,8 +9,15 @@ use geometry::{
     DragDelta, ResizeDirection, SnapTarget, apply_snap, drag_to, resize, restore_from_max,
     snap_zone,
 };
+use wgpu::TextureFormat;
 
-pub fn render(root: &mut Ui, state: &mut AppState, chart_client: &mut ChartDataClient) {
+pub fn render(
+    root: &mut Ui,
+    state: &mut AppState,
+    chart_client: &mut ChartDataClient,
+    latest: f64,
+    target_format: TextureFormat,
+) {
     let central = root.available_rect_before_wrap();
     let workspace_rect = PanelRect::new(
         central.min.x,
@@ -225,7 +232,14 @@ pub fn render(root: &mut Ui, state: &mut AppState, chart_client: &mut ChartDataC
 
                         if panel.kind == PanelKind::Chart {
                             let content = ui.available_rect_before_wrap();
-                            crate::chart::render(ui, content, state, chart_client);
+                            crate::chart::render(
+                                ui,
+                                content,
+                                state,
+                                chart_client,
+                                latest,
+                                target_format,
+                            );
                         } else {
                             ui.label("占位面板");
                         }

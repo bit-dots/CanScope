@@ -1,11 +1,9 @@
 use egui::Ui;
 
 use crate::data::client::ChartDataClient;
-use crate::data::synthetic::SyntheticRuntime;
 use crate::theme::SUCCESS;
 
-pub fn render(root: &mut Ui, synthetic: &SyntheticRuntime, client: &ChartDataClient) {
-    let latest = synthetic.latest_timestamp();
+pub fn render(root: &mut Ui, latest: f64, client: &ChartDataClient) {
     let info = client.session_info();
     egui::Panel::bottom("statusbar")
         .exact_size(28.0)

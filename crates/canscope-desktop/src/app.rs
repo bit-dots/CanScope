@@ -1,5 +1,8 @@
-use canscope_app_core::{AppState, ChartWindowState, PanelKind, UI_LAYOUT_VERSION, UiLayout};
+use canscope_app_core::{
+    AppState, ChartWindowState, Command, PanelKind, UI_LAYOUT_VERSION, UiLayout,
+};
 use eframe::{App, CreationContext, Frame};
+use wgpu::TextureFormat;
 
 use crate::data::client::ChartDataClient;
 use crate::data::synthetic::SyntheticRuntime;
@@ -9,6 +12,7 @@ pub struct CanScopeApp {
     state: AppState,
     synthetic: SyntheticRuntime,
     chart_client: ChartDataClient,
+    target_format: TextureFormat,
 }
 
 impl CanScopeApp {
@@ -41,62 +45,36 @@ impl CanScopeApp {
             .and_then(|value| value.parse().ok())
             .unwrap_or(100.0);
         let synthetic = SyntheticRuntime::start(series_count, rate);
-        if let Some(chart) = &mut state.chart {
-            chart.signals = synthetic.signals.clone();
-            chart.visible = synthetic
-                .signals
-                .iter()
-                .map(|signal| signal.key.clone())
-                .collect();
-        } else if state
-            .panels
-            .iter()
-            .any(|panel| panel.kind == PanelKind::Chart)
-        {
-            let mut chart = ChartWindowState::default();
-            chart.signals = synthetic.signals.clone();
-            chart.visible = synthetic
-                .signals
-                .iter()
-                .map(|signal| signal.key.clone())
-                .collect();
-            state.chart = Some(chart);
-        }
+        ensure_chart_signals(&mut state, &synthetic.signals);
         let chart_client = ChartDataClient::new(synthetic.store.clone(), synthetic.signals.clone());
+        let target_format = cc
+            .wgpu_render_state
+            .as_ref()
+            .expect("CanScope requires the WGPU renderer")
+            .target_format;
         Self {
             state,
             synthetic,
             chart_client,
+            target_format,
         }
     }
 }
 
 impl App for CanScopeApp {
     fn ui(&mut self, root: &mut egui::Ui, _frame: &mut Frame) {
-        if self
-            .state
-            .panels
-            .iter()
-            .any(|panel| panel.kind == PanelKind::Chart)
-        {
-            let chart = self
-                .state
-                .chart
-                .get_or_insert_with(ChartWindowState::default);
-            if chart.signals.is_empty() {
-                chart.signals = self.synthetic.signals.clone();
-                chart.visible = self
-                    .synthetic
-                    .signals
-                    .iter()
-                    .map(|signal| signal.key.clone())
-                    .collect();
-            }
-        }
+        ensure_chart_signals(&mut self.state, &self.synthetic.signals);
+        let latest = self.synthetic.latest_timestamp();
         ui::ribbon::render(root, &mut self.state);
-        ui::statusbar::render(root, &self.synthetic, &self.chart_client);
+        ui::statusbar::render(root, latest, &self.chart_client);
         ui::sidebar::render(root, &mut self.state, &self.synthetic);
-        ui::workspace::render(root, &mut self.state, &mut self.chart_client);
+        ui::workspace::render(
+            root,
+            &mut self.state,
+            &mut self.chart_client,
+            latest,
+            self.target_format,
+        );
     }
 
     fn save(&mut self, _storage: &mut dyn eframe::Storage) {
@@ -108,5 +86,22 @@ impl App for CanScopeApp {
         if !config::save_layout(&layout) {
             tracing::warn!("failed to save UI layout");
         }
+    }
+}
+
+fn ensure_chart_signals(state: &mut AppState, signals: &[canscope_app_core::ChartSignalRef]) {
+    if state
+        .panels
+        .iter()
+        .any(|panel| panel.kind == PanelKind::Chart)
+        && state
+            .chart
+            .as_ref()
+            .is_none_or(|chart| chart.signals.is_empty())
+    {
+        if state.chart.is_none() {
+            state.chart = Some(ChartWindowState::default());
+        }
+        state.apply(Command::SetChartSignals(signals.to_vec()));
     }
 }
