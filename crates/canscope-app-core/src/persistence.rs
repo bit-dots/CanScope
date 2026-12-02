@@ -40,6 +40,7 @@ mod tests {
                 minimized: false,
                 snap: SnapState::Floating,
                 pre_max: None,
+                pre_snap: None,
                 min_size: PanelSize {
                     width: 320.0,
                     height: 240.0,

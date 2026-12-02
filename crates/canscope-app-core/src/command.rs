@@ -15,6 +15,7 @@ pub enum Command {
         id: PanelId,
         snap: SnapState,
         pre_max: Option<PanelRect>,
+        pre_snap: Option<PanelRect>,
     },
     SetPanelMinimized {
         id: PanelId,

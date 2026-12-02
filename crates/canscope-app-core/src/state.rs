@@ -70,6 +70,7 @@ impl AppState {
                         minimized: false,
                         snap: SnapState::Floating,
                         pre_max: None,
+                        pre_snap: None,
                         min_size: PanelSize {
                             width: 320.0,
                             height: 240.0,
@@ -95,6 +96,7 @@ impl AppState {
                         minimized: false,
                         snap: SnapState::Floating,
                         pre_max: None,
+                        pre_snap: None,
                         min_size: PanelSize {
                             width: 240.0,
                             height: 180.0,
@@ -128,10 +130,16 @@ impl AppState {
                 }
                 Event::PanelChanged(id)
             }
-            Command::SetPanelSnap { id, snap, pre_max } => {
+            Command::SetPanelSnap {
+                id,
+                snap,
+                pre_max,
+                pre_snap,
+            } => {
                 if let Some(panel) = self.panel_mut(id) {
                     panel.snap = snap;
                     panel.pre_max = pre_max;
+                    panel.pre_snap = pre_snap;
                     self.revision = self.revision.saturating_add(1);
                 }
                 Event::PanelChanged(id)
@@ -280,16 +288,46 @@ mod tests {
         state.apply(Command::SetPanelSnap {
             id,
             snap: SnapState::Left,
-            pre_max: Some(PanelRect::new(100.0, 100.0, 500.0, 400.0)),
+            pre_max: None,
+            pre_snap: Some(PanelRect::new(100.0, 100.0, 500.0, 400.0)),
         });
         state.apply(Command::SetPanelSnap {
             id,
             snap: SnapState::Floating,
             pre_max: None,
+            pre_snap: None,
         });
 
         let panel = state.panel_mut(id).unwrap();
         assert_eq!(panel.snap, SnapState::Floating);
         assert_eq!(panel.pre_max, None);
+        assert_eq!(panel.pre_snap, None);
+    }
+
+    #[test]
+    fn max_and_snap_restore_rect_fields_remain_separate() {
+        let mut state = AppState::default();
+        state.workspace = PanelRect::new(0.0, 0.0, 1200.0, 800.0);
+        state.apply(Command::OpenPanel(PanelKind::Chart));
+        let id = state.panels[0].id;
+        let snapped_before = PanelRect::new(100.0, 100.0, 500.0, 400.0);
+        let maximized_before = PanelRect::new(150.0, 120.0, 600.0, 450.0);
+
+        state.apply(Command::SetPanelSnap {
+            id,
+            snap: SnapState::Left,
+            pre_max: None,
+            pre_snap: Some(snapped_before),
+        });
+        state.apply(Command::SetPanelSnap {
+            id,
+            snap: SnapState::Maximized,
+            pre_max: Some(maximized_before),
+            pre_snap: None,
+        });
+
+        let panel = state.panel_mut(id).unwrap();
+        assert_eq!(panel.pre_max, Some(maximized_before));
+        assert_eq!(panel.pre_snap, None);
     }
 }
