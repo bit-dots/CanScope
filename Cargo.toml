@@ -2,6 +2,8 @@
 members = [
     "crates/canscope-core",
     "crates/canscope-chartdata",
+    "crates/canscope-app-core",
+    "crates/canscope-desktop",
     "crates/canscope-parser",
     "crates/canscope-dbc",
     "crates/canscope-playback",
@@ -14,6 +16,8 @@ resolver = "2"
 [workspace.dependencies]
 canscope-core = { path = "crates/canscope-core" }
 canscope-chartdata = { path = "crates/canscope-chartdata" }
+canscope-app-core = { path = "crates/canscope-app-core" }
+canscope-desktop = { path = "crates/canscope-desktop" }
 canscope-parser = { path = "crates/canscope-parser" }
 canscope-dbc = { path = "crates/canscope-dbc" }
 canscope-playback = { path = "crates/canscope-playback" }

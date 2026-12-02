@@ -1,0 +1,13 @@
+[package]
+name = "canscope-desktop"
+version = "0.1.0"
+edition = "2024"
+description = "CanScope native desktop shell"
+
+[dependencies]
+canscope-app-core.workspace = true
+eframe = { version = "0.37", default-features = false, features = ["wgpu", "default_fonts", "clipboard", "accesskit"] }
+egui = "0.37"
+egui-wgpu = "0.37"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }

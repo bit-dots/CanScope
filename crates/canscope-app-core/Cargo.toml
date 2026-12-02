@@ -1,0 +1,9 @@
+[package]
+name = "canscope-app-core"
+version = "0.1.0"
+edition = "2024"
+description = "CanScope application state and commands"
+
+[dependencies]
+serde.workspace = true
+thiserror.workspace = true
