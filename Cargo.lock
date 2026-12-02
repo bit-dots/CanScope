@@ -831,12 +831,17 @@ dependencies = [
 name = "canscope-desktop"
 version = "0.1.0"
 dependencies = [
+ "bytemuck",
  "canscope-app-core",
+ "canscope-chartdata",
  "directories",
  "eframe",
  "egui",
+ "egui-wgpu",
+ "parking_lot",
  "tracing",
  "tracing-subscriber",
+ "wgpu",
 ]
 
 [[package]]
