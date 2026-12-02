@@ -5,6 +5,7 @@ edition = "2024"
 description = "CAN 曲线数据的列式分块存储与 LOD 查询"
 
 [dependencies]
+serde.workspace = true
 parking_lot = "0.12"
 sysinfo = "0.33"
 thiserror = "2"

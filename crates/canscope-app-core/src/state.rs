@@ -1,3 +1,8 @@
+use crate::{
+    ChartWindowState, Command, Event, PanelId, PanelKind, PanelRect, PanelSize, PanelWindow,
+    SnapState,
+};
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProjectInfo {
     pub name: String,
@@ -11,7 +16,7 @@ impl Default for ProjectInfo {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct UiState {
     pub sidebar_visible: bool,
     pub sidebar_width: f32,
@@ -30,7 +35,178 @@ impl Default for UiState {
 pub struct AppState {
     pub project: ProjectInfo,
     pub ui: UiState,
+    pub panels: Vec<PanelWindow>,
+    pub chart: Option<ChartWindowState>,
+    pub next_panel_id: u64,
+    pub workspace: PanelRect,
     pub revision: u64,
+}
+
+impl AppState {
+    pub fn apply(&mut self, command: Command) -> Event {
+        match command {
+            Command::OpenPanel(kind) => {
+                if kind == PanelKind::Chart {
+                    if let Some(existing_id) = self
+                        .panels
+                        .iter()
+                        .find(|panel| panel.kind == PanelKind::Chart)
+                        .map(|panel| panel.id)
+                    {
+                        self.bring_to_front(existing_id);
+                        self.revision = self.revision.saturating_add(1);
+                        return Event::PanelFocused(existing_id);
+                    }
+                    let id = self.allocate_panel_id();
+                    let z = self.next_z();
+                    let rect = default_panel_rect(&self.workspace);
+                    self.panels.push(PanelWindow {
+                        id,
+                        kind,
+                        title: "曲线".to_string(),
+                        rect,
+                        z,
+                        visible: true,
+                        minimized: false,
+                        snap: SnapState::Floating,
+                        pre_max: None,
+                        min_size: PanelSize {
+                            width: 320.0,
+                            height: 240.0,
+                        },
+                    });
+                    self.chart = Some(ChartWindowState::default());
+                    self.revision = self.revision.saturating_add(1);
+                    Event::PanelOpened(id)
+                } else {
+                    let id = self.allocate_panel_id();
+                    let z = self.next_z();
+                    self.panels.push(PanelWindow {
+                        id,
+                        kind,
+                        title: match kind {
+                            PanelKind::Resource => "资源".to_string(),
+                            PanelKind::Placeholder => "面板".to_string(),
+                            PanelKind::Chart => "曲线".to_string(),
+                        },
+                        rect: default_panel_rect(&self.workspace),
+                        z,
+                        visible: true,
+                        minimized: false,
+                        snap: SnapState::Floating,
+                        pre_max: None,
+                        min_size: PanelSize {
+                            width: 240.0,
+                            height: 180.0,
+                        },
+                    });
+                    self.revision = self.revision.saturating_add(1);
+                    Event::PanelOpened(id)
+                }
+            }
+            Command::ClosePanel(id) => {
+                if let Some(index) = self.panels.iter().position(|panel| panel.id == id) {
+                    if self.panels[index].kind == PanelKind::Chart {
+                        self.chart = None;
+                    }
+                    self.panels.remove(index);
+                    self.revision = self.revision.saturating_add(1);
+                    Event::PanelClosed(id)
+                } else {
+                    Event::PanelClosed(id)
+                }
+            }
+            Command::FocusPanel(id) => {
+                self.bring_to_front(id);
+                self.revision = self.revision.saturating_add(1);
+                Event::PanelFocused(id)
+            }
+            Command::SetPanelRect { id, rect } => {
+                if let Some(panel) = self.panel_mut(id) {
+                    panel.rect = rect;
+                    panel.snap = SnapState::Floating;
+                    panel.pre_max = None;
+                    self.revision = self.revision.saturating_add(1);
+                }
+                Event::PanelChanged(id)
+            }
+            Command::SetPanelSnap { id, snap, pre_max } => {
+                if let Some(panel) = self.panel_mut(id) {
+                    panel.snap = snap;
+                    panel.pre_max = pre_max;
+                    self.revision = self.revision.saturating_add(1);
+                }
+                Event::PanelChanged(id)
+            }
+            Command::SetPanelMinimized { id, minimized } => {
+                if let Some(panel) = self.panel_mut(id) {
+                    panel.minimized = minimized;
+                    self.revision = self.revision.saturating_add(1);
+                }
+                Event::PanelChanged(id)
+            }
+            Command::ToggleSidebar => {
+                self.ui.sidebar_visible = !self.ui.sidebar_visible;
+                self.revision = self.revision.saturating_add(1);
+                Event::SidebarChanged
+            }
+            Command::SetSidebarWidth(width) => {
+                self.ui.sidebar_width = width.clamp(180.0, 400.0);
+                self.revision = self.revision.saturating_add(1);
+                Event::SidebarChanged
+            }
+            Command::ToggleSignalVisible(key) => {
+                if let Some(chart) = &mut self.chart {
+                    if chart.visible.contains(&key) {
+                        chart.visible.remove(&key);
+                    } else {
+                        chart.visible.insert(key.clone());
+                    }
+                    self.revision = self.revision.saturating_add(1);
+                }
+                Event::SignalVisibilityChanged(key)
+            }
+        }
+    }
+
+    pub fn panel_mut(&mut self, id: PanelId) -> Option<&mut PanelWindow> {
+        self.panels.iter_mut().find(|panel| panel.id == id)
+    }
+
+    pub fn bring_to_front(&mut self, id: PanelId) {
+        if let Some(panel) = self.panels.iter().find(|panel| panel.id == id).cloned() {
+            let z = self.next_z();
+            if let Some(target) = self.panels.iter_mut().find(|panel| panel.id == id) {
+                target.z = z;
+            }
+            let _ = panel;
+        }
+    }
+
+    pub fn allocate_panel_id(&mut self) -> PanelId {
+        self.next_panel_id = self.next_panel_id.saturating_add(1);
+        PanelId(self.next_panel_id)
+    }
+
+    fn next_z(&self) -> i32 {
+        self.panels
+            .iter()
+            .map(|panel| panel.z)
+            .max()
+            .unwrap_or(0)
+            .saturating_add(1)
+    }
+}
+
+fn default_panel_rect(workspace: &PanelRect) -> PanelRect {
+    let width = (workspace.width * 0.72).clamp(320.0, 900.0);
+    let height = (workspace.height * 0.72).clamp(240.0, 700.0);
+    PanelRect {
+        x: workspace.x + (workspace.width - width) * 0.5,
+        y: workspace.y + (workspace.height - height) * 0.5,
+        width,
+        height,
+    }
 }
 
 #[cfg(test)]
@@ -44,5 +220,41 @@ mod tests {
         assert!(state.ui.sidebar_visible);
         assert_eq!(state.ui.sidebar_width, 240.0);
         assert_eq!(state.revision, 0);
+    }
+
+    #[test]
+    fn opening_chart_is_limited_to_one_instance() {
+        let mut state = AppState::default();
+        state.workspace = PanelRect::new(0.0, 0.0, 1200.0, 800.0);
+
+        let first = state.apply(Command::OpenPanel(PanelKind::Chart));
+        let first_id = match first {
+            Event::PanelOpened(id) => id,
+            other => panic!("unexpected event: {other:?}"),
+        };
+        let second = state.apply(Command::OpenPanel(PanelKind::Chart));
+        assert_eq!(second, Event::PanelFocused(first_id));
+        assert_eq!(state.panels.len(), 1);
+        assert_eq!(state.panels[0].kind, PanelKind::Chart);
+    }
+
+    #[test]
+    fn close_chart_clears_chart_state() {
+        let mut state = AppState::default();
+        state.apply(Command::OpenPanel(PanelKind::Chart));
+        let id = state.panels[0].id;
+        state.apply(Command::ClosePanel(id));
+
+        assert!(state.chart.is_none());
+        assert!(state.panels.is_empty());
+    }
+
+    #[test]
+    fn sidebar_width_is_clamped() {
+        let mut state = AppState::default();
+        state.apply(Command::SetSidebarWidth(100.0));
+        assert_eq!(state.ui.sidebar_width, 180.0);
+        state.apply(Command::SetSidebarWidth(500.0));
+        assert_eq!(state.ui.sidebar_width, 400.0);
     }
 }

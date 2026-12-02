@@ -1,7 +1,9 @@
 mod app;
+mod config;
 mod fonts;
 mod theme;
 mod ui;
+mod workspace;
 
 fn main() -> eframe::Result {
     tracing_subscriber::fmt()

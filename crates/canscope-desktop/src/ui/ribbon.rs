@@ -1,6 +1,7 @@
+use canscope_app_core::{AppState, Command, PanelKind};
 use egui::{RichText, Ui};
 
-pub fn render(root: &mut Ui) {
+pub fn render(root: &mut Ui, state: &mut AppState) {
     egui::Panel::top("ribbon")
         .exact_size(64.0)
         .show(root, |ui| {
@@ -25,10 +26,10 @@ pub fn render(root: &mut Ui) {
                 ui.separator();
                 ui.vertical(|ui| {
                     ui.label(RichText::new("报文").size(11.0).strong());
-                    ui.add_enabled(
-                        false,
-                        egui::Button::new("曲线").min_size([72.0, 30.0].into()),
-                    );
+                    let response = ui.add(egui::Button::new("曲线").min_size([72.0, 30.0].into()));
+                    if response.clicked() {
+                        state.apply(Command::OpenPanel(PanelKind::Chart));
+                    }
                 });
                 ui.separator();
                 for (title, label) in [("记录与回放", "回放"), ("分析", "分析"), ("工具", "工具")]
@@ -41,6 +42,11 @@ pub fn render(root: &mut Ui) {
                         );
                     });
                     ui.separator();
+                }
+                let sidebar_response =
+                    ui.add(egui::Button::new("侧栏").min_size([72.0, 30.0].into()));
+                if sidebar_response.clicked() {
+                    state.apply(canscope_app_core::Command::ToggleSidebar);
                 }
             });
         });
