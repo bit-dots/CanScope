@@ -1,7 +1,8 @@
 pub mod geometry;
 
+use crate::theme::{BG_SECONDARY, BG_TERTIARY, BORDER, TEXT_PRIMARY};
 use canscope_app_core::{AppState, PanelKind, PanelRect};
-use egui::{Align2, Area, Color32, Id, Pos2, Sense, Ui};
+use egui::{Align2, Area, Id, Pos2, Sense, Ui};
 
 use geometry::{
     DragDelta, ResizeDirection, SnapTarget, apply_snap, drag_to, resize, restore_from_max,
@@ -17,6 +18,40 @@ pub fn render(root: &mut Ui, state: &mut AppState) {
         central.height(),
     );
     state.workspace = workspace_rect;
+    let mut changed_rects = Vec::new();
+    for panel in &state.panels {
+        if panel.snap == canscope_app_core::SnapState::Maximized {
+            if panel.rect != workspace_rect {
+                changed_rects.push((panel.id, workspace_rect));
+            }
+            continue;
+        }
+        let width = panel
+            .rect
+            .width
+            .max(panel.min_size.width)
+            .min(workspace_rect.width);
+        let height = panel
+            .rect
+            .height
+            .max(panel.min_size.height)
+            .min(workspace_rect.height);
+        let x = panel.rect.x.clamp(
+            workspace_rect.x,
+            (workspace_rect.x + workspace_rect.width - width).max(workspace_rect.x),
+        );
+        let y = panel.rect.y.clamp(
+            workspace_rect.y,
+            (workspace_rect.y + workspace_rect.height - height).max(workspace_rect.y),
+        );
+        let clamped = PanelRect::new(x, y, width, height);
+        if panel.rect != clamped {
+            changed_rects.push((panel.id, clamped));
+        }
+    }
+    for (id, rect) in changed_rects {
+        state.apply(canscope_app_core::Command::SetPanelRect { id, rect });
+    }
 
     let mut z_ordered: Vec<_> = state.panels.clone();
     z_ordered.sort_by_key(|panel| panel.z);
@@ -59,8 +94,8 @@ pub fn render(root: &mut Ui, state: &mut AppState) {
             .show(root, |ui| {
                 ui.allocate_ui(rect.size(), |ui| {
                     let frame = egui::Frame::new()
-                        .fill(Color32::from_rgb(32, 35, 36))
-                        .stroke(egui::Stroke::new(1.0, Color32::from_rgb(57, 62, 63)))
+                        .fill(BG_SECONDARY)
+                        .stroke(egui::Stroke::new(1.0, BORDER))
                         .corner_radius(4.0)
                         .inner_margin(8.0);
                     frame.show(ui, |ui| {
@@ -72,17 +107,13 @@ pub fn render(root: &mut Ui, state: &mut AppState) {
                             ),
                             Sense::click_and_drag(),
                         );
-                        ui.painter().rect_filled(
-                            title_bar.rect,
-                            4.0,
-                            Color32::from_rgb(40, 44, 45),
-                        );
+                        ui.painter().rect_filled(title_bar.rect, 4.0, BG_TERTIARY);
                         ui.painter().text(
                             title_bar.rect.left_center() + egui::vec2(8.0, 0.0),
                             Align2::LEFT_CENTER,
                             title,
                             egui::FontId::proportional(13.0),
-                            Color32::from_rgb(226, 229, 227),
+                            TEXT_PRIMARY,
                         );
 
                         let close_id = Id::unique(("close", panel_id.0));
@@ -96,7 +127,7 @@ pub fn render(root: &mut Ui, state: &mut AppState) {
                             Align2::CENTER_CENTER,
                             "×",
                             egui::FontId::proportional(16.0),
-                            Color32::from_rgb(226, 229, 227),
+                            TEXT_PRIMARY,
                         );
                         if close_response.clicked() {
                             state.apply(canscope_app_core::Command::ClosePanel(panel_id));
@@ -114,7 +145,7 @@ pub fn render(root: &mut Ui, state: &mut AppState) {
                             Align2::CENTER_CENTER,
                             "—",
                             egui::FontId::proportional(13.0),
-                            Color32::from_rgb(226, 229, 227),
+                            TEXT_PRIMARY,
                         );
                         if minimize_response.clicked() {
                             state.apply(canscope_app_core::Command::SetPanelMinimized {
@@ -129,7 +160,7 @@ pub fn render(root: &mut Ui, state: &mut AppState) {
                         if title_bar.dragged() {
                             let delta = title_bar.drag_delta();
                             if let Some(target) = state.panel_mut(panel_id) {
-                                target.rect = drag_to(
+                                let dragged_rect = drag_to(
                                     target.rect,
                                     DragDelta {
                                         x: delta.x,
@@ -137,26 +168,40 @@ pub fn render(root: &mut Ui, state: &mut AppState) {
                                     },
                                     workspace_rect,
                                 );
-                                target.snap = canscope_app_core::SnapState::Floating;
                                 if let Some(pointer) = ui.ctx().pointer_hover_pos() {
-                                    target.snap =
-                                        match snap_zone(pointer.x, pointer.y, workspace_rect) {
-                                            SnapTarget::Left => canscope_app_core::SnapState::Left,
-                                            SnapTarget::Right => {
-                                                canscope_app_core::SnapState::Right
-                                            }
-                                            SnapTarget::Top => canscope_app_core::SnapState::Top,
-                                            SnapTarget::Bottom => {
-                                                canscope_app_core::SnapState::Bottom
-                                            }
-                                            SnapTarget::Floating => {
-                                                canscope_app_core::SnapState::Floating
-                                            }
-                                        };
-                                    if target.snap != canscope_app_core::SnapState::Floating {
-                                        target.rect =
-                                            apply_snap(target.rect, target.snap, workspace_rect);
+                                    let snap = match snap_zone(pointer.x, pointer.y, workspace_rect)
+                                    {
+                                        SnapTarget::Left => canscope_app_core::SnapState::Left,
+                                        SnapTarget::Right => canscope_app_core::SnapState::Right,
+                                        SnapTarget::Top => canscope_app_core::SnapState::Top,
+                                        SnapTarget::Bottom => canscope_app_core::SnapState::Bottom,
+                                        SnapTarget::Floating => {
+                                            canscope_app_core::SnapState::Floating
+                                        }
+                                    };
+                                    if snap == canscope_app_core::SnapState::Floating {
+                                        state.apply(canscope_app_core::Command::SetPanelRect {
+                                            id: panel_id,
+                                            rect: dragged_rect,
+                                        });
+                                    } else {
+                                        let snapped_rect =
+                                            apply_snap(dragged_rect, snap, workspace_rect);
+                                        state.apply(canscope_app_core::Command::SetPanelSnap {
+                                            id: panel_id,
+                                            snap,
+                                            pre_max: Some(dragged_rect),
+                                        });
+                                        state.apply(canscope_app_core::Command::SetPanelRect {
+                                            id: panel_id,
+                                            rect: snapped_rect,
+                                        });
                                     }
+                                } else {
+                                    state.apply(canscope_app_core::Command::SetPanelRect {
+                                        id: panel_id,
+                                        rect: dragged_rect,
+                                    });
                                 }
                             }
                         }
@@ -164,13 +209,11 @@ pub fn render(root: &mut Ui, state: &mut AppState) {
                             toggle_maximized(state, panel_id, workspace_rect);
                         }
 
-                        let content_rect = ui.available_rect_before_wrap();
-                        if panel_kind(state, panel_id) == PanelKind::Chart {
+                        if panel.kind == PanelKind::Chart {
                             ui.label("图表面板占位（N2c 渲染）");
                         } else {
                             ui.label("占位面板");
                         }
-                        let _ = content_rect;
 
                         render_resize_handle(ui, state, panel_id, rect, workspace_rect, min_size);
                     });
@@ -179,33 +222,35 @@ pub fn render(root: &mut Ui, state: &mut AppState) {
     }
 }
 
-fn panel_kind(state: &AppState, id: canscope_app_core::PanelId) -> PanelKind {
-    state
-        .panels
-        .iter()
-        .find(|panel| panel.id == id)
-        .map(|panel| panel.kind)
-        .unwrap_or(PanelKind::Placeholder)
-}
-
 fn toggle_maximized(state: &mut AppState, id: canscope_app_core::PanelId, workspace: PanelRect) {
     let Some(panel) = state.panel_mut(id) else {
         return;
     };
     if panel.snap == canscope_app_core::SnapState::Maximized {
         if let Some(pre_max) = panel.pre_max {
-            panel.rect = restore_from_max(pre_max);
+            state.apply(canscope_app_core::Command::SetPanelRect {
+                id,
+                rect: restore_from_max(pre_max),
+            });
+            state.apply(canscope_app_core::Command::SetPanelSnap {
+                id,
+                snap: canscope_app_core::SnapState::Floating,
+                pre_max: None,
+            });
         }
-        panel.snap = canscope_app_core::SnapState::Floating;
-        panel.pre_max = None;
     } else {
-        panel.pre_max = Some(panel.rect);
-        panel.rect = apply_snap(
-            panel.rect,
-            canscope_app_core::SnapState::Maximized,
-            workspace,
-        );
-        panel.snap = canscope_app_core::SnapState::Maximized;
+        let pre_max = panel.rect;
+        let maximized_rect =
+            apply_snap(pre_max, canscope_app_core::SnapState::Maximized, workspace);
+        state.apply(canscope_app_core::Command::SetPanelRect {
+            id,
+            rect: maximized_rect,
+        });
+        state.apply(canscope_app_core::Command::SetPanelSnap {
+            id,
+            snap: canscope_app_core::SnapState::Maximized,
+            pre_max: Some(pre_max),
+        });
     }
 }
 
@@ -269,7 +314,7 @@ fn render_resize_handle(
         );
         if response.dragged() {
             if let Some(panel) = state.panel_mut(id) {
-                panel.rect = resize(
+                let resized_rect = resize(
                     panel.rect,
                     direction,
                     DragDelta {
@@ -279,6 +324,10 @@ fn render_resize_handle(
                     min_size,
                     workspace,
                 );
+                state.apply(canscope_app_core::Command::SetPanelRect {
+                    id,
+                    rect: resized_rect,
+                });
             }
         }
     }

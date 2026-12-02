@@ -21,11 +21,6 @@ impl UiLayout {
     }
 }
 
-pub trait LayoutPersistence {
-    fn load_layout(&self) -> Option<UiLayout>;
-    fn save_layout(&self, layout: &UiLayout) -> bool;
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
