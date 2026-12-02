@@ -1,5 +1,7 @@
 use std::path::PathBuf;
 
+use std::sync::Arc;
+
 use egui::{FontData, FontDefinitions, FontFamily};
 
 pub fn load_font_definitions() -> FontDefinitions {
@@ -8,52 +10,102 @@ pub fn load_font_definitions() -> FontDefinitions {
         .join("../..")
         .join("assets/fonts");
 
-    let proportional_font = register_font(
+    let sans_weights = [
+        ("IBM Plex Sans 400", "IBMPlexSans-Regular.ttf"),
+        ("IBM Plex Sans 500", "IBMPlexSans-Medium.ttf"),
+        ("IBM Plex Sans 600", "IBMPlexSans-SemiBold.ttf"),
+        ("IBM Plex Sans 700", "IBMPlexSans-Bold.ttf"),
+    ];
+    let mut available_sans_weights = Vec::new();
+    for (name, file) in sans_weights {
+        if register_font(&mut fonts, name, root.join("IBMPlexSans").join(file)) {
+            available_sans_weights.push(name.to_string());
+        }
+    }
+
+    let mono_weights = [
+        ("JetBrains Mono 400", "JetBrainsMono-Regular.ttf"),
+        ("JetBrains Mono 500", "JetBrainsMono-Medium.ttf"),
+    ];
+    let mut available_mono_weights = Vec::new();
+    for (name, file) in mono_weights {
+        if register_font(&mut fonts, name, root.join("JetBrainsMono").join(file)) {
+            available_mono_weights.push(name.to_string());
+        }
+    }
+
+    let cjk_regular = register_font(
         &mut fonts,
-        "IBM Plex Sans",
-        root.join("IBMPlexSans/IBMPlexSans-Regular.ttf"),
-    );
-    let monospace_font = register_font(
-        &mut fonts,
-        "JetBrains Mono",
-        root.join("JetBrainsMono/JetBrainsMono-Regular.ttf"),
-    );
-    let cjk_font = register_font(
-        &mut fonts,
-        "Noto Sans SC",
+        "Noto Sans SC 400",
         root.join("NotoSansSC/NotoSansSC-Regular.ttf"),
     );
+    let cjk_medium = register_font(
+        &mut fonts,
+        "Noto Sans SC 500",
+        root.join("NotoSansSC/NotoSansSC-Medium.ttf"),
+    );
 
-    if proportional_font {
+    register_weighted_family(
+        &mut fonts,
+        FontFamily::Name(Arc::from("IBM Plex Sans")),
+        &available_sans_weights,
+        cjk_regular,
+        cjk_medium,
+    );
+    register_weighted_family(
+        &mut fonts,
+        FontFamily::Name(Arc::from("JetBrains Mono")),
+        &available_mono_weights,
+        cjk_regular,
+        cjk_medium,
+    );
+
+    for (weight_name, font_name) in [
+        ("IBM Plex Sans 400", "IBM Plex Sans 400"),
+        ("IBM Plex Sans 500", "IBM Plex Sans 500"),
+        ("IBM Plex Sans 600", "IBM Plex Sans 600"),
+        ("IBM Plex Sans 700", "IBM Plex Sans 700"),
+    ] {
+        let mut fallback = vec![font_name.to_string()];
+        if cjk_regular {
+            fallback.push("Noto Sans SC 400".to_string());
+        }
         fonts
             .families
-            .entry(FontFamily::Proportional)
-            .or_default()
-            .insert(0, "IBM Plex Sans".to_string());
+            .insert(FontFamily::Name(Arc::from(weight_name)), fallback);
     }
-    if cjk_font {
+
+    for (weight_name, font_name) in [
+        ("JetBrains Mono 400", "JetBrains Mono 400"),
+        ("JetBrains Mono 500", "JetBrains Mono 500"),
+    ] {
+        let mut fallback = vec![font_name.to_string()];
+        if cjk_regular {
+            fallback.push("Noto Sans SC 400".to_string());
+        }
         fonts
             .families
-            .entry(FontFamily::Proportional)
-            .or_default()
-            .push("Noto Sans SC".to_string());
-    }
-    if monospace_font {
-        fonts
-            .families
-            .entry(FontFamily::Monospace)
-            .or_default()
-            .insert(0, "JetBrains Mono".to_string());
-    }
-    if cjk_font {
-        fonts
-            .families
-            .entry(FontFamily::Monospace)
-            .or_default()
-            .push("Noto Sans SC".to_string());
+            .insert(FontFamily::Name(Arc::from(weight_name)), fallback);
     }
 
     fonts
+}
+
+fn register_weighted_family(
+    fonts: &mut FontDefinitions,
+    family: FontFamily,
+    weights: &[String],
+    cjk_regular: bool,
+    cjk_medium: bool,
+) {
+    let mut fallback = weights.to_vec();
+    if cjk_regular {
+        fallback.push("Noto Sans SC 400".to_string());
+    }
+    if cjk_medium {
+        fallback.push("Noto Sans SC 500".to_string());
+    }
+    fonts.families.insert(family, fallback);
 }
 
 fn register_font(fonts: &mut FontDefinitions, name: &str, path: PathBuf) -> bool {
