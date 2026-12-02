@@ -1,8 +1,9 @@
+use crate::data::synthetic::SyntheticRuntime;
 use canscope_app_core::AppState;
 use canscope_app_core::Command;
 use egui::Ui;
 
-pub fn render(root: &mut Ui, state: &mut AppState) {
+pub fn render(root: &mut Ui, state: &mut AppState, synthetic: &SyntheticRuntime) {
     if !state.ui.sidebar_visible {
         return;
     }
@@ -13,15 +14,24 @@ pub fn render(root: &mut Ui, state: &mut AppState) {
             ui.horizontal(|ui| {
                 ui.heading("信号");
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label("0");
+                    ui.label(synthetic.signals.len().to_string());
                     if ui.small_button("收起").clicked() {
                         state.apply(Command::ToggleSidebar);
                     }
                 });
             });
             ui.separator();
-            ui.centered_and_justified(|ui| {
-                ui.label("合成信号将在 N2c 接入");
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                for signal in &synthetic.signals {
+                    let visible = state
+                        .chart
+                        .as_ref()
+                        .is_some_and(|chart| chart.visible.contains(&signal.key));
+                    let mut checked = visible;
+                    if ui.checkbox(&mut checked, &signal.name).changed() {
+                        state.apply(Command::ToggleSignalVisible(signal.key.clone()));
+                    }
+                }
             });
 
             let handle_rect = egui::Rect::from_min_size(

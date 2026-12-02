@@ -1,5 +1,6 @@
 pub mod geometry;
 
+use crate::data::client::ChartDataClient;
 use crate::theme::{BG_SECONDARY, BG_TERTIARY, BORDER, TEXT_PRIMARY};
 use canscope_app_core::{AppState, PanelKind, PanelRect};
 use egui::{Align2, Area, Id, Pos2, Sense, Ui};
@@ -9,7 +10,7 @@ use geometry::{
     snap_zone,
 };
 
-pub fn render(root: &mut Ui, state: &mut AppState) {
+pub fn render(root: &mut Ui, state: &mut AppState, chart_client: &mut ChartDataClient) {
     let central = root.available_rect_before_wrap();
     let workspace_rect = PanelRect::new(
         central.min.x,
@@ -223,7 +224,8 @@ pub fn render(root: &mut Ui, state: &mut AppState) {
                         }
 
                         if panel.kind == PanelKind::Chart {
-                            ui.label("图表面板占位（N2c 渲染）");
+                            let content = ui.available_rect_before_wrap();
+                            crate::chart::render(ui, content, state, chart_client);
                         } else {
                             ui.label("占位面板");
                         }

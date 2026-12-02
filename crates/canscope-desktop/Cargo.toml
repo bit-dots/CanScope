@@ -6,8 +6,13 @@ description = "CanScope native desktop shell"
 
 [dependencies]
 canscope-app-core.workspace = true
+canscope-chartdata.workspace = true
 directories = "6"
 eframe = { version = "0.37", default-features = false, features = ["wgpu", "default_fonts", "clipboard", "accesskit"] }
 egui = "0.37"
+egui-wgpu = "0.37"
+parking_lot = "0.12"
+wgpu = "30"
+bytemuck = { version = "1", features = ["derive"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
