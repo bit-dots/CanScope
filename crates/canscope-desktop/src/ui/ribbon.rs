@@ -5,35 +5,43 @@ pub fn render(root: &mut Ui) {
         .exact_size(64.0)
         .show(root, |ui| {
             ui.horizontal_centered(|ui| {
-                ui.add(
-                    egui::Button::new(RichText::new("连接").size(13.0))
-                        .min_size([96.0, 38.0].into()),
-                );
+                ui.vertical(|ui| {
+                    ui.label(RichText::new("连接 / 测量").size(11.0).strong());
+                    ui.horizontal(|ui| {
+                        ui.add_enabled(
+                            false,
+                            egui::Button::new("在线").min_size([48.0, 30.0].into()),
+                        );
+                        ui.add_enabled(
+                            false,
+                            egui::Button::new("启动").min_size([48.0, 30.0].into()),
+                        );
+                        ui.add_enabled(
+                            false,
+                            egui::Button::new("停止").min_size([48.0, 30.0].into()),
+                        );
+                    });
+                });
                 ui.separator();
-                ui.add(
-                    egui::Button::new(RichText::new("测量").size(13.0))
-                        .min_size([96.0, 38.0].into()),
-                );
-                ui.add(
-                    egui::Button::new(RichText::new("曲线").size(13.0))
-                        .min_size([96.0, 38.0].into()),
-                );
+                ui.vertical(|ui| {
+                    ui.label(RichText::new("报文").size(11.0).strong());
+                    ui.add_enabled(
+                        false,
+                        egui::Button::new("曲线").min_size([72.0, 30.0].into()),
+                    );
+                });
                 ui.separator();
-                ui.add_enabled(
-                    false,
-                    egui::Button::new(RichText::new("回放").size(13.0))
-                        .min_size([96.0, 38.0].into()),
-                );
-                ui.add_enabled(
-                    false,
-                    egui::Button::new(RichText::new("分析").size(13.0))
-                        .min_size([96.0, 38.0].into()),
-                );
-                ui.add_enabled(
-                    false,
-                    egui::Button::new(RichText::new("工具").size(13.0))
-                        .min_size([96.0, 38.0].into()),
-                );
+                for (title, label) in [("记录与回放", "回放"), ("分析", "分析"), ("工具", "工具")]
+                {
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new(title).size(11.0).strong());
+                        ui.add_enabled(
+                            false,
+                            egui::Button::new(label).min_size([72.0, 30.0].into()),
+                        );
+                    });
+                    ui.separator();
+                }
             });
         });
 }
