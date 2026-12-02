@@ -1,4 +1,5 @@
 pub const CHUNK_CAPACITY: usize = 16_384;
+pub const CHUNK_TIME_SPAN_MS: f64 = 164_000.0;
 
 use crate::key::Precision;
 use crate::lod::{LodLevel, MAX_LOD_LEVEL, lod_bucket_size};
@@ -60,6 +61,10 @@ impl Chunk {
 
     pub fn is_full(&self) -> bool {
         self.len >= CHUNK_CAPACITY
+    }
+
+    pub fn exceeds_time_span(&self, timestamp: f64) -> bool {
+        self.len > 0 && (timestamp - self.base_ts).abs() * 1000.0 > CHUNK_TIME_SPAN_MS
     }
 
     pub fn append(&mut self, timestamp: f64, value: f64) -> Result<(), ChunkAppendError> {

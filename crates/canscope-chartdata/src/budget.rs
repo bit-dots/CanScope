@@ -16,7 +16,7 @@ pub struct MemoryBudget {
 
 impl MemoryBudget {
     pub fn default_budget() -> Self {
-        let available = sysinfo::System::new_all().total_memory();
+        let available = sysinfo::System::new_all().available_memory();
         let total = (available / 4).clamp(MIN_BUDGET, TOTAL_CAP);
         Self {
             raw_limit_bytes: total,
