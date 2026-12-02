@@ -5,3 +5,7 @@ edition = "2024"
 description = "CanScope application state and commands"
 
 [dependencies]
+canscope-chartdata.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
