@@ -1,7 +1,7 @@
 use canscope_chartdata::{
     ChartDataStore, MemoryBudget, Precision, SeriesKey, SeriesMeta, WindowData, WindowRequest,
 };
-use criterion::{BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
+use criterion::{BatchSize, BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
 
 fn key(index: u32) -> SeriesKey {
     SeriesKey {
@@ -20,28 +20,35 @@ fn bench_append(c: &mut Criterion) {
             BenchmarkId::from_parameter(sample_count),
             &sample_count,
             |b, &sample_count| {
-                let store = ChartDataStore::new(MemoryBudget::with_limit(512 * 1024 * 1024));
-                let key = key(1);
-                store
-                    .register(
-                        key.clone(),
-                        SeriesMeta {
-                            unit: "m/s".into(),
-                            physical_min: None,
-                            physical_max: None,
-                            precision: Precision::F32,
-                        },
-                    )
-                    .unwrap();
                 let samples: Vec<(f64, f32)> = (0..sample_count)
                     .map(|index| (index as f64 / 100.0, index as f32))
                     .collect();
 
-                b.iter(|| {
-                    store
-                        .append_batch(std::slice::from_ref(&(key.clone(), samples.clone())))
-                        .unwrap();
-                });
+                b.iter_batched(
+                    || {
+                        let store =
+                            ChartDataStore::new(MemoryBudget::with_limit(512 * 1024 * 1024));
+                        let key = key(1);
+                        store
+                            .register(
+                                key.clone(),
+                                SeriesMeta {
+                                    unit: "m/s".into(),
+                                    physical_min: None,
+                                    physical_max: None,
+                                    precision: Precision::F32,
+                                },
+                            )
+                            .unwrap();
+                        (store, key)
+                    },
+                    |(store, key)| {
+                        store
+                            .append_batch(std::slice::from_ref(&(key, samples.clone())))
+                            .unwrap();
+                    },
+                    BatchSize::SmallInput,
+                );
             },
         );
     }
