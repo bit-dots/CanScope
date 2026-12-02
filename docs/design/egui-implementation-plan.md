@@ -13,7 +13,7 @@
 - 本文是原生化落地的实施基线：模块划分、技术选型、UI/图表/数据设计、迁移阶段与验收。
 - 开发者/agent 先读 [native-desktop-architecture.md](native-desktop-architecture.md) 的 §1（需求）、§2（决策）、§4（数据层），再按本文实施。
 - **不要更换技术栈**（egui/eframe + wgpu），除非本文 §15 的退出条件被触发并修订文档。
-- 当前状态（2026-12-01）：方案评审中；N0 Spike 已完成；开发分支 `egui` 已从 `main` 创建（本地开发，暂不 push）；尚未开始编码。
+- 当前状态（2026-12-02）：N0 Spike 完成；**N1 `canscope-chartdata` 完成并通过验收（tag `egui-n1`）**；N2 详细设计已产出（[n2-shell-detailed-design.md](n2-shell-detailed-design.md)），待评审后进入实现。开发分支 `egui`，本地开发、暂不 push。
 - 基准与结果见 [native-desktop-architecture.md](native-desktop-architecture.md) §7.6；基准代码与运行说明保留在 `spike` 分支（不纳入 main）。
 
 ---
@@ -332,6 +332,8 @@ impl ChartDataStore {
 | N6 | 稳定与切换 | 功能对照、性能回归、默认发布切换、legacy 保留 | 3~5 周 |
 
 合计约 **6~12 个月**（小团队，含稳定期）。
+
+> N2 的实现级设计（crate 结构、外壳、浮动窗口、图表原型、合成数据源、测试与验收）见 [n2-shell-detailed-design.md](n2-shell-detailed-design.md)。
 
 ### 12.1 迁移顺序与双轨
 
