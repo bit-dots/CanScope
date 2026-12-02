@@ -29,12 +29,12 @@ impl Chunk {
     pub fn new(base_ts: f64, precision: Precision) -> Self {
         let raw = match precision {
             Precision::F32 => RawColumn::F32 {
-                ts_ms: Vec::with_capacity(CHUNK_CAPACITY),
-                values: Vec::with_capacity(CHUNK_CAPACITY),
+                ts_ms: Vec::new(),
+                values: Vec::new(),
             },
             Precision::F64 => RawColumn::F64 {
-                ts_ms: Vec::with_capacity(CHUNK_CAPACITY),
-                values: Vec::with_capacity(CHUNK_CAPACITY),
+                ts_ms: Vec::new(),
+                values: Vec::new(),
             },
         };
 

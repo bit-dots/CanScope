@@ -105,39 +105,41 @@ impl ChartDataStore {
 
     pub fn append(&self, key: &SeriesKey, samples: &[(f64, f32)]) -> Result<(), AppendError> {
         let mut inner = self.inner.write();
+        if let Err(error) = validate_f32_entry(&inner, key, samples) {
+            record_append_error(&mut inner, error);
+            return Err(error);
+        }
         for &(timestamp, value) in samples {
             append_one(&mut inner, key, timestamp, f64::from(value))?;
         }
-        inner.refresh_all_series_bytes();
         inner.evict();
         Ok(())
     }
 
     pub fn append_batch(&self, batch: &[(SeriesKey, Vec<(f64, f32)>)]) -> Result<(), AppendError> {
         let mut inner = self.inner.write();
+        if let Err(error) = validate_f32_entries(&inner, batch) {
+            record_append_error(&mut inner, error);
+            return Err(error);
+        }
         for (key, samples) in batch {
             for &(timestamp, value) in samples {
                 append_one(&mut inner, key, timestamp, f64::from(value))?;
             }
         }
-        inner.refresh_all_series_bytes();
         inner.evict();
         Ok(())
     }
 
     pub fn append_f64(&self, key: &SeriesKey, samples: &[(f64, f64)]) -> Result<(), AppendError> {
         let mut inner = self.inner.write();
-        if inner
-            .series
-            .get(key)
-            .is_some_and(|series| series.meta.precision != Precision::F64)
-        {
-            return Err(AppendError::PrecisionMismatch);
+        if let Err(error) = validate_f64_entry(&inner, key, samples) {
+            record_append_error(&mut inner, error);
+            return Err(error);
         }
         for &(timestamp, value) in samples {
             append_one(&mut inner, key, timestamp, value)?;
         }
-        inner.refresh_all_series_bytes();
         inner.evict();
         Ok(())
     }
@@ -147,19 +149,15 @@ impl ChartDataStore {
         batch: &[(SeriesKey, Vec<(f64, f64)>)],
     ) -> Result<(), AppendError> {
         let mut inner = self.inner.write();
+        if let Err(error) = validate_f64_entries(&inner, batch) {
+            record_append_error(&mut inner, error);
+            return Err(error);
+        }
         for (key, samples) in batch {
             for &(timestamp, value) in samples {
-                if inner
-                    .series
-                    .get(key)
-                    .is_some_and(|series| series.meta.precision != Precision::F64)
-                {
-                    return Err(AppendError::PrecisionMismatch);
-                }
                 append_one(&mut inner, key, timestamp, value)?;
             }
         }
-        inner.refresh_all_series_bytes();
         inner.evict();
         Ok(())
     }
@@ -338,6 +336,133 @@ impl ChartDataStore {
     }
 }
 
+fn validate_f32_entry(
+    inner: &StoreInner,
+    key: &SeriesKey,
+    samples: &[(f64, f32)],
+) -> Result<(), AppendError> {
+    validate_entry(
+        inner,
+        key,
+        Precision::F32,
+        samples.iter().map(|(timestamp, _)| *timestamp),
+    )
+}
+
+fn validate_f32_entries(
+    inner: &StoreInner,
+    batch: &[(SeriesKey, Vec<(f64, f32)>)],
+) -> Result<(), AppendError> {
+    let mut last_by_key: HashMap<SeriesKey, f64> = HashMap::new();
+    for (key, samples) in batch {
+        validate_entry(
+            inner,
+            key,
+            Precision::F32,
+            samples.iter().map(|(timestamp, _)| *timestamp),
+        )?;
+        let mut last = last_by_key
+            .get(key)
+            .copied()
+            .or_else(|| inner.series.get(key).and_then(|series| series.last_ts));
+        for &(timestamp, _) in samples {
+            if let Some(previous) = last {
+                if timestamp < previous {
+                    return Err(AppendError::OutOfOrder {
+                        last: previous,
+                        got: timestamp,
+                    });
+                }
+            }
+            last = Some(timestamp);
+        }
+        if !samples.is_empty() {
+            last_by_key.insert(key.clone(), last.unwrap());
+        }
+    }
+    Ok(())
+}
+
+fn validate_f64_entry(
+    inner: &StoreInner,
+    key: &SeriesKey,
+    samples: &[(f64, f64)],
+) -> Result<(), AppendError> {
+    validate_entry(
+        inner,
+        key,
+        Precision::F64,
+        samples.iter().map(|(timestamp, _)| *timestamp),
+    )
+}
+
+fn validate_f64_entries(
+    inner: &StoreInner,
+    batch: &[(SeriesKey, Vec<(f64, f64)>)],
+) -> Result<(), AppendError> {
+    let mut last_by_key: HashMap<SeriesKey, f64> = HashMap::new();
+    for (key, samples) in batch {
+        validate_entry(
+            inner,
+            key,
+            Precision::F64,
+            samples.iter().map(|(timestamp, _)| *timestamp),
+        )?;
+        let mut last = last_by_key
+            .get(key)
+            .copied()
+            .or_else(|| inner.series.get(key).and_then(|series| series.last_ts));
+        for &(timestamp, _) in samples {
+            if let Some(previous) = last {
+                if timestamp < previous {
+                    return Err(AppendError::OutOfOrder {
+                        last: previous,
+                        got: timestamp,
+                    });
+                }
+            }
+            last = Some(timestamp);
+        }
+        if !samples.is_empty() {
+            last_by_key.insert(key.clone(), last.unwrap());
+        }
+    }
+    Ok(())
+}
+
+fn validate_entry(
+    inner: &StoreInner,
+    key: &SeriesKey,
+    precision: Precision,
+    timestamps: impl Iterator<Item = f64>,
+) -> Result<(), AppendError> {
+    let Some(series) = inner.series.get(key) else {
+        return Err(AppendError::UnknownSeries);
+    };
+    if series.meta.precision != precision {
+        return Err(AppendError::PrecisionMismatch);
+    }
+    let mut last = series.last_ts;
+    for timestamp in timestamps {
+        if let Some(previous) = last {
+            if timestamp < previous {
+                return Err(AppendError::OutOfOrder {
+                    last: previous,
+                    got: timestamp,
+                });
+            }
+        }
+        last = Some(timestamp);
+    }
+    Ok(())
+}
+
+fn record_append_error(inner: &mut StoreInner, error: AppendError) {
+    if matches!(error, AppendError::OutOfOrder { .. }) {
+        inner.out_of_order_count = inner.out_of_order_count.saturating_add(1);
+    }
+}
+
 fn append_one(
     inner: &mut StoreInner,
     key: &SeriesKey,
@@ -355,7 +480,6 @@ fn append_one(
     if let Some(last) = store.last_ts {
         if timestamp < last {
             inner.out_of_order_count = inner.out_of_order_count.saturating_add(1);
-            store.version_marker();
             return Err(AppendError::OutOfOrder {
                 last,
                 got: timestamp,
@@ -379,10 +503,23 @@ fn append_one(
     }
 
     let chunk = store.chunks.back_mut().ok_or(AppendError::UnknownSeries)?;
+    let lod_lengths_before: [usize; 7] =
+        std::array::from_fn(|index| chunk.lod[index].buckets.len());
     match chunk.append(timestamp, value) {
         Ok(()) => {
             store.last_ts = Some(timestamp);
             store.total_samples = store.total_samples.saturating_add(1);
+            let raw_sample_bytes = match chunk.raw {
+                crate::chunk::RawColumn::F32 { .. } => std::mem::size_of::<f32>() * 2,
+                crate::chunk::RawColumn::F64 { .. } => std::mem::size_of::<f64>() * 2,
+            };
+            store.bytes_raw = store.bytes_raw.saturating_add(raw_sample_bytes as u64);
+            for (index, lod) in chunk.lod.iter().enumerate() {
+                let added = lod.buckets.len().saturating_sub(lod_lengths_before[index]);
+                store.bytes_lod = store
+                    .bytes_lod
+                    .saturating_add((added * std::mem::size_of::<LodBucket>()) as u64);
+            }
             inner.version = inner.version.saturating_add(1);
             Ok(())
         }
@@ -397,41 +534,28 @@ fn append_one(
     }
 }
 
-impl SeriesStore {
-    fn version_marker(&mut self) {}
+impl SeriesStore {}
+
+fn chunk_raw_bytes(chunk: &Chunk) -> u64 {
+    match &chunk.raw {
+        crate::chunk::RawColumn::F32 { ts_ms, values } => {
+            ((ts_ms.len() + values.len()) * std::mem::size_of::<f32>()) as u64
+        }
+        crate::chunk::RawColumn::F64 { ts_ms, values } => {
+            ((ts_ms.len() + values.len()) * std::mem::size_of::<f64>()) as u64
+        }
+    }
 }
 
-fn refresh_series_bytes(store: &mut SeriesStore) {
-    store.bytes_raw = 0;
-    store.bytes_lod = 0;
-    for chunk in &store.chunks {
-        let raw = match &chunk.raw {
-            crate::chunk::RawColumn::F32 { ts_ms, values } => {
-                ts_ms.capacity() * std::mem::size_of::<f32>()
-                    + values.capacity() * std::mem::size_of::<f32>()
-            }
-            crate::chunk::RawColumn::F64 { ts_ms, values } => {
-                ts_ms.capacity() * std::mem::size_of::<f64>()
-                    + values.capacity() * std::mem::size_of::<f64>()
-            }
-        };
-        let lod = chunk
-            .lod
-            .iter()
-            .map(|level| level.buckets.capacity() * std::mem::size_of::<LodBucket>())
-            .sum::<usize>();
-        store.bytes_raw = store.bytes_raw.saturating_add(raw as u64);
-        store.bytes_lod = store.bytes_lod.saturating_add(lod as u64);
-    }
+fn chunk_lod_bytes(chunk: &Chunk) -> u64 {
+    chunk
+        .lod
+        .iter()
+        .map(|level| level.buckets.len() * std::mem::size_of::<LodBucket>())
+        .sum::<usize>() as u64
 }
 
 impl StoreInner {
-    fn refresh_all_series_bytes(&mut self) {
-        for series in self.series.values_mut() {
-            refresh_series_bytes(series);
-        }
-    }
-
     fn evict(&mut self) {
         loop {
             let total = self
@@ -461,8 +585,9 @@ impl StoreInner {
             if let Some(series) = self.series.get_mut(&key) {
                 if let Some(chunk) = series.chunks.pop_front() {
                     series.total_samples = series.total_samples.saturating_sub(chunk.len as u64);
+                    series.bytes_raw = series.bytes_raw.saturating_sub(chunk_raw_bytes(&chunk));
+                    series.bytes_lod = series.bytes_lod.saturating_sub(chunk_lod_bytes(&chunk));
                 }
-                refresh_series_bytes(series);
                 if series.chunks.is_empty() {
                     series.last_ts = None;
                 }
@@ -481,48 +606,64 @@ fn chunk_overlaps(chunk: &Chunk, t0: f64, t1: f64) -> bool {
 fn chunk_binary_sample(chunk: &Chunk, timestamp: f64, direction: Direction) -> Option<Sample> {
     let mut left = 0usize;
     let mut right = chunk.len;
-    let mut result = None;
-
     while left < right {
         let middle = left + (right - left) / 2;
-        let sample_timestamp = chunk.timestamp_at(middle)?;
-        match direction {
-            Direction::Before => {
-                if sample_timestamp <= timestamp {
-                    result = Some(Sample {
-                        timestamp: sample_timestamp,
-                        value: chunk.value_at(middle)?,
-                    });
-                    left = middle + 1;
-                } else {
-                    right = middle;
-                }
+        if chunk.timestamp_at(middle)? < timestamp {
+            left = middle + 1;
+        } else {
+            right = middle;
+        }
+    }
+    match direction {
+        Direction::Before => {
+            if left == 0 {
+                None
+            } else {
+                let index = left - 1;
+                Some(Sample {
+                    timestamp: chunk.timestamp_at(index)?,
+                    value: chunk.value_at(index)?,
+                })
             }
-            Direction::After => {
-                if sample_timestamp >= timestamp {
-                    result = Some(Sample {
-                        timestamp: sample_timestamp,
-                        value: chunk.value_at(middle)?,
-                    });
-                    right = middle;
-                } else {
-                    left = middle + 1;
-                }
-            }
-            Direction::Nearest => {
-                return chunk_binary_sample(
-                    chunk,
-                    timestamp,
-                    if sample_timestamp <= timestamp {
-                        Direction::Before
+        }
+        Direction::After => (left < chunk.len).then(|| Sample {
+            timestamp: chunk.timestamp_at(left).unwrap_or(timestamp),
+            value: chunk.value_at(left).unwrap_or(0.0),
+        }),
+        Direction::Nearest => {
+            let after = if left < chunk.len {
+                Some(Sample {
+                    timestamp: chunk.timestamp_at(left)?,
+                    value: chunk.value_at(left)?,
+                })
+            } else {
+                None
+            };
+            let before = if left > 0 {
+                let index = left - 1;
+                Some(Sample {
+                    timestamp: chunk.timestamp_at(index)?,
+                    value: chunk.value_at(index)?,
+                })
+            } else {
+                None
+            };
+            match (before, after) {
+                (Some(before), Some(after)) => {
+                    let before_distance = (timestamp - before.timestamp).abs();
+                    let after_distance = (after.timestamp - timestamp).abs();
+                    if after_distance < before_distance {
+                        Some(after)
                     } else {
-                        Direction::After
-                    },
-                );
+                        Some(before)
+                    }
+                }
+                (Some(before), None) => Some(before),
+                (None, Some(after)) => Some(after),
+                (None, None) => None,
             }
         }
     }
-    result
 }
 
 fn select_unified_level(inner: &StoreInner, request: &WindowRequest<'_>) -> u8 {
@@ -550,29 +691,38 @@ fn select_unified_level(inner: &StoreInner, request: &WindowRequest<'_>) -> u8 {
 }
 
 fn count_visible_buckets(chunk: &Chunk, lod: &LodLevel, t0: f64, t1: f64) -> usize {
-    let mut count = 0usize;
-    let mut start_index = 0usize;
-    let mut end_index = lod.buckets.len();
-    while start_index < end_index {
-        let middle = start_index + (end_index - start_index) / 2;
-        let bucket = lod.buckets[middle];
-        let start = chunk.base_ts + f64::from(bucket.start_ms) / 1000.0;
-        if start < t0 {
-            start_index = middle + 1;
+    if lod.buckets.is_empty() {
+        return 0;
+    }
+
+    let bucket_start = |index: usize| {
+        let bucket = lod.buckets[index];
+        chunk.base_ts + f64::from(bucket.start_ms) / 1000.0
+    };
+
+    let mut lower_left = 0usize;
+    let mut lower_right = lod.buckets.len();
+    while lower_left < lower_right {
+        let middle = lower_left + (lower_right - lower_left) / 2;
+        if bucket_start(middle) < t0 {
+            lower_left = middle + 1;
         } else {
-            end_index = middle;
+            lower_right = middle;
         }
     }
-    let first = start_index.saturating_sub(1);
-    for bucket_index in first..lod.buckets.len() {
-        let bucket = lod.buckets[bucket_index];
-        let start = chunk.base_ts + f64::from(bucket.start_ms) / 1000.0;
-        if start > t1 {
-            break;
+    let first = lower_left.saturating_sub(1);
+
+    let mut upper_left = 0usize;
+    let mut upper_right = lod.buckets.len();
+    while upper_left < upper_right {
+        let middle = upper_left + (upper_right - upper_left) / 2;
+        if bucket_start(middle) <= t1 {
+            upper_left = middle + 1;
+        } else {
+            upper_right = middle;
         }
-        count += 1;
     }
-    count
+    upper_left.saturating_sub(first)
 }
 
 fn visible_chunks<'a>(
@@ -675,7 +825,21 @@ fn query_lod_series(series: &SeriesStore, t0: f64, t1: f64, level: u8, out: &mut
         }
         let first = left.saturating_sub(1);
 
-        for (index, bucket) in lod.buckets.iter().enumerate().skip(first) {
+        let mut upper_left = 0usize;
+        let mut upper_right = lod.buckets.len();
+        while upper_left < upper_right {
+            let middle = upper_left + (upper_right - upper_left) / 2;
+            let bucket = lod.buckets[middle];
+            let start = chunk.base_ts + f64::from(bucket.start_ms) / 1000.0;
+            if start <= t1 {
+                upper_left = middle + 1;
+            } else {
+                upper_right = middle;
+            }
+        }
+        let end = upper_left;
+
+        for (index, bucket) in lod.buckets.iter().enumerate().take(end).skip(first) {
             let start = chunk.base_ts + f64::from(bucket.start_ms) / 1000.0;
             let end = lod
                 .buckets
@@ -754,7 +918,7 @@ mod tests {
 
         let info = store.session_info();
         assert_eq!(info.out_of_order_count, 1);
-        assert_eq!(info.total_samples, 1);
+        assert_eq!(info.total_samples, 0);
     }
 
     #[test]
@@ -903,5 +1067,49 @@ mod tests {
         let mut out = WindowData::default();
         store.query_window(&request, &mut out).unwrap();
         assert!(out.level <= 2);
+    }
+
+    #[test]
+    fn f32_append_rejects_f64_series() {
+        let store = ChartDataStore::new(MemoryBudget::with_limit(16 * 1024 * 1024));
+        let key = key("f64-rejected");
+        let mut meta = SeriesMeta::default();
+        meta.precision = Precision::F64;
+        store.register(key.clone(), meta).unwrap();
+
+        assert_eq!(
+            store.append(&key, &[(1.0, 1.25)]),
+            Err(AppendError::PrecisionMismatch)
+        );
+        assert_eq!(store.session_info().total_samples, 0);
+    }
+
+    #[test]
+    fn out_of_order_batch_has_no_partial_write() {
+        let store = ChartDataStore::new(MemoryBudget::with_limit(16 * 1024 * 1024));
+        let key = key("atomic");
+        store.register(key.clone(), SeriesMeta::default()).unwrap();
+        store.append(&key, &[(1.0, 10.0)]).unwrap();
+
+        assert_eq!(
+            store.append_batch(&[(key.clone(), vec![(2.0, 20.0), (1.5, 15.0)],)]),
+            Err(AppendError::OutOfOrder {
+                last: 2.0,
+                got: 1.5,
+            })
+        );
+        assert_eq!(store.session_info().total_samples, 1);
+    }
+
+    #[test]
+    fn sparse_chunk_bytes_follow_actual_lengths() {
+        let store = ChartDataStore::new(MemoryBudget::with_limit(16 * 1024 * 1024));
+        let key = key("sparse-bytes");
+        store.register(key.clone(), SeriesMeta::default()).unwrap();
+        store.append(&key, &[(0.0, 1.0), (200.0, 2.0)]).unwrap();
+
+        let info = store.session_info();
+        assert!(info.raw_bytes < 256 * 1024);
+        assert_eq!(info.total_samples, 2);
     }
 }
