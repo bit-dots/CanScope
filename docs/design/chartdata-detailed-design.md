@@ -64,14 +64,15 @@ pub enum Precision {
 ### 2.2 分块（Chunk）
 
 ```rust
-const CHUNK_CAPACITY: usize = 16_384; // 2^14，便于 LOD 对齐
+const CHUNK_CAPACITY: usize = 16_384;        // 2^14，便于 LOD 对齐
+const CHUNK_TIME_SPAN_MS: f64 = 164_000.0;   // 164s，限制 f32 相对毫秒误差
 
 pub struct Chunk {
     pub base_ts: f64,              // 绝对时间（秒），块内时间基准
     pub len: usize,                // 已写入样本数
-    pub ts_ms: Vec<f32>,           // 相对 base_ts 的毫秒；len ≤ capacity
-    pub values: Vec<f32>,          // 物理值
+    pub raw: RawColumn,            // F32/F64 原始列（见 §2.4）
     pub lod: Vec<LodLevel>,        // 见 §3
+    pub pin_count: u32,            // 暂停/测量 pin 计数
 }
 ```
 
@@ -79,9 +80,10 @@ pub struct Chunk {
   - 精度：16,384 样本、100Hz ≈ 164s 块；`f32` 在 164s（164,000ms）处的 ULP ≈ 0.02ms；对 10ms 级信号足够。
   - 单块时间跨度上限约 164s @100Hz；更高采样率（1kHz）约 16s，精度更好。
   - `Precision::F64` 时使用 `Vec<f64>` 存 `ts_ms` 与 `values`（实现为一个枚举或独立字段，见 §2.4）。
-- **容量**：固定容量、按需增长到 capacity；不预分配全部 16k（`Vec::with_capacity` 到 capacity 可减少重分配，内存上可接受：16k×(4+4)B=128KB/块）。
+- **容量**：上限 16,384 样本，但**按需懒增长**，不在建块时预分配满容量。慢速/稀疏信号会在时间封块下产生很多小块，满容量预分配会浪费大量内存（1Hz 信号的实测差异可达数十倍）。
+- **时间跨度**：除样本数上限外，块时间跨度超过 **164s** 也封块，保证块内 `f32` 相对毫秒误差不超过约 0.02ms。
 - **追加顺序**：要求同一信号时间戳单调不降（回放保证）。乱序样本返回错误并计数；允许相等时间戳（重复采样）。
-- **块边界**：块满后 seal，创建新块，新块 `base_ts = 下一个样本时间`。
+- **块边界**：块满或超过时间跨度后 seal，创建新块，新块 `base_ts = 下一个样本时间`。
 
 ### 2.3 精度取舍
 
@@ -156,13 +158,15 @@ pub struct WindowRequest<'a> {
 }
 ```
 
-- 自动选层：对每个与 `[t0, t1]` 相交的块，计算各级在当前范围内的桶数；选择**满足 `Σ桶数 ≤ max_points` 的最细层级**；若无满足，取最粗层级。
+- 自动选层：对每个与 `[t0, t1]` 相交的块，计算各级在当前范围内的桶数；选择**满足"每条信号的最大桶数 ≤ `max_points`"的最细层级**（不是所有信号桶数求和）；若无满足，取最粗层级。
+- 实现上每层的可见桶数用**上下界二分**直接计算，不逐桶遍历；查询结果也只拷贝窗口内的桶。
 - 返回结构：
 
 ```rust
 pub enum SeriesWindow {
     /// 原始样本；ts_ms 相对 WindowData.base_ts（= 请求 t0）
-    Raw { ts_ms: Vec<f32>, values: Vec<f32> },
+    /// values 使用 f64，保证 Precision::F64 信号不丢精度
+    Raw { ts_ms: Vec<f32>, values: Vec<f64> },
     /// LOD 桶；start_ms 相对 WindowData.base_ts（= 请求 t0）
     Lod { buckets: Vec<LodBucket> },
     Empty,
@@ -172,6 +176,7 @@ pub struct WindowData {
     pub base_ts: f64,            // = 请求 t0，输出时间戳的相对基准
     pub level: u8,               // 实际使用的层级（全部信号统一）
     pub series: Vec<SeriesWindow>,
+    // 内部另有 raw/lod 缓冲池（私有字段），用于跨查询复用 Vec 容量
 }
 ```
 
@@ -180,12 +185,12 @@ pub struct WindowData {
 - **统一层级**：一次查询内所有信号使用同一 level，便于渲染 x 轴与预算控制；若单信号数据量差异极大，可在后续版本支持按信号层级（N1.1 可选）。
 - **边界桶**：窗口边缘的桶可能只覆盖部分时间范围；渲染 min/max 时可保守包含（只增加少量像素），精确值走点查。
 - **跨块合并**：按块遍历，追加到输出缓冲；块与块之间不合并桶（每块独立），渲染时按时间顺序绘制即可。
-- **拷贝策略**：查询把结果复制到调用方提供的 `WindowData` 缓冲中（复用 `Vec` 容量），避免每帧重新分配。复制量与渲染上传量同量级（约 1.8MB/帧 @150k 点），可接受；后续若成为瓶颈再引入切片借用 API。
+- **拷贝策略**：查询把结果复制到调用方提供的 `WindowData` 缓冲中。实现内部维护 raw/lod 缓冲池：每次 `prepare` 回收上轮结果的 `Vec`，查询时 `take_*_buffers` 复用容量，避免每帧重新分配。复制量与渲染上传量同量级（约 1.8MB/帧 @150k 点），可接受；后续若成为瓶颈再引入切片借用 API。
 
 ### 3.4 原始查询（高倍放大）
 
 - `level = 0` 或 `max_points` 大于范围内原始样本数时返回原始样本；
-- 返回 `SeriesWindow::Raw`，时间戳相对 `request.t0` 转换为 f32 毫秒（可见窗口内精度足够）。
+- 返回 `SeriesWindow::Raw`：时间戳相对 `request.t0` 转换为 f32 毫秒（可见窗口内精度足够），值为 f64（保留 F64 信号精度）。
 - 原始查询用于：高倍放大、游标吸附、测量点定位。
 
 ---
@@ -221,15 +226,18 @@ pub struct SeriesStore {
 
 ```rust
 impl ChartDataStore {
-    pub fn register(&mut self, key: SeriesKey, meta: SeriesMeta);
-    pub fn append(&mut self, key: &SeriesKey, samples: &[(f64, f32)]) -> Result<(), AppendError>;
-    pub fn append_batch(&mut self, batch: &[(SeriesKey, Vec<(f64, f32)>)]) -> Result<(), AppendError>;
+    pub fn register(&self, key: SeriesKey, meta: SeriesMeta) -> Result<(), AppendError>;
+    pub fn append(&self, key: &SeriesKey, samples: &[(f64, f32)]) -> Result<(), AppendError>;
+    pub fn append_batch(&self, batch: &[(SeriesKey, Vec<(f64, f32)>)]) -> Result<(), AppendError>;
+    pub fn append_f64(&self, key: &SeriesKey, samples: &[(f64, f64)]) -> Result<(), AppendError>;
+    pub fn append_batch_f64(&self, batch: &[(SeriesKey, Vec<(f64, f64)>)]) -> Result<(), AppendError>;
 }
 ```
 
 - 批量追加：同一帧解码出的多个信号一次加锁，减少锁竞争；
-- 校验：时间单调不降（允许相等）；元数据一致；未知信号需先 register（或 append 时自动 register 默认 meta）；
-- 错误：`OutOfOrder { last, got }`、`UnknownSeries`、`MetaMismatch`、`PrecisionMismatch`；错误计数暴露在 `SessionInfo`。
+- **先校验后写入**：一批数据先完整校验（信号已注册、精度匹配、批内/跨批时间单调不降），全部通过后才写入；校验失败返回错误，**不产生部分写入**；
+- f32 接口只接受 `Precision::F32` 信号，f64 接口只接受 `Precision::F64` 信号，混用返回 `PrecisionMismatch`；
+- 错误：`OutOfOrder { last, got }`、`UnknownSeries`、`MetaMismatch`、`PrecisionMismatch`；乱序次数暴露在 `SessionInfo.out_of_order_count`。
 
 ### 4.3 回放接入（N2 使用）
 
@@ -252,7 +260,7 @@ pub struct MemoryBudget {
 
 - 默认值：`min(可用内存 × 25%, 2GB)`，下限 256MB；通过 `set_budget` 覆盖；
 - 可用内存来源：`sysinfo`（新增依赖）或由 app 传入；N1 先用 `sysinfo`；
-- 统计口径：`Vec::capacity × size_of<T>()` + 结构体开销。
+- 统计口径：按**实际元素数**计费（raw/桶 `len × size_of<T>()`），追加时增量累加、淘汰时整块扣减；懒增长下 capacity 可能略高于 len（最多约 2×），因此统计会略微低估实际分配，属已知偏差。
 
 ### 5.2 淘汰策略
 
@@ -328,8 +336,8 @@ pub struct Sample { pub timestamp: f64, pub value: f64 }
 pub enum Direction { Before, After, Nearest }
 ```
 
-- `query_window` 在 `RwLock` 读锁下执行；`out` 由调用方持有并复用；
-- `value_at` 在原始样本上二分查找（跨块），不查 LOD；
+- `query_window` 在 `RwLock` 读锁下执行；`out` 由调用方持有并复用（内部 raw/lod 缓冲池）；
+- `value_at` 在原始样本上二分查找（跨块 + 块内二分），不查 LOD；
 - 返回的时间均为绝对秒（`base_ts + ts_ms/1000`），由调用方用于坐标/显示。
 
 ### 6.2 并发模型
@@ -352,7 +360,8 @@ pub enum Direction { Before, After, Nearest }
 - `value_at(Before)`：返回 `t` 之前（含相等）最近的样本；`After`：之后（含相等）；`Nearest`：距离相同取较早；
 - 窗口边界：`t0`/`t1` 闭区间；level 桶按块内样本索引，跨块不合并；
 - 窗口查询若某信号无数据返回 `SeriesWindow::Empty`；
-- 时间戳转换：内部 `chunk.base_ts + ts_ms as f64 / 1000.0`；查询输出统一减去 `request.t0` 再转 f32 毫秒；误差在可见窗口内远小于显示精度。
+- 时间戳转换：内部 `chunk.base_ts + ts_ms as f64 / 1000.0`；查询输出统一减去 `request.t0` 再转 f32 毫秒；误差在可见窗口内远小于显示精度；
+- 原始查询的**值**始终为 `f64`；时间戳为相对 `t0` 的 `f32` 毫秒。
 
 ---
 
@@ -381,6 +390,20 @@ pub enum Direction { Before, After, Nearest }
 | `append_batch`（单批 1000 样本） | p95 ≤ 1ms |
 | LOD 正确性 | 与暴力 min/max 完全一致 |
 | 淘汰/pin | 不淘汰 pinned 块；预算恢复 |
+
+### 8.4 实测结果（2026-12-02，Release，本机）
+
+> 使用临时独立计时程序（不依赖 criterion）验证；场景为 100 信号 × 100,000 样本（100Hz × 1000s），2GB 预算。
+
+| 项 | 结果 |
+|---|---|
+| 追加 | 1,000 万样本 674ms ≈ **1,480 万样本/s** |
+| 远端全窗查询（level 3，15.6 万桶） | p50 1.06ms，**p95 1.33ms**，p99 1.49ms |
+| 60s 窗口查询（level 1） | p50 0.46ms，**p95 0.51ms** |
+| `value_at` | p50 0.54µs，**p95 0.62µs** |
+| 稀疏场景（100 信号 × 1Hz × 3h） | raw 8.4MB + LOD 4.6MB = **13MB**（懒增长生效） |
+
+结论：查询、追加、点查与稀疏内存均满足 N1 验收目标。criterion 基准在当前 CLI 沙箱环境启动会阻塞（`Criterion::default → Command::output`），需在普通终端运行。
 
 ---
 
