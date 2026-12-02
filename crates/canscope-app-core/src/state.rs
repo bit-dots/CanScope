@@ -124,8 +124,6 @@ impl AppState {
             Command::SetPanelRect { id, rect } => {
                 if let Some(panel) = self.panel_mut(id) {
                     panel.rect = rect;
-                    panel.snap = SnapState::Floating;
-                    panel.pre_max = None;
                     self.revision = self.revision.saturating_add(1);
                 }
                 Event::PanelChanged(id)
@@ -174,12 +172,11 @@ impl AppState {
     }
 
     pub fn bring_to_front(&mut self, id: PanelId) {
-        if let Some(panel) = self.panels.iter().find(|panel| panel.id == id).cloned() {
+        if self.panels.iter().any(|panel| panel.id == id) {
             let z = self.next_z();
             if let Some(target) = self.panels.iter_mut().find(|panel| panel.id == id) {
                 target.z = z;
             }
-            let _ = panel;
         }
     }
 
@@ -256,5 +253,20 @@ mod tests {
         assert_eq!(state.ui.sidebar_width, 180.0);
         state.apply(Command::SetSidebarWidth(500.0));
         assert_eq!(state.ui.sidebar_width, 400.0);
+    }
+
+    #[test]
+    fn geometry_commands_increment_revision() {
+        let mut state = AppState::default();
+        state.workspace = PanelRect::new(0.0, 0.0, 1200.0, 800.0);
+        state.apply(Command::OpenPanel(PanelKind::Chart));
+        let id = state.panels[0].id;
+        let revision_before = state.revision;
+
+        state.apply(Command::SetPanelRect {
+            id,
+            rect: PanelRect::new(20.0, 30.0, 500.0, 400.0),
+        });
+        assert!(state.revision > revision_before);
     }
 }
