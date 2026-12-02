@@ -269,4 +269,27 @@ mod tests {
         });
         assert!(state.revision > revision_before);
     }
+
+    #[test]
+    fn snapping_back_to_floating_clears_snap_state() {
+        let mut state = AppState::default();
+        state.workspace = PanelRect::new(0.0, 0.0, 1200.0, 800.0);
+        state.apply(Command::OpenPanel(PanelKind::Chart));
+        let id = state.panels[0].id;
+
+        state.apply(Command::SetPanelSnap {
+            id,
+            snap: SnapState::Left,
+            pre_max: Some(PanelRect::new(100.0, 100.0, 500.0, 400.0)),
+        });
+        state.apply(Command::SetPanelSnap {
+            id,
+            snap: SnapState::Floating,
+            pre_max: None,
+        });
+
+        let panel = state.panel_mut(id).unwrap();
+        assert_eq!(panel.snap, SnapState::Floating);
+        assert_eq!(panel.pre_max, None);
+    }
 }
