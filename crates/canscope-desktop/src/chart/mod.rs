@@ -134,6 +134,7 @@ pub fn render(
         scene.y_range,
         view.time_format,
     );
+    let plot_painter = ui.painter().with_clip_rect(plot_rect);
 
     let mut lod_instances = Vec::new();
     for series in &scene.series {
@@ -174,7 +175,7 @@ pub fn render(
                     ),
                 );
                 if let Some(previous) = previous {
-                    ui.painter().line_segment(
+                    plot_painter.line_segment(
                         [previous, point],
                         egui::Stroke::new(
                             1.0,
@@ -209,7 +210,7 @@ pub fn render(
     let legend_x = plot_rect.right() - 150.0;
     for (index, signal) in scene.signals.iter().enumerate() {
         let y = plot_rect.top() + 10.0 + index as f32 * 18.0;
-        ui.painter().text(
+        plot_painter.text(
             egui::pos2(legend_x, y),
             Align2::LEFT_TOP,
             &signal.name,
@@ -451,8 +452,9 @@ fn paint_cursor(
     let Some(time) = view.cursor else {
         return;
     };
+    let painter = ui.painter().with_clip_rect(plot);
     let x = layout::map_x(time * 1000.0, scene.x_range, plot.left(), plot.width());
-    ui.painter().line_segment(
+    painter.line_segment(
         [egui::pos2(x, plot.top()), egui::pos2(x, plot.bottom())],
         egui::Stroke::new(1.0, TEXT_PRIMARY),
     );
@@ -496,9 +498,8 @@ fn paint_cursor(
         plot.left_top() + egui::vec2(8.0, 8.0),
         egui::vec2(210.0, text_height + 8.0),
     );
-    ui.painter()
-        .rect_filled(background, 3.0, Color32::from_black_alpha(190));
-    ui.painter().text(
+    painter.rect_filled(background, 3.0, Color32::from_black_alpha(190));
+    painter.text(
         background.left_top() + egui::vec2(5.0, 4.0),
         Align2::LEFT_TOP,
         text,
