@@ -186,7 +186,7 @@ pub struct SessionState {
 - **暂停**：冻结时钟，报文/图表保留。
 - **停止**：`engine.stop()`；**清空报文监控日志**；图表保留（与 chart PRD 一致）。
 - **Seek**：`engine.seek_to(t)`；**清空 chartdata 与报文日志**；若原本播放中则**暂停在目标位置**，再次播放才继续绘制（chart PRD 语义）。
-- **步进**：`step_forward/back` 返回单帧；追加该帧到报文日志并解码写入 chartdata，视图时间更新。
+- **步进**：`step_forward/back` 返回单帧并追加到报文日志，更新播放头；不写 chartdata，避免回退打破每信号时间戳单调性并清空已绘历史。回退后恢复播放时，先跳过早于现有图表尾时间的样本，追上后再继续追加；显式 Seek 仍按上面的语义清空图表与日志。自动循环回绕仍清空 chartdata 并从新一轮开始。
 - 倍速 0.1..32、循环、模式：直接调用引擎 setter；要求 Stopped 的配置变更（通道/DBC/映射）在 UI 禁用并提示。
 
 ### 5.2 tick 与解码
