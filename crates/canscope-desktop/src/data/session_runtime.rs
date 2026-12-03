@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, VecDeque};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::thread::JoinHandle;
@@ -154,6 +154,21 @@ impl Default for SessionRuntime {
 impl SessionRuntime {
     pub fn begin_add_asc(&mut self, path: impl AsRef<Path>, cache_dir: impl AsRef<Path>) {
         let path = path.as_ref().to_path_buf();
+        if self.driver.focus_source_path(&path) {
+            return;
+        }
+        let normalized_path = canonical_or_original(&path);
+        if self
+            .pending_index
+            .as_ref()
+            .is_some_and(|pending| canonical_or_original(&pending.path) == normalized_path)
+            || self
+                .queued_indices
+                .iter()
+                .any(|(queued_path, _)| canonical_or_original(queued_path) == normalized_path)
+        {
+            return;
+        }
         let cache_dir = cache_dir.as_ref().to_path_buf();
         if self.pending_index.is_some() {
             self.queued_indices.push_back((path, cache_dir));
@@ -184,10 +199,14 @@ impl SessionRuntime {
     }
 
     fn start_queued_index(&mut self) {
-        if self.pending_index.is_none()
+        while self.pending_index.is_none()
             && let Some((path, cache_dir)) = self.queued_indices.pop_front()
         {
+            if self.driver.focus_source_path(&path) {
+                continue;
+            }
             self.start_index_task(path, cache_dir);
+            return;
         }
     }
 
@@ -547,6 +566,10 @@ impl SessionRuntime {
     }
 }
 
+fn canonical_or_original(path: &Path) -> PathBuf {
+    path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -558,6 +581,44 @@ mod tests {
     };
     use std::fs;
     use std::time::Duration;
+
+    #[test]
+    fn duplicate_paths_are_not_queued_while_indexing() {
+        let test_dir = std::env::temp_dir().join(format!(
+            "canscope_session_runtime_{}_dedupe",
+            std::process::id()
+        ));
+        let cache_dir = test_dir.join("cache");
+        fs::create_dir_all(&test_dir).unwrap();
+        let first_path = test_dir.join("first.asc");
+        let second_path = test_dir.join("second.asc");
+        let asc = b"date Wed Dec 31 10:00:00 2025\n\
+                    base hex timestamps absolute\n\
+                    Begin Triggerblock Wed Dec 31 10:00:00 2025\n\
+                    10.000000 1 100 Rx d 1 AA\n\
+                    End Triggerblock\n";
+        fs::write(&first_path, asc).unwrap();
+        fs::write(&second_path, asc).unwrap();
+        let first_alias = test_dir.join(".").join("first.asc");
+        let second_alias = test_dir.join(".").join("second.asc");
+
+        let mut runtime = SessionRuntime::default();
+        runtime.begin_add_asc(&first_path, &cache_dir);
+        runtime.begin_add_asc(&first_alias, &cache_dir);
+        runtime.begin_add_asc(&second_path, &cache_dir);
+        runtime.begin_add_asc(&second_alias, &cache_dir);
+        assert_eq!(runtime.queued_indices.len(), 1);
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while runtime.driver.playlist_entries().len() < 2 {
+            runtime.poll_index_task().unwrap();
+            assert!(Instant::now() < deadline, "ASC indexing timed out");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(runtime.pending_index.is_none());
+        assert!(runtime.queued_indices.is_empty());
+        fs::remove_dir_all(test_dir).unwrap();
+    }
 
     #[test]
     fn asc_playback_decodes_selected_dbc_signal_into_chartdata() {
