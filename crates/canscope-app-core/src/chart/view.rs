@@ -37,6 +37,8 @@ pub struct ChartViewState {
     pub y: YOverride,
     pub time_format: super::TimeFormat,
     #[serde(skip)]
+    pub paused: bool,
+    #[serde(skip)]
     pub cursor: Option<f64>,
     #[serde(skip)]
     pub measurements: Vec<f64>,
@@ -51,6 +53,7 @@ impl Default for ChartViewState {
             lanes: LaneMode::Overlay,
             y: YOverride::default(),
             time_format: super::TimeFormat::default(),
+            paused: false,
             cursor: None,
             measurements: Vec::new(),
             revision: 0,
@@ -292,6 +295,7 @@ mod tests {
         view.revision = 9;
         let json = serde_json::to_string(&view).unwrap();
         let restored: ChartViewState = serde_json::from_str(&json).unwrap();
+        assert!(!restored.paused);
         assert_eq!(restored.cursor, None);
         assert!(restored.measurements.is_empty());
         assert_eq!(restored.revision, 0);
