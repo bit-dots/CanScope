@@ -163,7 +163,10 @@ pub fn render(
     let plot_painter = ui.painter().with_clip_rect(plot_rect);
 
     let mut lod_instances = Vec::new();
-    for (lane_rect, lane_scene) in lane_layout.lanes.iter().zip(&scene.lanes) {
+    for lane_rect in &lane_layout.lanes {
+        let Some(lane_scene) = scene_lane_for(&scene, &lane_rect.key) else {
+            continue;
+        };
         let lane_plot = rect_from_lane(lane_rect);
         layout::draw_lane_grid(
             ui,
@@ -596,10 +599,7 @@ fn create_y_axis_interactions(
         .lanes
         .iter()
         .filter_map(|lane| {
-            let lane_scene = scene
-                .lanes
-                .iter()
-                .find(|scene_lane| scene_lane.key == lane.key)?;
+            let lane_scene = scene_lane_for(scene, &lane.key)?;
             let response = ui.interact(
                 lane_axis_rect(lane_layout, lane).intersect(lane_axis_viewport(lane_layout)),
                 ui.scope_id().with(("chart-y-axis", panel_id.0, &lane.key)),
@@ -616,6 +616,13 @@ fn create_y_axis_interactions(
         .collect()
 }
 
+fn scene_lane_for<'a>(
+    scene: &'a ChartScene,
+    key: &SeriesKey,
+) -> Option<&'a crate::chart::scene::LaneScene> {
+    scene.lanes.iter().find(|lane| &lane.key == key)
+}
+
 fn cursor_snap_key<'a>(
     response: &egui::Response,
     mode: LaneMode,
@@ -629,13 +636,7 @@ fn cursor_snap_key<'a>(
             .lanes
             .iter()
             .find(|lane| pointer.y >= lane.y && pointer.y <= lane.y + lane.h)
-            .and_then(|lane| {
-                scene
-                    .lanes
-                    .iter()
-                    .find(|scene_lane| scene_lane.key == lane.key)
-                    .map(|scene_lane| &scene_lane.key)
-            });
+            .and_then(|lane| scene_lane_for(scene, &lane.key).map(|scene_lane| &scene_lane.key));
     }
     scene.lanes.first().map(|lane| &lane.key)
 }
@@ -867,7 +868,7 @@ fn paint_query_error(ui: &mut Ui, rect: Rect, plot_rect: Rect) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use canscope_app_core::{PanelKind, XView};
+    use canscope_app_core::{ChartSignalRef, PanelKind, XView};
     use canscope_chartdata::{ChartDataStore, MemoryBudget, Precision, SeriesKey, SeriesMeta};
     use egui_kittest::{Harness, kittest::Queryable};
     use parking_lot::RwLock;
@@ -891,6 +892,98 @@ mod tests {
             revision: 1,
             layout_revision: 0,
         }
+    }
+
+    #[test]
+    fn scene_lane_lookup_matches_keys_independently_of_order() {
+        let first = SeriesKey {
+            bus_id: 0,
+            can_id: 1,
+            is_extended: false,
+            signal_name: "first".into(),
+        };
+        let second = SeriesKey {
+            signal_name: "second".into(),
+            ..first.clone()
+        };
+        let scene = ChartScene {
+            lanes: vec![
+                crate::chart::scene::LaneScene {
+                    key: second.clone(),
+                    y_range: (0.0, 1.0),
+                    series: Vec::new(),
+                },
+                crate::chart::scene::LaneScene {
+                    key: first.clone(),
+                    y_range: (0.0, 1.0),
+                    series: Vec::new(),
+                },
+            ],
+            ..input_scene()
+        };
+
+        assert_eq!(scene_lane_for(&scene, &first).unwrap().key, first);
+    }
+
+    #[test]
+    fn split_lane_title_click_selects_the_primary_signal() {
+        let (mut state, panel_id) = chart_state();
+        let keys = ["first", "second"].map(|name| SeriesKey {
+            bus_id: 0,
+            can_id: 1,
+            is_extended: false,
+            signal_name: name.into(),
+        });
+        let signals: Vec<ChartSignalRef> = keys
+            .iter()
+            .map(|key| ChartSignalRef {
+                key: key.clone(),
+                name: key.signal_name.to_string(),
+                unit: "V".into(),
+                color: [255, 0, 0, 255],
+            })
+            .collect();
+        state.apply(Command::SetChartSignals(signals.clone()));
+        state.apply(Command::SetLaneMode {
+            panel: panel_id,
+            mode: LaneMode::Split,
+        });
+        let lane_layout =
+            layout::compute_lanes((0.0, 0.0, 320.0, 120.0), &keys, LaneMode::Split, 0.0);
+        let click_pos = Pos2::new(lane_layout.lanes[1].x + 12.0, lane_layout.lanes[1].y + 8.0);
+        let mut harness = Harness::builder().allow_missing_glyphs().build_ui(|ui| {
+            render_lane_titles(
+                ui,
+                &lane_layout,
+                &mut state,
+                panel_id,
+                &signals,
+                Some(&keys[0]),
+            )
+        });
+
+        harness.hover_at(click_pos);
+        harness.run();
+        harness.event(egui::Event::PointerButton {
+            pos: click_pos,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        });
+        harness.run();
+        harness.event(egui::Event::PointerButton {
+            pos: click_pos,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        harness.run();
+        drop(harness);
+
+        assert_eq!(
+            state.chart.as_ref().unwrap().view.primary_signal,
+            Some(keys[1].clone())
+        );
     }
 
     fn show_view_input(

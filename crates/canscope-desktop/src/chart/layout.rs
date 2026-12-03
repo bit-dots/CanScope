@@ -148,8 +148,9 @@ pub fn draw_lane_grid(
     let grid = egui::Stroke::new(1.0, BORDER.gamma_multiply(0.55));
     let plot_painter = ui.painter().with_clip_rect(plot_viewport);
     let axis_painter = ui.painter().with_clip_rect(axis_viewport);
-    for index in 0..=4 {
-        let fraction = index as f32 / 4.0;
+    let tick_divisions = y_tick_divisions(plot.height());
+    for index in 0..=tick_divisions {
+        let fraction = index as f32 / tick_divisions as f32;
         let y = plot.bottom() - plot.height() * fraction;
         plot_painter.line_segment(
             [egui::pos2(plot.left(), y), egui::pos2(plot.right(), y)],
@@ -164,6 +165,10 @@ pub fn draw_lane_grid(
             TEXT_MUTED,
         );
     }
+}
+
+fn y_tick_divisions(lane_height: f32) -> usize {
+    if lane_height < 72.0 { 2 } else { 4 }
 }
 
 #[cfg(test)]
@@ -245,5 +250,11 @@ mod tests {
     fn y_mapping_inverts_lower_and_upper_values() {
         assert_eq!(map_y(-5.0, (-5.0, 5.0), 300.0, 200.0), 300.0);
         assert_eq!(map_y(5.0, (-5.0, 5.0), 300.0, 200.0), 100.0);
+    }
+
+    #[test]
+    fn short_lanes_use_fewer_y_ticks() {
+        assert_eq!(y_tick_divisions(MIN_LANE_HEIGHT), 2);
+        assert_eq!(y_tick_divisions(72.0), 4);
     }
 }
