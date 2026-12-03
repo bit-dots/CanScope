@@ -94,7 +94,7 @@ pub fn follow_range(latest_secs: f64, span_secs: f64, padding_secs: f64) -> (f64
     } else {
         0.0
     };
-    let span = valid_span(span_secs);
+    let span = clamp_span(span_secs);
     let padding = if padding_secs.is_finite() {
         padding_secs.max(0.0)
     } else {
@@ -178,7 +178,7 @@ pub fn pan_y(range: (f64, f64), delta_frac: f64) -> (f64, f64) {
     finite_y_range(lo + delta, hi + delta, (lo, hi))
 }
 
-fn valid_span(span_secs: f64) -> f64 {
+pub fn clamp_span(span_secs: f64) -> f64 {
     if span_secs.is_finite() {
         span_secs.clamp(MIN_SPAN_SECS, MAX_SPAN_SECS)
     } else {
@@ -247,6 +247,14 @@ mod tests {
         assert_eq!(clamp_range(4.0, 4.0), (4.0, 4.0 + MIN_SPAN_SECS));
         assert_eq!(clamp_range(0.0, f64::INFINITY), (0.0, MIN_SPAN_SECS));
         assert_eq!(clamp_range(0.0, MAX_SPAN_SECS * 2.0), (0.0, MAX_SPAN_SECS));
+    }
+
+    #[test]
+    fn clamp_span_preserves_valid_span_and_bounds_invalid_values() {
+        assert_eq!(clamp_span(30.0), 30.0);
+        assert_eq!(clamp_span(0.0), MIN_SPAN_SECS);
+        assert_eq!(clamp_span(MAX_SPAN_SECS * 2.0), MAX_SPAN_SECS);
+        assert_eq!(clamp_span(f64::NAN), 60.0);
     }
 
     #[test]

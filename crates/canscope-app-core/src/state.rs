@@ -1,6 +1,6 @@
 use crate::{
     ChartViewState, ChartWindowState, Command, Event, PanelId, PanelKind, PanelRect, PanelSize,
-    PanelWindow, SnapState, XView, clamp_range, follow_range, pan_range, pan_y, zoom_range, zoom_y,
+    PanelWindow, SnapState, XView, clamp_range, clamp_span, pan_range, pan_y, zoom_range, zoom_y,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -232,9 +232,8 @@ impl AppState {
             }),
             Command::SetFollowLatest { panel, span_secs } => {
                 self.update_chart_view(panel, |view| {
-                    let (_, hi) = follow_range(0.0, span_secs, 0.0);
                     let next = XView::FollowLatest {
-                        span_secs: hi,
+                        span_secs: clamp_span(span_secs),
                         padding_secs: 0.0,
                     };
                     let changed = view.x != next;
@@ -534,6 +533,26 @@ mod tests {
             }
         );
         assert_eq!(chart.view.revision, 2);
+    }
+
+    #[test]
+    fn set_follow_latest_preserves_requested_span() {
+        let mut state = AppState::default();
+        state.apply(Command::OpenPanel(PanelKind::Chart));
+        let id = state.panels[0].id;
+
+        state.apply(Command::SetFollowLatest {
+            panel: id,
+            span_secs: 30.0,
+        });
+
+        assert_eq!(
+            state.chart.as_ref().unwrap().view.x,
+            XView::FollowLatest {
+                span_secs: 30.0,
+                padding_secs: 0.0,
+            }
+        );
     }
 
     #[test]
