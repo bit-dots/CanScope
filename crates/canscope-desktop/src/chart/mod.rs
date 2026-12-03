@@ -105,6 +105,17 @@ pub fn render(
     };
 
     let y_axes = create_y_axis_interactions(ui, panel_id, &lane_layout, &scene);
+    let snap_key = cursor_snap_key(&plot_response, view.lanes, &lane_layout, &scene).cloned();
+    let measurement_dragging = handle_measurement_input(MeasurementInputContext {
+        ui,
+        state,
+        client,
+        panel_id,
+        plot: plot_rect,
+        response: &plot_response,
+        x_range_ms: scene.x_range,
+        snap_key: snap_key.as_ref(),
+    });
     handle_view_input(ViewInputContext {
         ui,
         state,
@@ -114,6 +125,7 @@ pub fn render(
         plot_response: &plot_response,
         y_axes: &y_axes,
         scene: &scene,
+        measurement_dragging,
     });
 
     if let Some((updated_view, updated_visible, _)) = chart_snapshot(state) {
@@ -136,7 +148,6 @@ pub fn render(
         }
     }
 
-    let snap_key = cursor_snap_key(&plot_response, view.lanes, &lane_layout, &scene);
     update_cursor(
         state,
         client,
@@ -144,7 +155,7 @@ pub fn render(
         plot_rect,
         &plot_response,
         scene.x_range,
-        snap_key,
+        snap_key.as_ref(),
     );
     let view = state
         .chart
@@ -181,7 +192,7 @@ pub fn render(
             let bucket_count = series.lod.len().max(1) as f32;
             let half_width_ndc =
                 (scene.plot_size.0 / bucket_count).min(1.0) / scene.plot_size.0.max(1.0);
-            for lod in &series.lod {
+            for lod in series.lod.iter() {
                 let x_fraction = ((lod.x_ms - scene.x_range.0)
                     / (scene.x_range.1 - scene.x_range.0).max(f64::EPSILON))
                 .clamp(0.0, 1.0);
@@ -204,7 +215,7 @@ pub fn render(
                     a: series.color[3] as f32 / 255.0,
                 });
             }
-            for raw in &series.raw {
+            for raw in series.raw.iter() {
                 let mut previous: Option<egui::Pos2> = None;
                 for (x_ms, value) in raw {
                     let point = egui::pos2(
@@ -271,6 +282,7 @@ pub fn render(
         );
     }
 
+    paint_measurements(ui, &view, plot_rect, &scene);
     paint_cursor(ui, state, client, &signals, plot_rect, &scene);
     ui.advance_cursor_after_rect(rect);
 }
@@ -663,6 +675,7 @@ struct ViewInputContext<'a> {
     plot_response: &'a egui::Response,
     y_axes: &'a [YAxisInteraction],
     scene: &'a ChartScene,
+    measurement_dragging: bool,
 }
 
 fn handle_view_input(context: ViewInputContext<'_>) {
@@ -675,6 +688,7 @@ fn handle_view_input(context: ViewInputContext<'_>) {
         plot_response,
         y_axes,
         scene,
+        measurement_dragging,
     } = context;
     if plot_response.double_clicked() {
         state.apply(Command::SetFollowLatest {
@@ -719,7 +733,7 @@ fn handle_view_input(context: ViewInputContext<'_>) {
             }
         }
     }
-    if plot_response.dragged_by(egui::PointerButton::Primary) {
+    if plot_response.dragged_by(egui::PointerButton::Primary) && !measurement_dragging {
         state.apply(Command::PanX {
             panel: panel_id,
             delta_frac: f64::from(-plot_response.drag_delta().x / plot.width()),
@@ -753,6 +767,125 @@ fn handle_view_input(context: ViewInputContext<'_>) {
     }
 }
 
+struct MeasurementInputContext<'a> {
+    ui: &'a Ui,
+    state: &'a mut AppState,
+    client: &'a ChartDataClient,
+    panel_id: PanelId,
+    plot: Rect,
+    response: &'a egui::Response,
+    x_range_ms: (f64, f64),
+    snap_key: Option<&'a SeriesKey>,
+}
+
+fn handle_measurement_input(context: MeasurementInputContext<'_>) -> bool {
+    let MeasurementInputContext {
+        ui,
+        state,
+        client,
+        panel_id,
+        plot,
+        response,
+        x_range_ms,
+        snap_key,
+    } = context;
+    let drag_id = ui.scope_id().with(("chart-measurement-drag", panel_id.0));
+    let mut active_drag = ui
+        .ctx()
+        .data(|data| data.get_temp::<Option<usize>>(drag_id))
+        .flatten();
+
+    if response.secondary_clicked() {
+        state.apply(Command::ClearMeasurements { panel: panel_id });
+        ui.ctx()
+            .data_mut(|data| data.insert_temp(drag_id, None::<usize>));
+        return false;
+    }
+    if response.double_clicked() {
+        return active_drag.is_some();
+    }
+
+    if response.drag_started_by(egui::PointerButton::Primary) {
+        active_drag = response.interact_pointer_pos().and_then(|pointer| {
+            let drag_start = pointer - response.drag_delta();
+            state.chart.as_ref().and_then(|chart| {
+                nearest_measurement_index(plot, x_range_ms, &chart.view.measurements, drag_start.x)
+            })
+        });
+        ui.ctx()
+            .data_mut(|data| data.insert_temp(drag_id, active_drag));
+    }
+
+    let was_dragging_measurement = active_drag.is_some();
+    if response.dragged_by(egui::PointerButton::Primary)
+        && let Some(index) = active_drag
+        && let Some(pointer) = response.interact_pointer_pos()
+    {
+        let time = time_at_pointer(client, plot, pointer, x_range_ms, snap_key);
+        state.apply(Command::MoveMeasurement {
+            panel: panel_id,
+            index,
+            time,
+        });
+    }
+
+    if response.drag_stopped_by(egui::PointerButton::Primary) {
+        active_drag = None;
+        ui.ctx()
+            .data_mut(|data| data.insert_temp(drag_id, None::<usize>));
+    }
+
+    if response.clicked_by(egui::PointerButton::Primary)
+        && active_drag.is_none()
+        && let Some(pointer) = response.interact_pointer_pos()
+        && state
+            .chart
+            .as_ref()
+            .is_some_and(|chart| chart.view.measurements.len() < 2)
+    {
+        let time = time_at_pointer(client, plot, pointer, x_range_ms, snap_key);
+        state.apply(Command::AddMeasurement {
+            panel: panel_id,
+            time,
+        });
+    }
+
+    was_dragging_measurement || active_drag.is_some()
+}
+
+fn nearest_measurement_index(
+    plot: Rect,
+    x_range_ms: (f64, f64),
+    measurements: &[f64],
+    pointer_x: f32,
+) -> Option<usize> {
+    measurements
+        .iter()
+        .enumerate()
+        .map(|(index, time)| {
+            let x = layout::map_x(*time * 1000.0, x_range_ms, plot.left(), plot.width());
+            (index, (pointer_x - x).abs())
+        })
+        .filter(|(_, distance)| *distance <= 8.0)
+        .min_by(|left, right| left.1.total_cmp(&right.1))
+        .map(|(index, _)| index)
+}
+
+fn time_at_pointer(
+    client: &ChartDataClient,
+    plot: Rect,
+    pointer: Pos2,
+    x_range_ms: (f64, f64),
+    snap_key: Option<&SeriesKey>,
+) -> f64 {
+    let range_secs = (x_range_ms.0 / 1000.0, x_range_ms.1 / 1000.0);
+    let fraction = ((pointer.x - plot.left()) / plot.width()).clamp(0.0, 1.0) as f64;
+    let time = range_secs.0 + (range_secs.1 - range_secs.0) * fraction;
+    snap_key
+        .and_then(|key| client.read_at(key, time).map(|sample| sample.timestamp))
+        .unwrap_or(time)
+}
+
 fn update_cursor(
     state: &mut AppState,
     client: &ChartDataClient,
@@ -763,14 +896,9 @@ fn update_cursor(
     snap_key: Option<&canscope_chartdata::SeriesKey>,
 ) {
     let time = if response.hovered() {
-        response.hover_pos().map(|pointer| {
-            let range_secs = (x_range_ms.0 / 1000.0, x_range_ms.1 / 1000.0);
-            let fraction = ((pointer.x - plot.left()) / plot.width()).clamp(0.0, 1.0) as f64;
-            let time = range_secs.0 + (range_secs.1 - range_secs.0) * fraction;
-            snap_key
-                .and_then(|key| client.read_at(key, time).map(|sample| sample.timestamp))
-                .unwrap_or(time)
-        })
+        response
+            .hover_pos()
+            .map(|pointer| time_at_pointer(client, plot, pointer, x_range_ms, snap_key))
     } else {
         None
     };
@@ -782,6 +910,66 @@ fn update_cursor(
             time,
         });
     }
+}
+
+fn paint_measurements(
+    ui: &Ui,
+    view: &ChartViewState,
+    plot: Rect,
+    scene: &crate::chart::scene::ChartScene,
+) {
+    if view.measurements.is_empty() {
+        return;
+    }
+
+    let colors = [
+        Color32::from_rgb(83, 207, 255),
+        Color32::from_rgb(255, 170, 95),
+    ];
+    let painter = ui.painter().with_clip_rect(plot);
+    for (index, time) in view.measurements.iter().enumerate() {
+        let x = layout::map_x(*time * 1000.0, scene.x_range, plot.left(), plot.width());
+        painter.line_segment(
+            [egui::pos2(x, plot.top()), egui::pos2(x, plot.bottom())],
+            egui::Stroke::new(1.5, colors[index]),
+        );
+        let (position, alignment) = if x < plot.center().x {
+            (egui::pos2(x + 4.0, plot.top() + 6.0), Align2::LEFT_TOP)
+        } else {
+            (egui::pos2(x - 4.0, plot.top() + 6.0), Align2::RIGHT_TOP)
+        };
+        painter.text(
+            position,
+            alignment,
+            format!(
+                "T{} {}",
+                index + 1,
+                format_time(*time, view.time_format, None)
+            ),
+            egui::FontId::monospace(10.0),
+            colors[index],
+        );
+    }
+
+    if view.measurements.len() == 2 {
+        painter.text(
+            plot.center_top() + egui::vec2(0.0, 6.0),
+            Align2::CENTER_TOP,
+            format!(
+                "ΔT {:.3}s",
+                (view.measurements[1] - view.measurements[0]).abs()
+            ),
+            egui::FontId::monospace(11.0),
+            TEXT_PRIMARY,
+        );
+    }
+    painter.text(
+        plot.left_bottom() + egui::vec2(8.0, -6.0),
+        Align2::LEFT_BOTTOM,
+        "右键清除测量",
+        egui::FontId::monospace(9.0),
+        TEXT_SECONDARY,
+    );
 }
 
 fn paint_cursor(
@@ -1020,6 +1208,7 @@ mod tests {
             plot_response: &plot_response,
             y_axes: &y_axes,
             scene: &input_scene(),
+            measurement_dragging: false,
         });
     }
 
@@ -1045,6 +1234,43 @@ mod tests {
             (60_000.0, 120_000.0),
             snap_key,
         );
+    }
+
+    fn show_measurement_input(
+        ui: &Ui,
+        state: &mut AppState,
+        client: &ChartDataClient,
+        panel_id: PanelId,
+        snap_key: Option<&SeriesKey>,
+    ) {
+        let plot = Rect::from_min_size(Pos2::ZERO, egui::vec2(200.0, 100.0));
+        let response = ui.interact(
+            plot,
+            ui.scope_id().with("test-measurement-plot"),
+            Sense::click_and_drag(),
+        );
+        let scene = input_scene();
+        let measurement_dragging = handle_measurement_input(MeasurementInputContext {
+            ui,
+            state,
+            client,
+            panel_id,
+            plot,
+            response: &response,
+            x_range_ms: (60_000.0, 120_000.0),
+            snap_key,
+        });
+        handle_view_input(ViewInputContext {
+            ui,
+            state,
+            panel_id,
+            latest: 120.0,
+            plot,
+            plot_response: &response,
+            y_axes: &[],
+            scene: &scene,
+            measurement_dragging,
+        });
     }
 
     fn chart_client_with_sample() -> (ChartDataClient, SeriesKey) {
@@ -1229,6 +1455,93 @@ mod tests {
         drop(harness);
 
         assert_eq!(state.chart.as_ref().unwrap().view.cursor, Some(90.0));
+    }
+
+    #[test]
+    fn measurement_click_snaps_to_nearest_sample() {
+        let (mut state, panel_id) = chart_state();
+        let (client, key) = chart_client_with_sample();
+        let mut harness = Harness::builder()
+            .allow_missing_glyphs()
+            .build_ui(|ui| show_measurement_input(ui, &mut state, &client, panel_id, Some(&key)));
+        let point = Pos2::new(100.0, 50.0);
+
+        harness.hover_at(point);
+        harness.run();
+        harness.event(egui::Event::PointerButton {
+            pos: point,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        });
+        harness.run();
+        harness.event(egui::Event::PointerButton {
+            pos: point,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        harness.run();
+        drop(harness);
+
+        assert_eq!(state.chart.as_ref().unwrap().view.measurements, vec![91.0]);
+    }
+
+    #[test]
+    fn dragging_measurement_moves_marker_without_pan() {
+        let (mut state, panel_id) = chart_state();
+        state.chart.as_mut().unwrap().view.measurements.push(90.0);
+        let (client, _) = chart_client_with_sample();
+        let mut harness = Harness::builder()
+            .allow_missing_glyphs()
+            .build_ui(|ui| show_measurement_input(ui, &mut state, &client, panel_id, None));
+        let start = Pos2::new(100.0, 50.0);
+        let end = Pos2::new(120.0, 50.0);
+
+        harness.hover_at(start);
+        harness.run();
+        harness.drag_at(start);
+        harness.run();
+        harness.hover_at(end);
+        harness.run();
+        harness.drop_at(end);
+        harness.run();
+        drop(harness);
+
+        let view = &state.chart.as_ref().unwrap().view;
+        assert!((view.measurements[0] - 96.0).abs() < 1e-5);
+        assert!(matches!(view.x, XView::FollowLatest { .. }));
+    }
+
+    #[test]
+    fn right_click_clears_measurements() {
+        let (mut state, panel_id) = chart_state();
+        state.chart.as_mut().unwrap().view.measurements = vec![90.0, 100.0];
+        let (client, _) = chart_client_with_sample();
+        let mut harness = Harness::builder()
+            .allow_missing_glyphs()
+            .build_ui(|ui| show_measurement_input(ui, &mut state, &client, panel_id, None));
+        let point = Pos2::new(100.0, 50.0);
+
+        harness.hover_at(point);
+        harness.run();
+        harness.event(egui::Event::PointerButton {
+            pos: point,
+            button: egui::PointerButton::Secondary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        });
+        harness.run();
+        harness.event(egui::Event::PointerButton {
+            pos: point,
+            button: egui::PointerButton::Secondary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        harness.run();
+        drop(harness);
+
+        assert!(state.chart.as_ref().unwrap().view.measurements.is_empty());
     }
 
     #[test]

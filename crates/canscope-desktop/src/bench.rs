@@ -2,6 +2,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+const RANGE_CHANGE_INTERVAL_FRAMES: usize = 60;
+
 #[derive(Clone, Copy, Debug)]
 pub struct BenchConfig {
     pub series_count: usize,
@@ -76,6 +78,7 @@ struct Samples {
     pipeline_builds: u64,
     instance_buffer_allocations: u64,
     instance_buffer_writes: u64,
+    interactive_x_range_changes: u64,
 }
 
 #[derive(Default)]
@@ -153,6 +156,14 @@ impl BenchMetrics {
         samples.instance_buffer_writes += u64::from(write);
     }
 
+    pub fn record_interactive_x_range_change(&self) {
+        let mut samples = self
+            .samples
+            .lock()
+            .expect("benchmark metrics lock poisoned");
+        samples.interactive_x_range_changes = samples.interactive_x_range_changes.saturating_add(1);
+    }
+
     pub fn report(&self, frames: usize, config: BenchConfig) -> serde_json::Value {
         let samples = self
             .samples
@@ -195,6 +206,7 @@ impl BenchMetrics {
                 "instance_buffer_allocations": samples.instance_buffer_allocations,
                 "instance_buffer_writes": samples.instance_buffer_writes,
             },
+            "interactive_x_range_changes": samples.interactive_x_range_changes,
             "query": {
                 "count": samples.query_count,
                 "total_ms": query_total_ms,
@@ -237,6 +249,17 @@ impl BenchRun {
         self.started.get_or_insert_with(Instant::now);
         self.metrics.record_update(self.frames, elapsed);
         self.frames = self.frames.saturating_add(1);
+    }
+
+    pub fn interactive_x_range_delta(&self) -> Option<f64> {
+        if self.frames == 0 || !self.frames.is_multiple_of(RANGE_CHANGE_INTERVAL_FRAMES) {
+            return None;
+        }
+        Some(if self.frames / RANGE_CHANGE_INTERVAL_FRAMES % 2 == 1 {
+            0.05
+        } else {
+            -0.05
+        })
     }
 
     pub fn report(&self) -> serde_json::Value {
@@ -293,6 +316,7 @@ mod tests {
         metrics.record_prepare(Duration::from_micros(500));
         metrics.record_paint(Duration::from_micros(250));
         metrics.record_query(Duration::from_micros(500));
+        metrics.record_interactive_x_range_change();
 
         let report = metrics.report(1, config);
         assert_eq!(report["frames"], 1);
@@ -302,7 +326,27 @@ mod tests {
         assert_eq!(report["query"]["count"], 1);
         assert_eq!(report["query"]["total_ms"], 0.5);
         assert_eq!(report["gpu_resources"]["pipeline_builds"], 0);
+        assert_eq!(report["interactive_x_range_changes"], 1);
         assert_eq!(report["exit_code"], 0);
+    }
+
+    #[test]
+    fn benchmark_requests_alternating_x_range_changes_every_sixty_frames() {
+        let mut run = BenchRun::new(BenchConfig {
+            series_count: 100,
+            rate_hz: 100.0,
+            duration: None,
+            frame_limit: 300,
+        });
+        assert_eq!(run.interactive_x_range_delta(), None);
+        for _ in 0..60 {
+            run.record_frame(Duration::ZERO);
+        }
+        assert_eq!(run.interactive_x_range_delta(), Some(0.05));
+        for _ in 0..60 {
+            run.record_frame(Duration::ZERO);
+        }
+        assert_eq!(run.interactive_x_range_delta(), Some(-0.05));
     }
 
     #[test]

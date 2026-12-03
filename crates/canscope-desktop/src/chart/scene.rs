@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use canscope_chartdata::SeriesKey;
 
 #[derive(Clone, Debug)]
@@ -13,8 +15,8 @@ pub struct SeriesScene {
     pub color: [u8; 4],
     pub auto_y_range: (f64, f64),
     pub y_range: (f64, f64),
-    pub lod: Vec<LodPoint>,
-    pub raw: Vec<Vec<(f64, f64)>>,
+    pub lod: Arc<[LodPoint]>,
+    pub raw: Arc<[Vec<(f64, f64)>]>,
 }
 
 #[derive(Clone, Debug)]
