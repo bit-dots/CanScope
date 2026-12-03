@@ -1,9 +1,10 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use canscope_app_core::ChartSignalRef;
+use canscope_app_core::{ChartSignalRef, ChartViewState};
 use canscope_chartdata::{
-    ChartDataStore, QueryError, SeriesKey, SeriesWindow, WindowData, WindowRequest,
+    ChartDataStore, Direction, PinToken, QueryError, Sample, SeriesKey, SeriesWindow, WindowData,
+    WindowRequest,
 };
 use parking_lot::RwLock;
 
@@ -14,6 +15,13 @@ struct QueryKey {
     data_version: u64,
     max_points: u32,
     visible_keys: Vec<SeriesKey>,
+    range_secs: (f64, f64),
+}
+
+struct PinnedRange {
+    token: PinToken,
+    series: Vec<SeriesKey>,
+    range_secs: (f64, f64),
 }
 
 pub struct ChartDataClient {
@@ -24,6 +32,7 @@ pub struct ChartDataClient {
     scene: Option<Arc<ChartScene>>,
     next_revision: u64,
     layout_revision: u64,
+    pinned_range: Option<PinnedRange>,
     metrics: Option<Arc<BenchMetrics>>,
 }
 
@@ -41,23 +50,27 @@ impl ChartDataClient {
             scene: None,
             next_revision: 0,
             layout_revision: 0,
+            pinned_range: None,
             metrics,
         }
     }
 
     pub fn update(
         &mut self,
+        view: &ChartViewState,
         plot_size: (f32, f32),
         visible_keys: &[SeriesKey],
         latest: f64,
     ) -> Result<Arc<ChartScene>, QueryError> {
         let visible_keys = visible_keys.to_vec();
+        let range_secs = view.x_range(latest);
         let max_points = ((plot_size.0 * 2.0).clamp(500.0, 4000.0)) as u32;
         let data_version = self.store.read().data_version();
         let cache_matches = self.query_key.as_ref().is_some_and(|key| {
             key.data_version == data_version
                 && key.max_points == max_points
                 && key.visible_keys == visible_keys
+                && key.range_secs == range_secs
         });
         let width_changed = self
             .scene
@@ -72,19 +85,28 @@ impl ChartDataClient {
                 .scene
                 .as_ref()
                 .is_some_and(|scene| scene.plot_size != plot_size);
-            if size_changed {
+            let current_scene = self.scene.as_ref().expect("query cache has a scene");
+            let y_range = effective_y_range(view, &visible_keys, current_scene.auto_y_range);
+            let y_changed = current_scene.y_range != y_range;
+            if size_changed || y_changed {
                 let scene = self.scene.as_mut().expect("query cache has a scene");
                 let scene = Arc::make_mut(scene);
-                scene.plot_size = plot_size;
-                scene.layout_revision = self.layout_revision;
+                if size_changed {
+                    scene.plot_size = plot_size;
+                    scene.layout_revision = self.layout_revision;
+                }
+                if y_changed {
+                    scene.y_range = y_range;
+                    self.next_revision = self.next_revision.saturating_add(1);
+                    scene.revision = self.next_revision;
+                }
             }
             return Ok(Arc::clone(
                 self.scene.as_ref().expect("query cache has a scene"),
             ));
         }
 
-        let t1 = latest;
-        let t0 = (latest - 60.0).max(0.0);
+        let (t0, t1) = range_secs;
         let request = WindowRequest {
             series: &visible_keys,
             t0,
@@ -162,10 +184,13 @@ impl ChartDataClient {
             y_max += margin;
         }
 
+        let auto_y_range = (y_min, y_max);
+        let y_range = effective_y_range(view, &visible_keys, auto_y_range);
         self.next_revision = self.next_revision.saturating_add(1);
         let scene = Arc::new(ChartScene {
             x_range: (t0 * 1000.0, t1 * 1000.0),
-            y_range: (y_min, y_max),
+            y_range,
+            auto_y_range,
             plot_size,
             series: series_scenes,
             signals,
@@ -176,6 +201,7 @@ impl ChartDataClient {
             data_version,
             max_points,
             visible_keys,
+            range_secs,
         });
         self.scene = Some(Arc::clone(&scene));
         Ok(scene)
@@ -185,15 +211,77 @@ impl ChartDataClient {
         self.store.read().session_info()
     }
 
+    pub fn read_at(&self, key: &SeriesKey, time_secs: f64) -> Option<Sample> {
+        self.store
+            .read()
+            .value_at(key, time_secs, Direction::Nearest)
+    }
+
+    pub fn sync_pause_pin(
+        &mut self,
+        view: &ChartViewState,
+        visible_keys: &[SeriesKey],
+        latest: f64,
+    ) {
+        if !view.paused || visible_keys.is_empty() {
+            self.release_pin();
+            return;
+        }
+
+        let range_secs = view.x_range(latest);
+        if self
+            .pinned_range
+            .as_ref()
+            .is_some_and(|pin| pin.series == visible_keys && pin.range_secs == range_secs)
+        {
+            return;
+        }
+
+        self.release_pin();
+        let token = self
+            .store
+            .read()
+            .pin_range(visible_keys, range_secs.0, range_secs.1);
+        self.pinned_range = Some(PinnedRange {
+            token,
+            series: visible_keys.to_vec(),
+            range_secs,
+        });
+    }
+
+    pub fn release_pin(&mut self) {
+        if let Some(pin) = self.pinned_range.take() {
+            self.store.read().release_pin(pin.token);
+        }
+    }
+
     pub fn bench_metrics(&self) -> Option<Arc<BenchMetrics>> {
         self.metrics.as_ref().map(Arc::clone)
     }
+}
+
+impl Drop for ChartDataClient {
+    fn drop(&mut self) {
+        self.release_pin();
+    }
+}
+
+fn effective_y_range(
+    view: &ChartViewState,
+    visible_keys: &[SeriesKey],
+    auto_range: (f64, f64),
+) -> (f64, f64) {
+    visible_keys
+        .first()
+        .and_then(|key| view.y.0.get(key).copied())
+        .unwrap_or(auto_range)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::bench::{BenchConfig, BenchMetrics};
+    use canscope_app_core::XView;
     use canscope_chartdata::{MemoryBudget, Precision, SeriesMeta};
     use std::time::Duration;
 
@@ -235,8 +323,11 @@ mod tests {
     #[test]
     fn unchanged_data_and_query_view_reuse_scene() {
         let (mut client, key) = client();
-        let first = client.update((400.0, 200.0), &[key.clone()], 1.0).unwrap();
-        let second = client.update((400.0, 200.0), &[key], 1.0).unwrap();
+        let view = ChartViewState::default();
+        let first = client
+            .update(&view, (400.0, 200.0), &[key.clone()], 1.0)
+            .unwrap();
+        let second = client.update(&view, (400.0, 200.0), &[key], 1.0).unwrap();
 
         assert!(Arc::ptr_eq(&first, &second));
         assert_eq!(first.revision, second.revision);
@@ -247,9 +338,12 @@ mod tests {
         let (mut client, key) = client();
         let metrics = BenchMetrics::shared();
         client.metrics = Some(Arc::clone(&metrics));
-        let first = client.update((200.0, 200.0), &[key.clone()], 1.0).unwrap();
+        let view = ChartViewState::default();
+        let first = client
+            .update(&view, (200.0, 200.0), &[key.clone()], 1.0)
+            .unwrap();
         let first_revision = first.revision;
-        let resized = client.update((201.0, 240.0), &[key], 1.0).unwrap();
+        let resized = client.update(&view, (201.0, 240.0), &[key], 1.0).unwrap();
 
         assert_eq!(resized.plot_size, (201.0, 240.0));
         assert_eq!(resized.revision, first_revision);
@@ -266,8 +360,11 @@ mod tests {
     #[test]
     fn height_only_resize_does_not_change_gpu_layout_revision() {
         let (mut client, key) = client();
-        let first = client.update((200.0, 200.0), &[key.clone()], 1.0).unwrap();
-        let resized = client.update((200.0, 240.0), &[key], 1.0).unwrap();
+        let view = ChartViewState::default();
+        let first = client
+            .update(&view, (200.0, 200.0), &[key.clone()], 1.0)
+            .unwrap();
+        let resized = client.update(&view, (200.0, 240.0), &[key], 1.0).unwrap();
 
         assert_eq!(resized.revision, first.revision);
         assert_eq!(resized.layout_revision, first.layout_revision);
@@ -276,7 +373,10 @@ mod tests {
     #[test]
     fn new_data_invalidates_cached_scene() {
         let (mut client, key) = client();
-        let first = client.update((400.0, 200.0), &[key.clone()], 1.0).unwrap();
+        let view = ChartViewState::default();
+        let first = client
+            .update(&view, (400.0, 200.0), &[key.clone()], 1.0)
+            .unwrap();
         let first_revision = first.revision;
 
         client
@@ -284,9 +384,71 @@ mod tests {
             .write()
             .append_batch(&[(key.clone(), vec![(2.0, 3.0f32)])])
             .unwrap();
-        let updated = client.update((400.0, 200.0), &[key], 2.0).unwrap();
+        let updated = client.update(&view, (400.0, 200.0), &[key], 2.0).unwrap();
 
         assert!(updated.revision > first_revision);
         assert_eq!(updated.series[0].raw[0].len(), 2);
+    }
+
+    #[test]
+    fn manual_view_queries_the_requested_time_window() {
+        let (mut client, key) = client();
+        let mut view = ChartViewState::default();
+        view.x = XView::Manual { lo: 0.5, hi: 1.5 };
+
+        let scene = client.update(&view, (400.0, 200.0), &[key], 10.0).unwrap();
+
+        assert_eq!(scene.x_range, (500.0, 1500.0));
+    }
+
+    #[test]
+    fn x_range_change_requeries_and_y_override_reuses_data() {
+        let (mut client, key) = client();
+        let metrics = BenchMetrics::shared();
+        client.metrics = Some(Arc::clone(&metrics));
+        let view = ChartViewState::default();
+        let first = client
+            .update(&view, (400.0, 200.0), &[key.clone()], 1.0)
+            .unwrap();
+
+        let mut manual_view = view.clone();
+        manual_view.x = XView::Manual { lo: 0.5, hi: 1.5 };
+        let x_changed = client
+            .update(&manual_view, (400.0, 200.0), &[key.clone()], 10.0)
+            .unwrap();
+        assert_ne!(x_changed.x_range, first.x_range);
+
+        manual_view.y.0.insert(key.clone(), (-10.0, 10.0));
+        let y_changed = client
+            .update(&manual_view, (400.0, 200.0), &[key.clone()], 10.0)
+            .unwrap();
+        assert_eq!(y_changed.y_range, (-10.0, 10.0));
+        assert!(y_changed.revision > x_changed.revision);
+
+        let config = BenchConfig {
+            series_count: 1,
+            rate_hz: 100.0,
+            duration: Some(Duration::from_secs(1)),
+            frame_limit: 300,
+        };
+        assert_eq!(metrics.report(3, config)["query"]["count"], 2);
+    }
+
+    #[test]
+    fn paused_view_pins_visible_range_and_resume_releases_it() {
+        let (mut client, key) = client();
+        let mut view = ChartViewState::default();
+        view.x = XView::Manual { lo: 0.0, hi: 1.0 };
+        view.paused = true;
+        let visible = [key.clone()];
+
+        client.sync_pause_pin(&view, &visible, 1.0);
+        let first_token = client.pinned_range.as_ref().unwrap().token;
+        client.sync_pause_pin(&view, &visible, 1.0);
+        assert_eq!(client.pinned_range.as_ref().unwrap().token, first_token);
+
+        view.paused = false;
+        client.sync_pause_pin(&view, &visible, 1.0);
+        assert!(client.pinned_range.is_none());
     }
 }

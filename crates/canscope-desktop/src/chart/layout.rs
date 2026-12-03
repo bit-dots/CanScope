@@ -1,3 +1,4 @@
+use canscope_app_core::{TimeFormat, format_axis_tick};
 use egui::{Align2, Rect, Ui};
 
 use crate::theme::{BORDER, TEXT_MUTED};
@@ -12,7 +13,13 @@ pub fn map_y(value: f64, range: (f64, f64), bottom: f32, height: f32) -> f32 {
     bottom - ((value - range.0) / span * height as f64) as f32
 }
 
-pub fn draw_grid(ui: &Ui, plot: Rect, x_range: (f64, f64), y_range: (f64, f64)) {
+pub fn draw_grid(
+    ui: &Ui,
+    plot: Rect,
+    x_range: (f64, f64),
+    y_range: (f64, f64),
+    time_format: TimeFormat,
+) {
     let grid = egui::Stroke::new(1.0, BORDER.gamma_multiply(0.55));
     for index in 0..=5 {
         let fraction = index as f32 / 5.0;
@@ -25,7 +32,7 @@ pub fn draw_grid(ui: &Ui, plot: Rect, x_range: (f64, f64), y_range: (f64, f64)) 
         ui.painter().text(
             egui::pos2(x, plot.bottom() + 4.0),
             Align2::CENTER_TOP,
-            format!("{:.1}s", seconds / 1000.0),
+            format_axis_tick(seconds / 1000.0, time_format, None),
             egui::FontId::monospace(10.0),
             TEXT_MUTED,
         );
