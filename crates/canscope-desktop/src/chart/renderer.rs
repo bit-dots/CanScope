@@ -24,6 +24,7 @@ pub struct LodInstance {
 pub struct ChartRenderer {
     instances: Arc<[LodInstance]>,
     revision: u64,
+    layout_revision: u64,
     target_format: wgpu::TextureFormat,
     metrics: Option<Arc<BenchMetrics>>,
 }
@@ -32,12 +33,14 @@ impl ChartRenderer {
     pub fn new(
         instances: Vec<LodInstance>,
         revision: u64,
+        layout_revision: u64,
         target_format: wgpu::TextureFormat,
         metrics: Option<Arc<BenchMetrics>>,
     ) -> Self {
         Self {
             instances: Arc::from(instances),
             revision,
+            layout_revision,
             target_format,
             metrics,
         }
@@ -50,6 +53,7 @@ struct ChartRendererResources {
     buffer_size: u64,
     instance_count: u32,
     revision: u64,
+    layout_revision: u64,
     target_format: wgpu::TextureFormat,
 }
 
@@ -75,7 +79,9 @@ impl egui_wgpu::CallbackTrait for ChartRenderer {
                 resources.target_format = self.target_format;
                 pipeline_created = true;
             }
-            if resources.revision != self.revision {
+            if resources.revision != self.revision
+                || resources.layout_revision != self.layout_revision
+            {
                 if required_capacity > resources.buffer_size {
                     resources.buffer = create_instance_buffer(device, required_capacity);
                     resources.buffer_size = required_capacity;
@@ -87,6 +93,7 @@ impl egui_wgpu::CallbackTrait for ChartRenderer {
                 }
                 resources.instance_count = self.instances.len() as u32;
                 resources.revision = self.revision;
+                resources.layout_revision = self.layout_revision;
             }
         } else {
             let buffer = create_instance_buffer(device, required_capacity);
@@ -100,6 +107,7 @@ impl egui_wgpu::CallbackTrait for ChartRenderer {
                 buffer_size: required_capacity,
                 instance_count: self.instances.len() as u32,
                 revision: self.revision,
+                layout_revision: self.layout_revision,
                 target_format: self.target_format,
             });
             pipeline_created = true;
