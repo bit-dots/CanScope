@@ -1,9 +1,12 @@
 use std::sync::Arc;
+use std::time::Instant;
 
 use bytemuck::{Pod, Zeroable};
 use egui::PaintCallbackInfo;
 use egui_wgpu::{CallbackResources, ScreenDescriptor};
 use wgpu::{CommandBuffer, CommandEncoder, Device, Queue, RenderPass};
+
+use crate::bench::BenchMetrics;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -22,6 +25,7 @@ pub struct ChartRenderer {
     instances: Arc<[LodInstance]>,
     revision: u64,
     target_format: wgpu::TextureFormat,
+    metrics: Option<Arc<BenchMetrics>>,
 }
 
 impl ChartRenderer {
@@ -29,11 +33,13 @@ impl ChartRenderer {
         instances: Vec<LodInstance>,
         revision: u64,
         target_format: wgpu::TextureFormat,
+        metrics: Option<Arc<BenchMetrics>>,
     ) -> Self {
         Self {
             instances: Arc::from(instances),
             revision,
             target_format,
+            metrics,
         }
     }
 }
@@ -56,6 +62,10 @@ impl egui_wgpu::CallbackTrait for ChartRenderer {
         _egui_encoder: &mut CommandEncoder,
         callback_resources: &mut CallbackResources,
     ) -> Vec<CommandBuffer> {
+        let started = self.metrics.as_ref().map(|_| Instant::now());
+        let mut pipeline_created = false;
+        let mut buffer_allocated = false;
+        let mut buffer_written = false;
         let required_size =
             (self.instances.len().max(1) * std::mem::size_of::<LodInstance>()) as u64;
         let required_capacity = required_size.next_power_of_two();
@@ -63,14 +73,17 @@ impl egui_wgpu::CallbackTrait for ChartRenderer {
             if resources.target_format != self.target_format {
                 resources.pipeline = create_pipeline(device, self.target_format);
                 resources.target_format = self.target_format;
+                pipeline_created = true;
             }
             if resources.revision != self.revision {
                 if required_capacity > resources.buffer_size {
                     resources.buffer = create_instance_buffer(device, required_capacity);
                     resources.buffer_size = required_capacity;
+                    buffer_allocated = true;
                 }
                 if !self.instances.is_empty() {
                     queue.write_buffer(&resources.buffer, 0, bytemuck::cast_slice(&self.instances));
+                    buffer_written = true;
                 }
                 resources.instance_count = self.instances.len() as u32;
                 resources.revision = self.revision;
@@ -79,6 +92,7 @@ impl egui_wgpu::CallbackTrait for ChartRenderer {
             let buffer = create_instance_buffer(device, required_capacity);
             if !self.instances.is_empty() {
                 queue.write_buffer(&buffer, 0, bytemuck::cast_slice(&self.instances));
+                buffer_written = true;
             }
             callback_resources.insert(ChartRendererResources {
                 pipeline: create_pipeline(device, self.target_format),
@@ -88,6 +102,14 @@ impl egui_wgpu::CallbackTrait for ChartRenderer {
                 revision: self.revision,
                 target_format: self.target_format,
             });
+            pipeline_created = true;
+            buffer_allocated = true;
+        }
+        if let Some(metrics) = &self.metrics {
+            metrics.record_gpu_resource_changes(pipeline_created, buffer_allocated, buffer_written);
+        }
+        if let (Some(metrics), Some(started)) = (&self.metrics, started) {
+            metrics.record_prepare(started.elapsed());
         }
         Vec::new()
     }
@@ -98,22 +120,25 @@ impl egui_wgpu::CallbackTrait for ChartRenderer {
         render_pass: &mut RenderPass<'static>,
         callback_resources: &CallbackResources,
     ) {
+        let started = self.metrics.as_ref().map(|_| Instant::now());
         if let Some(resources) = callback_resources.get::<ChartRendererResources>() {
-            if resources.instance_count == 0 {
-                return;
+            if resources.instance_count > 0 {
+                let rect = info.viewport_in_pixels();
+                render_pass.set_viewport(
+                    rect.left_px as f32,
+                    rect.top_px as f32,
+                    rect.width_px as f32,
+                    rect.height_px as f32,
+                    0.0,
+                    1.0,
+                );
+                render_pass.set_pipeline(&resources.pipeline);
+                render_pass.set_vertex_buffer(0, resources.buffer.slice(..));
+                render_pass.draw(0..6, 0..resources.instance_count);
             }
-            let rect = info.viewport_in_pixels();
-            render_pass.set_viewport(
-                rect.left_px as f32,
-                rect.top_px as f32,
-                rect.width_px as f32,
-                rect.height_px as f32,
-                0.0,
-                1.0,
-            );
-            render_pass.set_pipeline(&resources.pipeline);
-            render_pass.set_vertex_buffer(0, resources.buffer.slice(..));
-            render_pass.draw(0..6, 0..resources.instance_count);
+        }
+        if let (Some(metrics), Some(started)) = (&self.metrics, started) {
+            metrics.record_paint(started.elapsed());
         }
     }
 }

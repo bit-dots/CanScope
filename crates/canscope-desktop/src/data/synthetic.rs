@@ -16,7 +16,26 @@ pub struct SyntheticRuntime {
 }
 
 impl SyntheticRuntime {
-    pub fn start(series_count: usize, rate_hz: f64) -> Self {
+    pub fn start_with_context(
+        series_count: usize,
+        rate_hz: f64,
+        history_seconds: f64,
+        repaint_context: egui::Context,
+    ) -> Self {
+        Self::start_inner(
+            series_count,
+            rate_hz,
+            history_seconds,
+            Some(repaint_context),
+        )
+    }
+
+    fn start_inner(
+        series_count: usize,
+        rate_hz: f64,
+        history_seconds: f64,
+        repaint_context: Option<egui::Context>,
+    ) -> Self {
         let store = Arc::new(RwLock::new(ChartDataStore::new(MemoryBudget::with_limit(
             512 * 1024 * 1024,
         ))));
@@ -43,10 +62,35 @@ impl SyntheticRuntime {
             });
         }
 
+        let history_samples = (history_seconds.max(0.0) * rate_hz.max(1.0)).ceil() as usize;
+        if history_samples > 0 {
+            let interval_secs = 1.0 / rate_hz.max(1.0);
+            let batch: Vec<_> = signals
+                .iter()
+                .enumerate()
+                .map(|(index, signal)| {
+                    let phase = index as f64 * 0.37;
+                    let samples = (0..history_samples)
+                        .map(|tick| {
+                            let timestamp = tick as f64 * interval_secs;
+                            let value = (timestamp * (0.7 + index as f64 * 0.03) + phase).sin()
+                                * 3.2
+                                + ((tick as f64 * 0.17 + index as f64).sin()) * 0.18;
+                            (timestamp, value as f32)
+                        })
+                        .collect();
+                    (signal.key.clone(), samples)
+                })
+                .collect();
+            store.write().append_batch(&batch).unwrap();
+        }
+
         let stop = Arc::new(AtomicBool::new(false));
         let thread_stop = Arc::clone(&stop);
         let thread_store = Arc::clone(&store);
-        let latest_timestamp = Arc::new(AtomicU64::new(0.0f64.to_bits()));
+        let latest_timestamp = Arc::new(AtomicU64::new(
+            (history_samples.saturating_sub(1) as f64 / rate_hz.max(1.0)).to_bits(),
+        ));
         let thread_latest_timestamp = Arc::clone(&latest_timestamp);
         let thread_signals = signals.clone();
         let interval = Duration::from_secs_f64(1.0 / rate_hz.max(1.0));
@@ -54,8 +98,7 @@ impl SyntheticRuntime {
             let started = Instant::now();
             let mut tick = 0u64;
             while !thread_stop.load(Ordering::Acquire) {
-                let elapsed = started.elapsed().as_secs_f64();
-                thread_latest_timestamp.store(elapsed.to_bits(), Ordering::Release);
+                let elapsed = history_seconds.max(0.0) + started.elapsed().as_secs_f64();
                 let mut batch = Vec::with_capacity(thread_signals.len());
                 for (index, signal) in thread_signals.iter().enumerate() {
                     let phase = index as f64 * 0.37;
@@ -64,6 +107,10 @@ impl SyntheticRuntime {
                     batch.push((signal.key.clone(), vec![(elapsed, value as f32)]));
                 }
                 thread_store.write().append_batch(&batch).unwrap();
+                thread_latest_timestamp.store(elapsed.to_bits(), Ordering::Release);
+                if let Some(context) = &repaint_context {
+                    context.request_repaint();
+                }
                 tick = tick.saturating_add(1);
                 thread::sleep(interval);
             }
@@ -128,7 +175,7 @@ mod tests {
 
     #[test]
     fn synthetic_registers_requested_signal_count() {
-        let runtime = SyntheticRuntime::start(8, 100.0);
+        let runtime = SyntheticRuntime::start_inner(8, 100.0, 0.0, None);
         assert_eq!(runtime.signals.len(), 8);
         assert_eq!(runtime.store.read().session_info().series_count, 8);
     }
@@ -138,5 +185,31 @@ mod tests {
         let first = signal_color(0);
         let second = signal_color(1);
         assert_ne!(first, second);
+    }
+
+    #[test]
+    fn synthetic_history_preloads_requested_sample_count() {
+        let runtime = SyntheticRuntime::start_inner(2, 10.0, 3.0, None);
+        assert!(runtime.store.read().session_info().total_samples >= 60);
+        assert!(runtime.latest_timestamp() >= 2.9);
+    }
+
+    #[test]
+    fn synthetic_batches_request_ui_repaint() {
+        let context = egui::Context::default();
+        let requests = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let callback_requests = Arc::clone(&requests);
+        context.set_request_repaint_callback(move |_| {
+            callback_requests.fetch_add(1, Ordering::Relaxed);
+        });
+
+        let runtime = SyntheticRuntime::start_with_context(1, 100.0, 0.0, context);
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while requests.load(Ordering::Relaxed) == 0 && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(5));
+        }
+
+        drop(runtime);
+        assert!(requests.load(Ordering::Relaxed) > 0);
     }
 }

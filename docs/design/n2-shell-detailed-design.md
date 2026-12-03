@@ -367,7 +367,7 @@ pub struct ChartScene {
 
 - 线程 `synthetic`：按 100Hz 生成 N 条信号（默认 8；性能模式可 100）：
   - 正弦 + 噪声 + 不同相位/幅值；
-  - 每 10ms 批量 `append_batch`（写锁）；
+  - 每 10ms 批量 `append_batch`（写锁），提交后请求 egui 重绘以唤醒空闲窗口；
 - 信号元数据注册到 `ChartDataStore` 与 `app-core`（名称/单位/颜色/范围）；
 - 配置：环境变量或 CLI：`CANSCOPE_BENCH_SERIES`、`CANSCOPE_BENCH_RATE`、`CANSCOPE_BENCH_SECONDS`；
 - 退出时停止线程（JoinHandle + AtomicBool）。
@@ -414,6 +414,8 @@ pub struct ChartScene {
   - update/prepare/paint p50/p95；
   - 查询次数与耗时；
   - 退出码 0。
+- `CANSCOPE_BENCH_SECONDS` 可在 `--bench` 模式下覆盖默认 300 帧停止条件；未设置时固定运行 300 帧。
+- 基准建议使用 `cargo run --release -p canscope-desktop -- --bench`；启动时预填 60 秒合成历史，确保覆盖 LOD/WGPU 路径。
 - 验收指标：
   - 单图表 update + prepare + paint p95 ≤ 8ms（目标 ≤ 11ms 帧预算）；
   - prepare 只在数据/视图变化时发生（纯 resize 不重查）；

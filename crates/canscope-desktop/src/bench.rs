@@ -1,0 +1,325 @@
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+#[derive(Clone, Copy, Debug)]
+pub struct BenchConfig {
+    pub series_count: usize,
+    pub rate_hz: f64,
+    pub duration: Option<Duration>,
+    pub frame_limit: usize,
+}
+
+impl BenchConfig {
+    pub fn from_args_and_env() -> Result<Option<Self>, String> {
+        let bench = std::env::args().any(|arg| arg == "--bench");
+        let default_series_count = if bench { 100 } else { 8 };
+        let series_count = parse_env("CANSCOPE_BENCH_SERIES", default_series_count)?.clamp(1, 100);
+        let rate_hz = parse_env("CANSCOPE_BENCH_RATE", 100.0f64)?;
+        if !rate_hz.is_finite() || rate_hz <= 0.0 {
+            return Err("CANSCOPE_BENCH_RATE must be a finite positive number".to_string());
+        }
+        if rate_hz > 1000.0 {
+            return Err("CANSCOPE_BENCH_RATE must not exceed 1000".to_string());
+        }
+        let duration = if bench {
+            match std::env::var("CANSCOPE_BENCH_SECONDS") {
+                Ok(value) => {
+                    let seconds = value
+                        .parse::<f64>()
+                        .map_err(|_| "CANSCOPE_BENCH_SECONDS must be a number".to_string())?;
+                    if !seconds.is_finite() || seconds <= 0.0 {
+                        return Err(
+                            "CANSCOPE_BENCH_SECONDS must be a finite positive number".to_string()
+                        );
+                    }
+                    Some(Duration::try_from_secs_f64(seconds).map_err(|_| {
+                        "CANSCOPE_BENCH_SECONDS is outside the supported duration".to_string()
+                    })?)
+                }
+                Err(std::env::VarError::NotPresent) => None,
+                Err(error) => {
+                    return Err(format!("failed to read CANSCOPE_BENCH_SECONDS: {error}"));
+                }
+            }
+        } else {
+            None
+        };
+
+        Ok(bench.then_some(Self {
+            series_count,
+            rate_hz,
+            duration,
+            frame_limit: 300,
+        }))
+    }
+}
+
+fn parse_env<T>(name: &str, default: T) -> Result<T, String>
+where
+    T: std::str::FromStr,
+{
+    match std::env::var(name) {
+        Ok(value) => value
+            .parse()
+            .map_err(|_| format!("{name} has an invalid value")),
+        Err(std::env::VarError::NotPresent) => Ok(default),
+        Err(error) => Err(format!("failed to read {name}: {error}")),
+    }
+}
+
+#[derive(Default)]
+struct Samples {
+    frames: Vec<FrameSamples>,
+    query_ms: Vec<f64>,
+    query_count: u64,
+    pipeline_builds: u64,
+    instance_buffer_allocations: u64,
+    instance_buffer_writes: u64,
+}
+
+#[derive(Default)]
+struct FrameSamples {
+    update_ms: Option<f64>,
+    prepare_ms: Option<f64>,
+    paint_ms: Option<f64>,
+}
+
+#[derive(Default)]
+pub struct BenchMetrics {
+    samples: Mutex<Samples>,
+    current_frame: AtomicUsize,
+}
+
+impl BenchMetrics {
+    pub fn shared() -> Arc<Self> {
+        Arc::new(Self::default())
+    }
+
+    pub fn record_update(&self, frame_index: usize, elapsed: Duration) {
+        let mut samples = self
+            .samples
+            .lock()
+            .expect("benchmark metrics lock poisoned");
+        samples
+            .frames
+            .resize_with(frame_index + 1, FrameSamples::default);
+        samples.frames[frame_index].update_ms = Some(elapsed.as_secs_f64() * 1000.0);
+        self.current_frame.store(frame_index, Ordering::Release);
+    }
+
+    pub fn record_prepare(&self, elapsed: Duration) {
+        let mut samples = self
+            .samples
+            .lock()
+            .expect("benchmark metrics lock poisoned");
+        if let Some(frame) = samples
+            .frames
+            .get_mut(self.current_frame.load(Ordering::Acquire))
+        {
+            frame.prepare_ms = Some(elapsed.as_secs_f64() * 1000.0);
+        }
+    }
+
+    pub fn record_paint(&self, elapsed: Duration) {
+        let mut samples = self
+            .samples
+            .lock()
+            .expect("benchmark metrics lock poisoned");
+        if let Some(frame) = samples
+            .frames
+            .get_mut(self.current_frame.load(Ordering::Acquire))
+        {
+            frame.paint_ms = Some(elapsed.as_secs_f64() * 1000.0);
+        }
+    }
+
+    pub fn record_query(&self, elapsed: Duration) {
+        let mut samples = self
+            .samples
+            .lock()
+            .expect("benchmark metrics lock poisoned");
+        samples.query_count = samples.query_count.saturating_add(1);
+        samples.query_ms.push(elapsed.as_secs_f64() * 1000.0);
+    }
+
+    pub fn record_gpu_resource_changes(&self, pipeline: bool, allocation: bool, write: bool) {
+        let mut samples = self
+            .samples
+            .lock()
+            .expect("benchmark metrics lock poisoned");
+        samples.pipeline_builds += u64::from(pipeline);
+        samples.instance_buffer_allocations += u64::from(allocation);
+        samples.instance_buffer_writes += u64::from(write);
+    }
+
+    pub fn report(&self, frames: usize, config: BenchConfig) -> serde_json::Value {
+        let samples = self
+            .samples
+            .lock()
+            .expect("benchmark metrics lock poisoned");
+        let query_total_ms: f64 = samples.query_ms.iter().sum();
+        let updates: Vec<_> = samples
+            .frames
+            .iter()
+            .filter_map(|frame| frame.update_ms)
+            .collect();
+        let prepares: Vec<_> = samples
+            .frames
+            .iter()
+            .filter_map(|frame| frame.prepare_ms)
+            .collect();
+        let paints: Vec<_> = samples
+            .frames
+            .iter()
+            .filter_map(|frame| frame.paint_ms)
+            .collect();
+        let frame_totals: Vec<_> = samples
+            .frames
+            .iter()
+            .filter_map(|frame| Some(frame.update_ms? + frame.prepare_ms? + frame.paint_ms?))
+            .collect();
+        serde_json::json!({
+            "frames": frames,
+            "series": config.series_count,
+            "rate_hz": config.rate_hz,
+            "update_ms": distribution(&updates),
+            "prepare_ms": distribution(&prepares),
+            "paint_ms": distribution(&paints),
+            "frame_total_ms": distribution(&frame_totals),
+            "frame_total_samples": frame_totals.len(),
+            "prepare_samples": prepares.len(),
+            "paint_samples": paints.len(),
+            "gpu_resources": {
+                "pipeline_builds": samples.pipeline_builds,
+                "instance_buffer_allocations": samples.instance_buffer_allocations,
+                "instance_buffer_writes": samples.instance_buffer_writes,
+            },
+            "query": {
+                "count": samples.query_count,
+                "total_ms": query_total_ms,
+                "p50_ms": percentile(&samples.query_ms, 0.50),
+                "p95_ms": percentile(&samples.query_ms, 0.95),
+            },
+            "exit_code": 0,
+        })
+    }
+}
+
+pub struct BenchRun {
+    pub config: BenchConfig,
+    pub metrics: Arc<BenchMetrics>,
+    started: Option<Instant>,
+    frames: usize,
+    reported: bool,
+}
+
+impl BenchRun {
+    pub fn new(config: BenchConfig) -> Self {
+        Self {
+            config,
+            metrics: BenchMetrics::shared(),
+            started: None,
+            frames: 0,
+            reported: false,
+        }
+    }
+
+    pub fn complete(&self) -> bool {
+        self.config
+            .duration
+            .zip(self.started)
+            .is_some_and(|(duration, started)| started.elapsed() >= duration)
+            || (self.config.duration.is_none() && self.frames >= self.config.frame_limit)
+    }
+
+    pub fn record_frame(&mut self, elapsed: Duration) {
+        self.started.get_or_insert_with(Instant::now);
+        self.metrics.record_update(self.frames, elapsed);
+        self.frames = self.frames.saturating_add(1);
+    }
+
+    pub fn report(&self) -> serde_json::Value {
+        self.metrics.report(self.frames, self.config)
+    }
+
+    pub fn take_report(&mut self) -> Option<serde_json::Value> {
+        if self.reported {
+            return None;
+        }
+        self.reported = true;
+        Some(self.report())
+    }
+}
+
+fn distribution(values: &[f64]) -> serde_json::Value {
+    serde_json::json!({
+        "p50": percentile(values, 0.50),
+        "p95": percentile(values, 0.95),
+    })
+}
+
+fn percentile(values: &[f64], quantile: f64) -> f64 {
+    if values.is_empty() {
+        return 0.0;
+    }
+    let mut sorted = values.to_vec();
+    sorted.sort_by(f64::total_cmp);
+    let index = (sorted.len() as f64 * quantile).ceil() as usize - 1;
+    sorted[index.min(sorted.len() - 1)]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn percentile_uses_nearest_rank_for_small_samples() {
+        assert_eq!(percentile(&[4.0, 1.0, 3.0, 2.0], 0.50), 2.0);
+        assert_eq!(percentile(&[4.0, 1.0, 3.0, 2.0], 0.95), 4.0);
+        assert_eq!(percentile(&[], 0.95), 0.0);
+    }
+
+    #[test]
+    fn report_contains_frame_and_query_statistics() {
+        let config = BenchConfig {
+            series_count: 100,
+            rate_hz: 100.0,
+            duration: None,
+            frame_limit: 300,
+        };
+        let metrics = BenchMetrics::default();
+        metrics.record_update(0, Duration::from_millis(2));
+        metrics.record_prepare(Duration::from_micros(500));
+        metrics.record_paint(Duration::from_micros(250));
+        metrics.record_query(Duration::from_micros(500));
+
+        let report = metrics.report(1, config);
+        assert_eq!(report["frames"], 1);
+        assert_eq!(report["update_ms"]["p50"], 2.0);
+        assert_eq!(report["frame_total_ms"]["p50"], 2.75);
+        assert_eq!(report["frame_total_samples"], 1);
+        assert_eq!(report["query"]["count"], 1);
+        assert_eq!(report["query"]["total_ms"], 0.5);
+        assert_eq!(report["gpu_resources"]["pipeline_builds"], 0);
+        assert_eq!(report["exit_code"], 0);
+    }
+
+    #[test]
+    fn default_benchmark_stops_after_frame_limit() {
+        let mut run = BenchRun::new(BenchConfig {
+            series_count: 100,
+            rate_hz: 100.0,
+            duration: None,
+            frame_limit: 300,
+        });
+        assert!(!run.complete());
+        for _ in 0..300 {
+            run.record_frame(Duration::ZERO);
+        }
+        assert!(run.complete());
+        assert_eq!(run.report()["frames"], 300);
+        assert!(run.take_report().is_some());
+        assert!(run.take_report().is_none());
+    }
+}
