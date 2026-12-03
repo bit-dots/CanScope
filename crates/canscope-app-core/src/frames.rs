@@ -24,8 +24,8 @@ pub enum FrameDirection {
 #[serde(rename_all = "kebab-case")]
 pub enum FrameTimeFormat {
     #[default]
-    RelativeSeconds,
-    RelativeDays,
+    RelativeToStart,
+    RelativeToPrev,
     Absolute,
 }
 
@@ -134,15 +134,19 @@ pub fn matches_frame_filter(
 
 pub fn format_frame_time(
     timestamp: f64,
+    previous_timestamp: Option<f64>,
     origin: f64,
     format: FrameTimeFormat,
     start_time: Option<&str>,
 ) -> String {
-    let relative = (timestamp - origin).max(0.0);
     match format {
-        FrameTimeFormat::RelativeSeconds => format!("{relative:.3}s"),
-        FrameTimeFormat::RelativeDays => format!("{:.6}d", relative / 86_400.0),
+        FrameTimeFormat::RelativeToStart => format!("{:.6}", timestamp - origin),
+        FrameTimeFormat::RelativeToPrev => format!(
+            "{:.6}",
+            previous_timestamp.map_or(0.0, |previous| timestamp - previous)
+        ),
         FrameTimeFormat::Absolute => {
+            let relative = (timestamp - origin).max(0.0);
             if let Some(start_time) = start_time {
                 format!("{start_time} +{relative:.3}s")
             } else {
@@ -203,8 +207,36 @@ mod tests {
     #[test]
     fn absolute_time_without_start_time_uses_clock_format() {
         assert_eq!(
-            format_frame_time(3661.25, 0.0, FrameTimeFormat::Absolute, None),
+            format_frame_time(3661.25, None, 0.0, FrameTimeFormat::Absolute, None),
             "01:01:01.250"
+        );
+    }
+
+    #[test]
+    fn relative_frame_time_formats_use_start_and_previous_timestamps() {
+        assert_eq!(
+            format_frame_time(1.5, None, 1.0, FrameTimeFormat::RelativeToStart, None),
+            "0.500000"
+        );
+        assert_eq!(
+            format_frame_time(1.5, Some(1.25), 1.0, FrameTimeFormat::RelativeToPrev, None),
+            "0.250000"
+        );
+        assert_eq!(
+            format_frame_time(1.5, None, 1.0, FrameTimeFormat::RelativeToPrev, None),
+            "0.000000"
+        );
+    }
+
+    #[test]
+    fn frame_time_format_uses_legacy_serde_names() {
+        assert_eq!(
+            serde_json::to_string(&FrameTimeFormat::RelativeToStart).unwrap(),
+            "\"relative-to-start\""
+        );
+        assert_eq!(
+            serde_json::from_str::<FrameTimeFormat>("\"relative-to-prev\"").unwrap(),
+            FrameTimeFormat::RelativeToPrev
         );
     }
 }

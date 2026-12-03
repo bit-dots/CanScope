@@ -19,7 +19,7 @@ pub enum FrameColumn {
 #[serde(default, rename_all = "camelCase")]
 pub struct FrameSettings {
     pub visible_columns: Vec<FrameColumn>,
-    pub time_format: String,
+    pub time_format: crate::FrameTimeFormat,
     pub can_id_format: String,
     pub auto_scroll: bool,
     pub monitor_refresh_rate: u8,
@@ -40,7 +40,7 @@ impl Default for FrameSettings {
                 FrameColumn::Data,
                 FrameColumn::Signals,
             ],
-            time_format: "relative-to-start".into(),
+            time_format: crate::FrameTimeFormat::default(),
             can_id_format: "0x".into(),
             auto_scroll: true,
             monitor_refresh_rate: 10,
@@ -115,7 +115,21 @@ mod tests {
     fn missing_settings_fields_use_defaults() {
         let settings = AppSettings::from_json("{}").unwrap();
         assert_eq!(settings.frame.monitor_refresh_rate, 10);
+        assert_eq!(
+            settings.frame.time_format,
+            crate::FrameTimeFormat::RelativeToStart
+        );
         assert!(!settings.restore_last_project_on_startup);
         assert!(settings.chart.grid_enabled);
+    }
+
+    #[test]
+    fn frame_time_format_deserializes_from_settings() {
+        let settings =
+            AppSettings::from_json(r#"{"frame":{"timeFormat":"relative-to-prev"}}"#).unwrap();
+        assert_eq!(
+            settings.frame.time_format,
+            crate::FrameTimeFormat::RelativeToPrev
+        );
     }
 }
