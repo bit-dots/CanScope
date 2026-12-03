@@ -20,6 +20,7 @@ pub struct SessionRuntime {
     driver: PlaybackDriver,
     signals: Vec<ChartSignalRef>,
     pending_index: Option<PendingIndex>,
+    last_appended_timestamp: Option<f64>,
 }
 
 struct PendingIndex {
@@ -49,6 +50,7 @@ impl Default for SessionRuntime {
             driver: PlaybackDriver::default(),
             signals: Vec::new(),
             pending_index: None,
+            last_appended_timestamp: None,
         }
     }
 }
@@ -175,6 +177,7 @@ impl SessionRuntime {
         if self.driver.session.playback.state == canscope_app_core::PlaybackStatus::Stopped {
             self.store.read().clear();
             self.register_selected_signals()?;
+            self.last_appended_timestamp = None;
         }
         self.driver.play()?;
         Ok(())
@@ -185,6 +188,7 @@ impl SessionRuntime {
         self.driver.seek_to(timestamp)?;
         self.store.read().clear();
         self.register_selected_signals()?;
+        self.last_appended_timestamp = None;
         Ok(())
     }
 
@@ -194,12 +198,27 @@ impl SessionRuntime {
         Ok(tick)
     }
 
-    fn append_decoded(&self, tick: &PlaybackTick) -> Result<(), SessionRuntimeError> {
+    fn append_decoded(&mut self, tick: &PlaybackTick) -> Result<(), SessionRuntimeError> {
         if tick.decoded.is_empty() {
             return Ok(());
         }
+        let rollback_start = tick
+            .decoded
+            .windows(2)
+            .rposition(|pair| pair[1].timestamp < pair[0].timestamp)
+            .map_or(0, |index| index + 1);
+        let decoded = &tick.decoded[rollback_start..];
+        if rollback_start > 0
+            || self
+                .last_appended_timestamp
+                .is_some_and(|last| decoded[0].timestamp < last)
+        {
+            self.store.read().clear();
+            self.register_selected_signals()?;
+            self.last_appended_timestamp = None;
+        }
         let mut grouped: BTreeMap<SeriesKey, Vec<(f64, f32)>> = BTreeMap::new();
-        for sample in &tick.decoded {
+        for sample in decoded {
             grouped
                 .entry(sample.key.clone())
                 .or_default()
@@ -207,6 +226,7 @@ impl SessionRuntime {
         }
         let batch = grouped.into_iter().collect::<Vec<_>>();
         self.store.read().append_batch(&batch)?;
+        self.last_appended_timestamp = decoded.last().map(|sample| sample.timestamp);
         Ok(())
     }
 
@@ -234,8 +254,10 @@ mod tests {
 
     #[test]
     fn asc_playback_decodes_selected_dbc_signal_into_chartdata() {
-        let test_dir =
-            std::env::temp_dir().join(format!("canscope_session_runtime_{}", std::process::id()));
+        let test_dir = std::env::temp_dir().join(format!(
+            "canscope_session_runtime_{}_asc_decode",
+            std::process::id()
+        ));
         fs::create_dir_all(&test_dir).unwrap();
         let asc_path = test_dir.join("trace.asc");
         let dbc_path = test_dir.join("engine.dbc");
@@ -300,6 +322,78 @@ mod tests {
         let replayed = runtime.tick(Instant::now()).unwrap();
         assert_eq!(replayed.decoded.len(), 1);
         assert_eq!(runtime.store.read().session_info().total_samples, 1);
+        drop(runtime);
+        fs::remove_dir_all(test_dir).unwrap();
+    }
+
+    #[test]
+    fn loop_wrap_clears_chartdata_before_appending_restarted_timestamps() {
+        let test_dir = std::env::temp_dir().join(format!(
+            "canscope_session_runtime_{}_loop",
+            std::process::id()
+        ));
+        fs::create_dir_all(&test_dir).unwrap();
+        let asc_path = test_dir.join("trace.asc");
+        let dbc_path = test_dir.join("engine.dbc");
+        let cache_dir = test_dir.join("cache");
+        fs::write(
+            &asc_path,
+            "date Wed Dec 31 00:00:00 2025\nbase hex  timestamps absolute\ninternal events logged\nBegin Triggerblock Wed Dec 31 00:00:00 2025\n   0.000000 1  100             Rx   d 1 2A\n   0.010000 1  100             Rx   d 1 2B\n   0.020000 1  100             Rx   d 1 2C\nEnd Triggerblock\n",
+        )
+        .unwrap();
+        fs::write(
+            &dbc_path,
+            "BO_ 256 Engine: 1 ECU\n SG_ Speed : 0|8@1+ (1,0) [0|255] \"km/h\" ECU\n",
+        )
+        .unwrap();
+        let key = SeriesKey {
+            bus_id: 0,
+            can_id: 0x100,
+            is_extended: false,
+            signal_name: "Speed".into(),
+        };
+        let mut runtime = SessionRuntime::default();
+        runtime.begin_add_asc(&asc_path, &cache_dir);
+        let deadline = Instant::now() + std::time::Duration::from_secs(2);
+        loop {
+            if runtime.poll_index_task().unwrap() {
+                break;
+            }
+            assert!(Instant::now() < deadline, "ASC indexing timed out");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        runtime.import_dbc(&dbc_path).unwrap();
+        runtime.bind_dbc(0, true, vec![dbc_path.clone()]).unwrap();
+        runtime
+            .set_signals(vec![ChartSignalRef {
+                key: key.clone(),
+                name: "Speed".into(),
+                unit: "km/h".into(),
+                color: [255, 0, 0, 255],
+            }])
+            .unwrap();
+        runtime.driver.set_loop(true);
+        runtime.play().unwrap();
+
+        let start = Instant::now();
+        let initial = runtime.tick(start).unwrap();
+        let wrapped = runtime
+            .tick(start + std::time::Duration::from_millis(100))
+            .unwrap();
+
+        assert_eq!(initial.decoded.len(), 1);
+        assert_eq!(wrapped.decoded.first().unwrap().timestamp, 0.01);
+        assert_eq!(wrapped.decoded.last().unwrap().timestamp, 0.0);
+        assert_eq!(runtime.store.read().session_info().total_samples, 1);
+        assert_eq!(
+            runtime
+                .store
+                .read()
+                .value_at(&key, 0.0, canscope_chartdata::Direction::Nearest)
+                .unwrap()
+                .timestamp,
+            0.0
+        );
         drop(runtime);
         fs::remove_dir_all(test_dir).unwrap();
     }
