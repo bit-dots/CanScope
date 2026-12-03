@@ -4,6 +4,7 @@ use crate::data::client::ChartDataClient;
 use crate::data::session_runtime::SessionRuntime;
 use crate::theme::{BG_SECONDARY, BG_TERTIARY, BORDER, TEXT_PRIMARY};
 use crate::ui::frame_table::FrameTableState;
+use crate::ui::playback::PlaybackPanelState;
 use canscope_app_core::{AppState, Event, PanelKind, PanelRect};
 use egui::{Align2, Area, Id, Pos2, Sense, Ui};
 
@@ -19,6 +20,7 @@ pub fn render(
     chart_client: &mut ChartDataClient,
     session: &SessionRuntime,
     frame_table_state: &mut FrameTableState,
+    playback_panel_state: &mut PlaybackPanelState,
     latest: f64,
     target_format: TextureFormat,
 ) -> Vec<Event> {
@@ -81,8 +83,9 @@ pub fn render(
     let loop_scope = session.loop_scope();
     let dbc_resources = session.dbc_resources();
     let channel_bindings = session.channel_bindings();
-    let time_origin = state.session.source_meta.time_origin;
+    let playlist_entries = session.playlist_entries();
     let start_time = state.session.source_meta.start_time.clone();
+    let source_query_revision = session.source_query_revision();
 
     for (index, panel) in z_ordered.into_iter().enumerate() {
         if !panel.visible {
@@ -266,18 +269,21 @@ pub fn render(
                                 ui,
                                 frame_table_state,
                                 session.frame_log(),
-                                time_origin,
+                                session,
+                                source_query_revision,
                                 start_time.as_deref(),
                             ),
                             PanelKind::Playback => {
                                 events.extend(crate::ui::playback::render(
                                     ui,
                                     state,
+                                    playback_panel_state,
                                     &playback_snapshot,
                                     playback_mode,
                                     loop_scope,
                                     &dbc_resources,
                                     &channel_bindings,
+                                    &playlist_entries,
                                 ));
                             }
                             _ => {

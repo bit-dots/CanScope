@@ -238,11 +238,7 @@ mod tests {
 
     fn write_temp_dbc(name: &str, content: &str) -> String {
         let dir = std::env::temp_dir();
-        let path = dir.join(format!(
-            "canscope_test_{}_{}.dbc",
-            std::process::id(),
-            name
-        ));
+        let path = dir.join(format!("canscope_test_{}_{}.dbc", std::process::id(), name));
         std::fs::write(&path, content).unwrap();
         path.to_string_lossy().to_string()
     }
@@ -624,10 +620,7 @@ CM_ SG_ 256 Value "Bluetooth key count";
         let dbc = parse_dbc(&write_temp_dbc("signal_comment", dbc_content)).unwrap();
         let signals = dbc.decode_frame(&make_frame(256, &[2])).unwrap();
 
-        assert_eq!(
-            signals[0].comment.as_deref(),
-            Some("Bluetooth key count")
-        );
+        assert_eq!(signals[0].comment.as_deref(), Some("Bluetooth key count"));
     }
 
     #[test]
@@ -674,7 +667,10 @@ BO_ 256 MuxMsg: 8 BCM
         assert!(names.contains(&"MuxSel"));
         assert!(names.contains(&"ValA"));
         assert!(!names.contains(&"ValB"));
-        assert_eq!(signals.iter().find(|s| s.name == "ValA").unwrap().raw_value, 0x03);
+        assert_eq!(
+            signals.iter().find(|s| s.name == "ValA").unwrap().raw_value,
+            0x03
+        );
 
         let frame_mux1 = make_frame(256, &[0x41, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]);
         let signals = dbc.decode_frame(&frame_mux1).unwrap();

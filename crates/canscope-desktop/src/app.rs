@@ -4,6 +4,7 @@ use canscope_app_core::{
 };
 use eframe::{App, CreationContext, Frame};
 use std::sync::Arc;
+use std::sync::mpsc::{Receiver, Sender, TryRecvError};
 use std::time::Instant;
 use std::{collections::VecDeque, ffi::OsString, path::PathBuf, time::Duration};
 use wgpu::TextureFormat;
@@ -13,6 +14,7 @@ use crate::data::client::ChartDataClient;
 use crate::data::session_runtime::SessionRuntime;
 use crate::data::synthetic::SyntheticRuntime;
 use crate::ui::frame_table::FrameTableState;
+use crate::ui::playback::PlaybackPanelState;
 use crate::{config, fonts, theme, ui};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -50,6 +52,10 @@ pub struct CanScopeApp {
     bench: Option<BenchRun>,
     startup_traces: VecDeque<PathBuf>,
     frame_table_state: FrameTableState,
+    playback_panel_state: PlaybackPanelState,
+    egui_ctx: egui::Context,
+    file_dialog_sender: Sender<Result<Vec<PathBuf>, String>>,
+    file_dialog_receiver: Receiver<Result<Vec<PathBuf>, String>>,
 }
 
 impl CanScopeApp {
@@ -153,6 +159,7 @@ impl CanScopeApp {
             .as_ref()
             .expect("CanScope requires the WGPU renderer")
             .target_format;
+        let (file_dialog_sender, file_dialog_receiver) = std::sync::mpsc::channel();
         Self {
             state,
             synthetic,
@@ -162,12 +169,17 @@ impl CanScopeApp {
             bench,
             startup_traces,
             frame_table_state: FrameTableState::default(),
+            playback_panel_state: PlaybackPanelState::default(),
+            egui_ctx: cc.egui_ctx.clone(),
+            file_dialog_sender,
+            file_dialog_receiver,
         }
     }
 }
 
 impl App for CanScopeApp {
     fn ui(&mut self, root: &mut egui::Ui, frame: &mut Frame) {
+        self.poll_file_dialog_results();
         if let Some(bench) = &self.bench
             && bench.complete()
         {
@@ -267,6 +279,7 @@ impl App for CanScopeApp {
             &mut self.chart_client,
             &self.session,
             &mut self.frame_table_state,
+            &mut self.playback_panel_state,
             latest,
             self.target_format,
         ));
@@ -294,6 +307,56 @@ impl App for CanScopeApp {
 }
 
 impl CanScopeApp {
+    fn open_trace_file_dialog(&self) {
+        let sender = self.file_dialog_sender.clone();
+        let ctx = self.egui_ctx.clone();
+        std::thread::spawn(move || {
+            let paths = rfd::FileDialog::new()
+                .add_filter("CAN traces", &["asc", "csv"])
+                .pick_files()
+                .unwrap_or_default();
+            if sender.send(Ok(paths)).is_err() {
+                tracing::debug!("file dialog result receiver closed");
+            }
+            ctx.request_repaint();
+        });
+    }
+
+    fn open_trace_folder_dialog(&self) {
+        let sender = self.file_dialog_sender.clone();
+        let ctx = self.egui_ctx.clone();
+        std::thread::spawn(move || {
+            let result = rfd::FileDialog::new()
+                .pick_folder()
+                .map_or(Ok(Vec::new()), collect_trace_files);
+            if sender.send(result).is_err() {
+                tracing::debug!("folder dialog result receiver closed");
+            }
+            ctx.request_repaint();
+        });
+    }
+
+    fn poll_file_dialog_results(&mut self) {
+        loop {
+            match self.file_dialog_receiver.try_recv() {
+                Ok(Ok(paths)) if !paths.is_empty() => {
+                    if let Some(cache_dir) = config::cache_dir() {
+                        self.session.begin_add_ascs(paths, cache_dir);
+                    } else {
+                        tracing::error!("failed to resolve application cache directory");
+                    }
+                }
+                Ok(Ok(_)) => {}
+                Ok(Err(error)) => tracing::error!(error = %error, "failed to scan selected folder"),
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    tracing::error!("file dialog result channel disconnected");
+                    break;
+                }
+            }
+        }
+    }
+
     fn dispatch_events(&mut self, events: Vec<Event>) {
         for event in events {
             match event {
@@ -333,6 +396,40 @@ impl CanScopeApp {
                             self.session.set_loop_scope(scope);
                             Ok(None)
                         }
+                        PlaybackCommand::OpenFileDialog => {
+                            self.open_trace_file_dialog();
+                            Ok(None)
+                        }
+                        PlaybackCommand::OpenFolderDialog => {
+                            self.open_trace_folder_dialog();
+                            Ok(None)
+                        }
+                        PlaybackCommand::AddFiles(paths) => {
+                            let Some(cache_dir) = config::cache_dir() else {
+                                tracing::error!("failed to resolve application cache directory");
+                                continue;
+                            };
+                            self.session.begin_add_ascs(paths, cache_dir);
+                            Ok(None)
+                        }
+                        PlaybackCommand::RemovePlaylistEntries(indices) => {
+                            self.session.remove_playlist_entries(&indices).map(|_| None)
+                        }
+                        PlaybackCommand::SetPlaylistEntryEnabled { index, enabled } => self
+                            .session
+                            .set_playlist_entry_enabled(index, enabled)
+                            .map(|_| None),
+                        PlaybackCommand::SetPlaylistEntryOffsets { index, start, end } => self
+                            .session
+                            .set_playlist_entry_offsets(index, start, end)
+                            .map(|_| None),
+                        PlaybackCommand::SetFileChannelMapping {
+                            file_path,
+                            mappings,
+                        } => self
+                            .session
+                            .set_file_channel_mapping(&file_path, mappings)
+                            .map(|_| None),
                     };
                     if let Err(error) = result {
                         tracing::error!(error = %error, "playback command failed");
@@ -378,6 +475,37 @@ impl CanScopeApp {
             }
         }
     }
+}
+
+fn collect_trace_files(folder: PathBuf) -> Result<Vec<PathBuf>, String> {
+    let mut pending = vec![folder];
+    let mut files = Vec::new();
+    while let Some(path) = pending.pop() {
+        let entries =
+            std::fs::read_dir(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+        for entry in entries {
+            let entry = entry.map_err(|error| format!("{}: {error}", path.display()))?;
+            let path = entry.path();
+            let file_type = entry
+                .file_type()
+                .map_err(|error| format!("{}: {error}", path.display()))?;
+            if file_type.is_dir() {
+                pending.push(path);
+            } else if file_type.is_file()
+                && path
+                    .extension()
+                    .and_then(|extension| extension.to_str())
+                    .is_some_and(|extension| {
+                        extension.eq_ignore_ascii_case("asc")
+                            || extension.eq_ignore_ascii_case("csv")
+                    })
+            {
+                files.push(path);
+            }
+        }
+    }
+    files.sort();
+    Ok(files)
 }
 
 fn ensure_chart_signals(state: &mut AppState, signals: &[canscope_app_core::ChartSignalRef]) {

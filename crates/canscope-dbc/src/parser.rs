@@ -356,9 +356,7 @@ fn parse_sg(s: &str, line_num: usize) -> Result<DbcSignal, DbcError> {
         let after_bracket = after_paren[bracket_end + 1..].trim();
 
         let (unit_str, receivers_str) = if let Some(quote_start) = after_bracket.find('"') {
-            let quote_end = after_bracket[quote_start + 1..]
-                .find('"')
-                .ok_or_else(err)?;
+            let quote_end = after_bracket[quote_start + 1..].find('"').ok_or_else(err)?;
             let unit = after_bracket[quote_start + 1..quote_start + 1 + quote_end].to_string();
             let after_unit = after_bracket[quote_start + 1 + quote_end + 1..].trim();
             (unit, after_unit)
@@ -371,9 +369,7 @@ fn parse_sg(s: &str, line_num: usize) -> Result<DbcSignal, DbcError> {
 
         (Some(min), Some(max), unit_str, receivers_str)
     } else if let Some(quote_start) = after_paren.find('"') {
-        let quote_end = after_paren[quote_start + 1..]
-            .find('"')
-            .ok_or_else(err)?;
+        let quote_end = after_paren[quote_start + 1..].find('"').ok_or_else(err)?;
         let unit = after_paren[quote_start + 1..quote_start + 1 + quote_end].to_string();
         let after_unit = after_paren[quote_start + 1 + quote_end + 1..].trim();
         (None, None, unit, after_unit)
@@ -471,10 +467,7 @@ fn parse_value_pairs(s: &str, line_num: usize) -> Result<Vec<DbcValueEntry>, Dbc
         let label = remaining[1..1 + quote_end].to_string();
         remaining = remaining[1 + quote_end + 1..].trim_start();
 
-        entries.push(DbcValueEntry {
-            value: val,
-            label,
-        });
+        entries.push(DbcValueEntry { value: val, label });
     }
 
     Ok(entries)
@@ -548,11 +541,7 @@ mod tests {
 
     fn write_temp_dbc(name: &str, content: &str) -> String {
         let dir = std::env::temp_dir();
-        let path = dir.join(format!(
-            "canscope_test_{}_{}.dbc",
-            std::process::id(),
-            name
-        ));
+        let path = dir.join(format!("canscope_test_{}_{}.dbc", std::process::id(), name));
         std::fs::write(&path, content).unwrap();
         path.to_string_lossy().to_string()
     }
@@ -752,11 +741,17 @@ BO_ 256 Msg1: 8 BCM
         assert_eq!(vehicle.signals[0].byte_order, ByteOrder::Motorola);
         assert_eq!(vehicle.signals[2].name, "BrakeSwitch");
         assert_eq!(
-            vehicle.signals[2].value_descriptions.get(&0).map(|s| s.as_str()),
+            vehicle.signals[2]
+                .value_descriptions
+                .get(&0)
+                .map(|s| s.as_str()),
             Some("Off")
         );
         assert_eq!(
-            vehicle.signals[2].value_descriptions.get(&1).map(|s| s.as_str()),
+            vehicle.signals[2]
+                .value_descriptions
+                .get(&1)
+                .map(|s| s.as_str()),
             Some("On")
         );
     }
@@ -816,5 +811,4 @@ BO_ 256 MuxMsg: 8 BCM
 
         assert!(matches!(error, DbcError::InvalidSignalLayout { .. }));
     }
-
 }

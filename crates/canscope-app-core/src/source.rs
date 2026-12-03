@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use canscope_core::{CanFrame, CanFrameStream, SeekError, StreamMetadata};
-use canscope_parser::{AscReader, ParseError};
+use canscope_parser::{AscReader, FrameQuery, ParseError};
 
 pub trait FrameSource: CanFrameStream {
     fn frame_count(&self) -> u64;
@@ -14,6 +14,28 @@ pub trait FrameSource: CanFrameStream {
         time_start: Option<f64>,
         time_end: Option<f64>,
     ) -> Result<(u64, Vec<CanFrame>), ParseError>;
+    fn query_page_by_bus_ids(
+        &self,
+        offset: u64,
+        limit: usize,
+        can_id: Option<u32>,
+        time_start: Option<f64>,
+        time_end: Option<f64>,
+        bus_ids: Option<&[u8]>,
+    ) -> Result<(u64, Vec<CanFrame>), ParseError>;
+    fn query_page_by_filter(
+        &self,
+        offset: u64,
+        limit: usize,
+        query: &FrameQuery,
+    ) -> Result<(u64, Vec<CanFrame>), ParseError>;
+    fn count_by_filter(&self, query: &FrameQuery) -> Result<u64, ParseError>;
+    fn read_query_page_by_filter(
+        &self,
+        offset: u64,
+        limit: usize,
+        query: &FrameQuery,
+    ) -> Result<Vec<CanFrame>, ParseError>;
     fn for_each_frame(
         &self,
         start: f64,
@@ -76,6 +98,41 @@ impl FrameSource for AscSource {
     ) -> Result<(u64, Vec<CanFrame>), ParseError> {
         self.reader
             .query_page(offset, limit, can_id, time_start, time_end)
+    }
+
+    fn query_page_by_bus_ids(
+        &self,
+        offset: u64,
+        limit: usize,
+        can_id: Option<u32>,
+        time_start: Option<f64>,
+        time_end: Option<f64>,
+        bus_ids: Option<&[u8]>,
+    ) -> Result<(u64, Vec<CanFrame>), ParseError> {
+        self.reader
+            .query_page_by_bus_ids(offset, limit, can_id, time_start, time_end, bus_ids)
+    }
+
+    fn query_page_by_filter(
+        &self,
+        offset: u64,
+        limit: usize,
+        query: &FrameQuery,
+    ) -> Result<(u64, Vec<CanFrame>), ParseError> {
+        self.reader.query_page_by_filter(offset, limit, query)
+    }
+
+    fn count_by_filter(&self, query: &FrameQuery) -> Result<u64, ParseError> {
+        self.reader.count_by_filter(query)
+    }
+
+    fn read_query_page_by_filter(
+        &self,
+        offset: u64,
+        limit: usize,
+        query: &FrameQuery,
+    ) -> Result<Vec<CanFrame>, ParseError> {
+        self.reader.read_query_page_by_filter(offset, limit, query)
     }
 
     fn for_each_frame(

@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use crate::{
     AppSettings, ChartSignalRef, DbcConflictPolicy, FrameFilter, LaneMode, PanelId, PanelKind,
-    PanelRect, ProjectConfig, SessionSnapshot, SnapState, TimeFormat,
+    PanelRect, ProjectConfig, SessionSnapshot, SnapState, SourceChannelMapping, TimeFormat,
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -12,13 +12,32 @@ pub enum PlaybackCommand {
     Play,
     Pause,
     Stop,
-    Seek { timestamp: f64 },
+    Seek {
+        timestamp: f64,
+    },
     StepForward,
     StepBack,
     SetSpeed(f64),
     SetLoop(bool),
     SetPlaybackMode(PlaybackMode),
     SetLoopScope(LoopScope),
+    OpenFileDialog,
+    OpenFolderDialog,
+    AddFiles(Vec<PathBuf>),
+    RemovePlaylistEntries(Vec<usize>),
+    SetPlaylistEntryEnabled {
+        index: usize,
+        enabled: bool,
+    },
+    SetPlaylistEntryOffsets {
+        index: usize,
+        start: f64,
+        end: Option<f64>,
+    },
+    SetFileChannelMapping {
+        file_path: String,
+        mappings: Vec<SourceChannelMapping>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]

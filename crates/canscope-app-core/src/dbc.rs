@@ -176,6 +176,15 @@ impl DbcRegistry {
             .transpose()
     }
 
+    pub fn message_name(&self, logical_bus_id: u8, can_id: u32, is_extended: bool) -> Option<&str> {
+        self.merged
+            .get(&logical_bus_id)?
+            .messages
+            .iter()
+            .find(|message| message.can_id == can_id && message.is_extended == is_extended)
+            .map(|message| message.name.as_str())
+    }
+
     pub fn merged_dbcs(&self) -> HashMap<u8, Dbc> {
         self.merged.clone()
     }
