@@ -1,6 +1,6 @@
 use crate::{
-    ChartWindowState, Command, Event, PanelId, PanelKind, PanelRect, PanelSize, PanelWindow,
-    SnapState,
+    ChartViewState, ChartWindowState, Command, Event, PanelId, PanelKind, PanelRect, PanelSize,
+    PanelWindow, SnapState, XView, clamp_range, follow_range, pan_range, pan_y, zoom_range, zoom_y,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -168,6 +168,7 @@ impl AppState {
                     } else {
                         chart.visible.insert(key.clone());
                     }
+                    chart.view.bump_revision();
                     self.revision = self.revision.saturating_add(1);
                 }
                 Event::SignalVisibilityChanged(key)
@@ -176,15 +177,195 @@ impl AppState {
                 if let Some(chart) = &mut self.chart {
                     chart.visible = signals.iter().map(|signal| signal.key.clone()).collect();
                     chart.signals = signals;
+                    chart.view.bump_revision();
                     self.revision = self.revision.saturating_add(1);
                 }
                 Event::ChartSignalsChanged
             }
+            Command::TogglePause {
+                panel,
+                currently_paused,
+                latest_secs,
+            } => self.update_chart_view(panel, |view| {
+                let next = if currently_paused {
+                    let range = view.x_range(latest_secs);
+                    XView::FollowLatest {
+                        span_secs: range.1 - range.0,
+                        padding_secs: 0.0,
+                    }
+                } else {
+                    let (lo, hi) = view.x_range(latest_secs);
+                    XView::Manual { lo, hi }
+                };
+                let changed = view.x != next;
+                view.x = next;
+                (changed, changed)
+            }),
+            Command::ZoomX {
+                panel,
+                anchor_secs,
+                factor,
+                latest_secs,
+            } => self.update_chart_view(panel, |view| {
+                if !anchor_secs.is_finite() {
+                    return (false, false);
+                }
+                let range = view.x_range(latest_secs);
+                let anchor_frac = ((anchor_secs - range.0) / (range.1 - range.0)).clamp(0.0, 1.0);
+                let (lo, hi) = zoom_range(range.0, range.1, anchor_frac, factor);
+                let next = XView::Manual { lo, hi };
+                let changed = view.x != next;
+                view.x = next;
+                (changed, changed)
+            }),
+            Command::PanX {
+                panel,
+                delta_frac,
+                latest_secs,
+            } => self.update_chart_view(panel, |view| {
+                let range = view.x_range(latest_secs);
+                let (lo, hi) = pan_range(range.0, range.1, delta_frac);
+                let next = XView::Manual { lo, hi };
+                let changed = view.x != next;
+                view.x = next;
+                (changed, changed)
+            }),
+            Command::SetFollowLatest { panel, span_secs } => {
+                self.update_chart_view(panel, |view| {
+                    let (_, hi) = follow_range(0.0, span_secs, 0.0);
+                    let next = XView::FollowLatest {
+                        span_secs: hi,
+                        padding_secs: 0.0,
+                    };
+                    let changed = view.x != next;
+                    view.x = next;
+                    (changed, changed)
+                })
+            }
+            Command::SetManualX { panel, lo, hi } => self.update_chart_view(panel, |view| {
+                let (lo, hi) = clamp_range(lo, hi);
+                let next = XView::Manual { lo, hi };
+                let changed = view.x != next;
+                view.x = next;
+                (changed, changed)
+            }),
+            Command::ZoomY {
+                panel,
+                key,
+                base_range,
+                anchor_frac,
+                factor,
+            } => self.update_chart_view(panel, |view| {
+                let base = view.y.0.get(&key).copied().unwrap_or(base_range);
+                let (lo, hi) = zoom_y(base, anchor_frac, factor);
+                let next = (lo, hi);
+                let changed = view.y.0.get(&key) != Some(&next);
+                view.y.0.insert(key, next);
+                (changed, changed)
+            }),
+            Command::PanY {
+                panel,
+                key,
+                base_range,
+                delta_frac,
+            } => self.update_chart_view(panel, |view| {
+                let base = view.y.0.get(&key).copied().unwrap_or(base_range);
+                let (lo, hi) = pan_y(base, delta_frac);
+                let next = (lo, hi);
+                let changed = view.y.0.get(&key) != Some(&next);
+                view.y.0.insert(key, next);
+                (changed, changed)
+            }),
+            Command::ClearYOverride { panel, key } => self.update_chart_view(panel, |view| {
+                let changed = match key {
+                    Some(key) => view.y.0.remove(&key).is_some(),
+                    None if !view.y.0.is_empty() => {
+                        view.y.0.clear();
+                        true
+                    }
+                    None => false,
+                };
+                (changed, changed)
+            }),
+            Command::SetLaneMode { panel, mode } => self.update_chart_view(panel, |view| {
+                let changed = view.lanes != mode;
+                view.lanes = mode;
+                (changed, changed)
+            }),
+            Command::SetCursor { panel, time } => self.update_chart_view(panel, |view| {
+                let next = match time {
+                    Some(time) if Self::valid_time(time) => Some(time),
+                    Some(_) => return (false, false),
+                    None => None,
+                };
+                let changed = view.cursor != next;
+                view.cursor = next;
+                (changed, false)
+            }),
+            Command::AddMeasurement { panel, time } => self.update_chart_view(panel, |view| {
+                if !Self::valid_time(time) || view.measurements.len() >= 2 {
+                    return (false, false);
+                }
+                view.measurements.push(time);
+                (true, false)
+            }),
+            Command::MoveMeasurement { panel, index, time } => {
+                self.update_chart_view(panel, |view| {
+                    if !Self::valid_time(time) {
+                        return (false, false);
+                    }
+                    let Some(measurement) = view.measurements.get_mut(index) else {
+                        return (false, false);
+                    };
+                    let changed = *measurement != time;
+                    *measurement = time;
+                    (changed, false)
+                })
+            }
+            Command::ClearMeasurements { panel } => self.update_chart_view(panel, |view| {
+                let changed = !view.measurements.is_empty();
+                view.measurements.clear();
+                (changed, false)
+            }),
+            Command::SetTimeFormat { panel, format } => self.update_chart_view(panel, |view| {
+                let changed = view.time_format != format;
+                view.time_format = format;
+                (changed, false)
+            }),
         }
+    }
+
+    fn update_chart_view(
+        &mut self,
+        panel: PanelId,
+        update: impl FnOnce(&mut ChartViewState) -> (bool, bool),
+    ) -> Event {
+        let is_chart_panel = self
+            .panels
+            .iter()
+            .any(|window| window.id == panel && window.kind == PanelKind::Chart);
+        let mut changed = false;
+        if is_chart_panel && let Some(view) = self.chart.as_mut().map(|chart| &mut chart.view) {
+            let (did_change, bump_view_revision) = update(view);
+            if did_change {
+                if bump_view_revision {
+                    view.bump_revision();
+                }
+                changed = true;
+            }
+        }
+        if changed {
+            self.revision = self.revision.saturating_add(1);
+        }
+        Event::ChartViewChanged(panel)
     }
 
     pub fn panel_mut(&mut self, id: PanelId) -> Option<&mut PanelWindow> {
         self.panels.iter_mut().find(|panel| panel.id == id)
+    }
+
+    fn valid_time(time_secs: f64) -> bool {
+        time_secs.is_finite() && time_secs >= 0.0
     }
 
     pub fn bring_to_front(&mut self, id: PanelId) {
@@ -311,7 +492,117 @@ mod tests {
         let chart = state.chart.as_ref().unwrap();
         assert_eq!(chart.signals, vec![key.clone()]);
         assert!(chart.visible.contains(&key.key));
+        assert_eq!(chart.view.revision, 1);
         assert!(state.revision > revision_before);
+    }
+
+    #[test]
+    fn chart_view_commands_freeze_then_resume_and_increment_view_revision() {
+        let mut state = AppState::default();
+        state.apply(Command::OpenPanel(PanelKind::Chart));
+        let id = state.panels[0].id;
+
+        assert_eq!(
+            state.apply(Command::TogglePause {
+                panel: id,
+                currently_paused: false,
+                latest_secs: 120.0,
+            }),
+            Event::ChartViewChanged(id)
+        );
+        let chart = state.chart.as_ref().unwrap();
+        assert_eq!(
+            chart.view.x,
+            XView::Manual {
+                lo: 60.0,
+                hi: 120.0
+            }
+        );
+        assert_eq!(chart.view.revision, 1);
+
+        state.apply(Command::TogglePause {
+            panel: id,
+            currently_paused: true,
+            latest_secs: 140.0,
+        });
+        let chart = state.chart.as_ref().unwrap();
+        assert_eq!(
+            chart.view.x,
+            XView::FollowLatest {
+                span_secs: 60.0,
+                padding_secs: 0.0,
+            }
+        );
+        assert_eq!(chart.view.revision, 2);
+    }
+
+    #[test]
+    fn chart_view_commands_zoom_and_pan_follow_range_into_manual() {
+        let mut state = AppState::default();
+        state.apply(Command::OpenPanel(PanelKind::Chart));
+        let id = state.panels[0].id;
+
+        state.apply(Command::ZoomX {
+            panel: id,
+            anchor_secs: 70.0,
+            factor: 0.5,
+            latest_secs: 100.0,
+        });
+        assert_eq!(
+            state.chart.as_ref().unwrap().view.x,
+            XView::Manual { lo: 55.0, hi: 85.0 }
+        );
+
+        state.apply(Command::PanX {
+            panel: id,
+            delta_frac: 0.5,
+            latest_secs: 100.0,
+        });
+        assert_eq!(
+            state.chart.as_ref().unwrap().view.x,
+            XView::Manual {
+                lo: 70.0,
+                hi: 100.0
+            }
+        );
+        assert_eq!(state.chart.as_ref().unwrap().view.revision, 2);
+
+        state.apply(Command::TogglePause {
+            panel: id,
+            currently_paused: false,
+            latest_secs: 100.0,
+        });
+        assert!(matches!(
+            state.chart.as_ref().unwrap().view.x,
+            XView::Manual { .. }
+        ));
+        assert_eq!(state.chart.as_ref().unwrap().view.revision, 2);
+    }
+
+    #[test]
+    fn label_and_overlay_commands_do_not_bump_mapping_revision() {
+        let mut state = AppState::default();
+        state.apply(Command::OpenPanel(PanelKind::Chart));
+        let id = state.panels[0].id;
+
+        state.apply(Command::SetTimeFormat {
+            panel: id,
+            format: crate::TimeFormat::Clock,
+        });
+        state.apply(Command::SetCursor {
+            panel: id,
+            time: Some(12.0),
+        });
+        state.apply(Command::AddMeasurement {
+            panel: id,
+            time: 12.0,
+        });
+
+        let view = &state.chart.as_ref().unwrap().view;
+        assert_eq!(view.time_format, crate::TimeFormat::Clock);
+        assert_eq!(view.cursor, Some(12.0));
+        assert_eq!(view.measurements, vec![12.0]);
+        assert_eq!(view.revision, 0);
     }
 
     #[test]

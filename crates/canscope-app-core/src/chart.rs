@@ -1,7 +1,15 @@
-use std::collections::BTreeSet;
+mod time;
+mod view;
 
 use canscope_chartdata::SeriesKey;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
+
+pub use time::{TimeFormat, format_axis_tick, format_time};
+pub use view::{
+    ChartViewState, LaneMode, MAX_SPAN_SECS, MIN_SPAN_SECS, XView, YOverride, clamp_range,
+    follow_range, pan_range, pan_y, zoom_range, zoom_y,
+};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ChartSignalRef {
@@ -15,8 +23,7 @@ pub struct ChartSignalRef {
 pub struct ChartWindowState {
     pub signals: Vec<ChartSignalRef>,
     pub visible: BTreeSet<SeriesKey>,
-    pub follow_span_secs: f64,
-    pub y_range: Option<(f64, f64)>,
+    pub view: ChartViewState,
 }
 
 impl Default for ChartWindowState {
@@ -24,8 +31,7 @@ impl Default for ChartWindowState {
         Self {
             signals: Vec::new(),
             visible: BTreeSet::new(),
-            follow_span_secs: 60.0,
-            y_range: None,
+            view: ChartViewState::default(),
         }
     }
 }
