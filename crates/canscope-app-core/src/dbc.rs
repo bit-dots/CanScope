@@ -181,29 +181,24 @@ impl DbcRegistry {
     }
 
     pub fn chart_signals(&self, bus_id: u8) -> Vec<ChartSignalRef> {
+        let Some(dbc) = self.merged.get(&bus_id) else {
+            return Vec::new();
+        };
         let mut signals = Vec::new();
-        let mut seen = std::collections::BTreeSet::new();
-        for resource in &self.resources {
-            let Some(dbc) = self.resources_by_path.get(&resource.path) else {
-                continue;
-            };
-            for message in &dbc.messages {
-                for signal in &message.signals {
-                    let key = canscope_chartdata::SeriesKey {
-                        bus_id,
-                        can_id: message.can_id,
-                        is_extended: message.is_extended,
-                        signal_name: signal.name.clone().into_boxed_str(),
-                    };
-                    if seen.insert(key.clone()) {
-                        signals.push(ChartSignalRef {
-                            key,
-                            name: signal.name.clone(),
-                            unit: signal.unit.clone(),
-                            color: dbc_signal_color(signals.len()),
-                        });
-                    }
-                }
+        for message in &dbc.messages {
+            for signal in &message.signals {
+                let key = canscope_chartdata::SeriesKey {
+                    bus_id,
+                    can_id: message.can_id,
+                    is_extended: message.is_extended,
+                    signal_name: signal.name.clone().into_boxed_str(),
+                };
+                signals.push(ChartSignalRef {
+                    key,
+                    name: signal.name.clone(),
+                    unit: signal.unit.clone(),
+                    color: dbc_signal_color(signals.len()),
+                });
             }
         }
         signals
@@ -320,5 +315,36 @@ mod tests {
         registry.remove(&path);
         assert!(registry.decode_frame(0, &frame).unwrap().is_none());
         fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn chart_signals_only_include_enabled_bound_resources() {
+        let unbound_path = temp_dbc(
+            "unbound",
+            "BO_ 256 Engine: 1 ECU\n SG_ Speed : 0|8@1+ (1,0) [0|255] \"km/h\" ECU\n",
+        );
+        let bound_path = temp_dbc(
+            "bound",
+            "BO_ 512 Transmission: 1 ECU\n SG_ Gear : 0|8@1+ (1,0) [0|255] \"\" ECU\n",
+        );
+        let mut registry = DbcRegistry::default();
+        registry.import(&unbound_path).unwrap();
+        registry.import(&bound_path).unwrap();
+        registry
+            .set_channel_bindings(0, true, vec![bound_path.clone()])
+            .unwrap();
+
+        let signals = registry.chart_signals(0);
+        assert_eq!(signals.len(), 1);
+        assert_eq!(signals[0].name, "Gear");
+        assert_eq!(signals[0].key.can_id, 0x200);
+        assert!(registry.chart_signals(1).is_empty());
+
+        registry
+            .set_channel_bindings(0, false, vec![bound_path.clone()])
+            .unwrap();
+        assert!(registry.chart_signals(0).is_empty());
+        fs::remove_file(unbound_path).ok();
+        fs::remove_file(bound_path).ok();
     }
 }
