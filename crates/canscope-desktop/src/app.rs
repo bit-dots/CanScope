@@ -106,7 +106,7 @@ impl CanScopeApp {
 }
 
 impl App for CanScopeApp {
-    fn ui(&mut self, root: &mut egui::Ui, _frame: &mut Frame) {
+    fn ui(&mut self, root: &mut egui::Ui, frame: &mut Frame) {
         if let Some(bench) = &self.bench
             && bench.complete()
         {
@@ -119,6 +119,20 @@ impl App for CanScopeApp {
         let frame_started = Instant::now();
         ensure_chart_signals(&mut self.state, &self.synthetic.signals);
         let latest = self.synthetic.latest_timestamp();
+        self.target_format = frame
+            .wgpu_render_state()
+            .map_or(self.target_format, |render_state| {
+                render_state.target_format
+            });
+        if let Some(delta_frac) = self
+            .bench
+            .as_ref()
+            .and_then(BenchRun::interactive_x_range_delta)
+            && apply_bench_x_range_change(&mut self.state, latest, delta_frac)
+            && let Some(bench) = &self.bench
+        {
+            bench.metrics.record_interactive_x_range_change();
+        }
         ui::ribbon::render(root, &mut self.state);
         let time_format = self
             .state
@@ -171,5 +185,43 @@ fn ensure_chart_signals(state: &mut AppState, signals: &[canscope_app_core::Char
             state.chart = Some(ChartWindowState::default());
         }
         state.apply(Command::SetChartSignals(signals.to_vec()));
+    }
+}
+
+fn apply_bench_x_range_change(state: &mut AppState, latest_secs: f64, delta_frac: f64) -> bool {
+    let Some(panel_id) = state
+        .panels
+        .iter()
+        .find(|panel| panel.kind == PanelKind::Chart)
+        .map(|panel| panel.id)
+    else {
+        return false;
+    };
+    let previous_revision = state.chart.as_ref().map(|chart| chart.view.revision);
+    state.apply(Command::PanX {
+        panel: panel_id,
+        delta_frac,
+        latest_secs,
+    });
+    state
+        .chart
+        .as_ref()
+        .is_some_and(|chart| Some(chart.view.revision) != previous_revision)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn benchmark_x_range_change_applies_a_manual_pan() {
+        let mut state = AppState::default();
+        state.apply(Command::OpenPanel(PanelKind::Chart));
+        let original = state.chart.as_ref().unwrap().view.x_range(120.0);
+
+        assert!(apply_bench_x_range_change(&mut state, 120.0, 0.05));
+        let view = &state.chart.as_ref().unwrap().view;
+        assert!(matches!(view.x, canscope_app_core::XView::Manual { .. }));
+        assert_ne!(view.x_range(120.0), original);
     }
 }

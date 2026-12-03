@@ -25,6 +25,12 @@ struct PinnedRange {
     range_secs: (f64, f64),
 }
 
+struct SeriesSceneData {
+    auto_y_range: (f64, f64),
+    lod: Arc<[LodPoint]>,
+    raw: Arc<[Vec<(f64, f64)>]>,
+}
+
 #[derive(PartialEq)]
 struct SceneKey {
     view_revision: u64,
@@ -121,14 +127,14 @@ impl ChartDataClient {
                     let Some(signal) = self.signals.iter().find(|signal| signal.key == *key) else {
                         continue;
                     };
-                    let (auto_y_range, lod, raw) = series_scene_data(window, t0);
+                    let data = series_scene_data(window, t0);
                     query_series.push(SeriesScene {
                         key: key.clone(),
                         color: signal.color,
-                        auto_y_range,
-                        y_range: auto_y_range,
-                        lod,
-                        raw,
+                        auto_y_range: data.auto_y_range,
+                        y_range: data.auto_y_range,
+                        lod: data.lod,
+                        raw: data.raw,
                     });
                 }
             }
@@ -259,10 +265,7 @@ fn layout_requires_upload(previous: &LaneLayout, next: &LaneLayout, mode: LaneMo
             })
 }
 
-fn series_scene_data(
-    window: &SeriesWindow,
-    t0: f64,
-) -> ((f64, f64), Vec<LodPoint>, Vec<Vec<(f64, f64)>>) {
+fn series_scene_data(window: &SeriesWindow, t0: f64) -> SeriesSceneData {
     let mut y_min = f64::INFINITY;
     let mut y_max = f64::NEG_INFINITY;
     let mut lod = Vec::new();
@@ -304,7 +307,11 @@ fn series_scene_data(
         let margin = (y_max - y_min) * 0.08;
         (y_min - margin, y_max + margin)
     };
-    (auto_y_range, lod, raw)
+    SeriesSceneData {
+        auto_y_range,
+        lod: lod.into(),
+        raw: raw.into(),
+    }
 }
 
 fn build_lanes(
@@ -598,6 +605,8 @@ mod tests {
             .update(&view, (400.0, 200.0), &keys, 1.0, &layout)
             .unwrap();
         assert_eq!(overlay.lanes.len(), 1);
+        let shared_lod = Arc::clone(&overlay.lanes[0].series[0].lod);
+        let shared_raw = Arc::clone(&overlay.lanes[0].series[0].raw);
         let small_range = overlay.lanes[0].series[0].y_range;
         let large_range = overlay.lanes[0].series[1].y_range;
         assert!(large_range.1 - large_range.0 > (small_range.1 - small_range.0) * 50.0);
@@ -609,6 +618,8 @@ mod tests {
             .unwrap();
         assert_eq!(overridden.lanes[0].series[1].y_range, (-10.0, 10.0));
         assert_eq!(overridden.lanes[0].y_range, small_range);
+        assert!(Arc::ptr_eq(&shared_lod, &overridden.lanes[0].series[0].lod));
+        assert!(Arc::ptr_eq(&shared_raw, &overridden.lanes[0].series[0].raw));
 
         view.lanes = LaneMode::Split;
         view.revision += 1;
