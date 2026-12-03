@@ -265,14 +265,17 @@ pub fn render(
                                     target_format,
                                 );
                             }
-                            PanelKind::FrameMonitor => crate::ui::frame_table::render(
-                                ui,
-                                frame_table_state,
-                                session.frame_log(),
-                                session,
-                                source_query_revision,
-                                start_time.as_deref(),
-                            ),
+                            PanelKind::FrameMonitor => {
+                                events.extend(crate::ui::frame_table::render(
+                                    ui,
+                                    frame_table_state,
+                                    state,
+                                    session.frame_log(),
+                                    session,
+                                    source_query_revision,
+                                    start_time.as_deref(),
+                                ));
+                            }
                             PanelKind::Playback => {
                                 events.extend(crate::ui::playback::render(
                                     ui,

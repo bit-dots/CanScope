@@ -12,6 +12,7 @@ mod source;
 mod state;
 mod tasks;
 
+pub use canscope_dbc::DecodedSignal;
 pub use canscope_playback::{LoopScope, PlaybackFrame, PlaybackMode};
 pub use chart::{
     ChartSignalRef, ChartViewState, ChartWindowState, LaneMode, MAX_SPAN_SECS, MIN_SPAN_SECS,

@@ -413,6 +413,7 @@ impl PlaybackDriver {
                 total: 0,
                 offset,
                 previous_timestamp: None,
+                previous_frame: None,
                 rows: Vec::new(),
             });
         };
@@ -424,6 +425,7 @@ impl PlaybackDriver {
                     total: 0,
                     offset,
                     previous_timestamp: None,
+                    previous_frame: None,
                     rows: Vec::new(),
                 });
             };
@@ -522,6 +524,7 @@ impl PlaybackDriver {
         if filter.name.trim().is_empty() {
             let mut rows = Vec::with_capacity(limit);
             let mut previous_timestamp = None;
+            let mut previous_frame = None;
             let mut global_start = 0_u64;
             for source_query in &source_queries {
                 let global_end = global_start + source_query.candidate_count;
@@ -542,8 +545,9 @@ impl PlaybackDriver {
                     )?;
                     if include_previous {
                         if let Some(frame) = frames.first() {
-                            previous_timestamp =
-                                Some(map_source_frame(frame.clone(), entry, &mapping).timestamp);
+                            let mapped = map_source_frame(frame.clone(), entry, &mapping);
+                            previous_timestamp = Some(mapped.timestamp);
+                            previous_frame = Some(mapped);
                         }
                         frames.remove(0);
                     }
@@ -562,8 +566,9 @@ impl PlaybackDriver {
                         &source_query.query,
                     )?;
                     if let Some(frame) = previous.pop() {
-                        previous_timestamp =
-                            Some(map_source_frame(frame, entry, &mapping).timestamp);
+                        let mapped = map_source_frame(frame, entry, &mapping);
+                        previous_timestamp = Some(mapped.timestamp);
+                        previous_frame = Some(mapped);
                     }
                 }
                 global_start = global_end;
@@ -572,12 +577,14 @@ impl PlaybackDriver {
                 total: total_candidates,
                 offset,
                 previous_timestamp,
+                previous_frame,
                 rows,
             });
         }
 
         let mut total = 0_u64;
         let mut previous_timestamp = None;
+        let mut previous_frame = None;
         let mut rows = Vec::with_capacity(limit);
         'sources: for source_query in &source_queries {
             let (entry, mapping) = source_entry(engine, source_query.entry_index);
@@ -595,6 +602,7 @@ impl PlaybackDriver {
                     }
                     if total.checked_add(1) == Some(offset) {
                         previous_timestamp = Some(row.frame.timestamp);
+                        previous_frame = Some(row.frame.clone());
                     }
                     if total >= offset && total < page_end {
                         rows.push(row);
@@ -620,6 +628,7 @@ impl PlaybackDriver {
             total: page_total,
             offset,
             previous_timestamp,
+            previous_frame,
             rows,
         })
     }
@@ -651,6 +660,18 @@ impl PlaybackDriver {
                 - entry.global_start_offset,
             entry.engine.metadata().start_time.clone(),
         )
+    }
+
+    pub fn decode_frame_signals(
+        &self,
+        frame: &CanFrame,
+    ) -> Result<Vec<canscope_dbc::DecodedSignal>, PlaybackDriverError> {
+        Ok(self
+            .session
+            .dbc
+            .decode_frame(frame.bus_id, frame)
+            .map_err(DbcRegistryError::from)?
+            .unwrap_or_default())
     }
 
     pub fn set_project(&mut self, project: ProjectConfig) -> Result<(), PlaybackDriverError> {
@@ -1130,6 +1151,10 @@ mod tests {
         let second = driver.query_frame_page(&filter, 1, 1).unwrap();
         assert_eq!(second.total, 4);
         assert_eq!(second.rows.len(), 1);
+        assert_eq!(
+            second.previous_frame.as_ref().map(|frame| frame.can_id),
+            Some(0x100)
+        );
         assert_eq!(second.rows[0].frame.can_id, 0x200);
         assert!((second.rows[0].frame.timestamp - 0.1).abs() < 1e-9);
         assert_eq!(second.previous_timestamp, Some(0.0));

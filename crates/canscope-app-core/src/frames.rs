@@ -56,6 +56,7 @@ pub struct FramePage {
     pub total: u64,
     pub offset: u64,
     pub previous_timestamp: Option<f64>,
+    pub previous_frame: Option<CanFrame>,
     pub rows: Vec<FrameRow>,
 }
 

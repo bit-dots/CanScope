@@ -33,7 +33,7 @@ pub struct SessionRuntime {
     loop_scope: LoopScope,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct FrameLog {
     rows: std::collections::VecDeque<(u64, FrameRow)>,
     next_sequence: u64,
@@ -382,6 +382,17 @@ impl SessionRuntime {
 
     pub fn frame_log(&self) -> &FrameLog {
         &self.frame_log
+    }
+
+    pub fn clear_frame_log(&mut self) {
+        self.frame_log.clear();
+    }
+
+    pub fn decode_frame_signals(
+        &self,
+        frame: &CanFrame,
+    ) -> Result<Vec<canscope_app_core::DecodedSignal>, SessionRuntimeError> {
+        Ok(self.driver.decode_frame_signals(frame)?)
     }
 
     pub fn query_frame_page(
