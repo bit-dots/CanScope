@@ -1,32 +1,61 @@
 use std::collections::VecDeque;
+use std::time::Duration;
 
 use canscope_app_core::{
-    FrameDirection, FrameFilter, FrameTimeFormat, FrameType, format_frame_time,
+    FrameDirection, FrameFilter, FramePage, FrameTimeFormat, FrameType, format_frame_time,
     matches_frame_filter,
 };
 use egui::Ui;
 
-use crate::data::session_runtime::FrameLog;
+use crate::data::session_runtime::{FrameLog, SessionRuntime};
 
-const ROW_HEIGHT: f32 = 24.0;
+const ROW_HEIGHT: f32 = 28.0;
+const SOURCE_PAGE_SIZE: usize = 512;
+const FILTER_DEBOUNCE_SECONDS: f64 = 0.2;
 
 #[derive(Default)]
 pub struct FrameTableState {
     pub filter: FrameFilter,
     pub time_format: FrameTimeFormat,
+    pending_filter: FrameFilter,
+    applied_filter: FrameFilter,
+    filter_changed_at: f64,
     cached_filter: Option<FrameFilter>,
     matching_sequences: VecDeque<u64>,
     scanned_until: u64,
+    source_filter: Option<FrameFilter>,
+    source_revision: u64,
+    source_page: Option<FramePage>,
+    source_error: Option<String>,
 }
 
 impl FrameTableState {
+    fn update_debounced_filter(&mut self, now: f64) -> Option<f64> {
+        if self.pending_filter != self.filter {
+            self.pending_filter.clone_from(&self.filter);
+            self.filter_changed_at = now;
+        }
+
+        if self.applied_filter == self.pending_filter {
+            return None;
+        }
+
+        let remaining = FILTER_DEBOUNCE_SECONDS - (now - self.filter_changed_at);
+        if remaining <= 0.0 {
+            self.applied_filter.clone_from(&self.pending_filter);
+            None
+        } else {
+            Some(remaining)
+        }
+    }
+
     fn refresh(&mut self, log: &FrameLog) {
         let first = log.first_sequence();
         let next = log.next_sequence();
-        if self.cached_filter.as_ref() != Some(&self.filter) {
+        if self.cached_filter.as_ref() != Some(&self.applied_filter) {
             self.matching_sequences.clear();
             self.scanned_until = first;
-            self.cached_filter = Some(self.filter.clone());
+            self.cached_filter = Some(self.applied_filter.clone());
         } else {
             while self
                 .matching_sequences
@@ -40,12 +69,46 @@ impl FrameTableState {
 
         for sequence in self.scanned_until..next {
             if let Some(row) = log.row(sequence)
-                && matches_frame_filter(&row.frame, row.message_name.as_deref(), &self.filter)
+                && matches_frame_filter(
+                    &row.frame,
+                    row.message_name.as_deref(),
+                    &self.applied_filter,
+                )
             {
                 self.matching_sequences.push_back(sequence);
             }
         }
         self.scanned_until = next;
+    }
+
+    fn load_source_page(
+        &mut self,
+        session: &SessionRuntime,
+        revision: u64,
+        offset: u64,
+        filter: &FrameFilter,
+    ) {
+        if self.source_filter.as_ref() != Some(filter) || self.source_revision != revision {
+            self.source_filter = Some(filter.clone());
+            self.source_revision = revision;
+            self.source_page = None;
+            self.source_error = None;
+        }
+        if self
+            .source_page
+            .as_ref()
+            .is_some_and(|page| page.offset == offset)
+            || self.source_error.is_some()
+        {
+            return;
+        }
+        match session.query_frame_page(filter, offset, SOURCE_PAGE_SIZE) {
+            Ok(page) => self.source_page = Some(page),
+            Err(error) => {
+                tracing::error!(error = %error, "frame source query failed");
+                self.source_error = Some(error.to_string());
+            }
+        }
     }
 }
 
@@ -53,10 +116,10 @@ pub fn render(
     ui: &mut Ui,
     state: &mut FrameTableState,
     log: &FrameLog,
-    time_origin: f64,
+    session: &SessionRuntime,
+    revision: u64,
     start_time: Option<&str>,
 ) {
-    state.refresh(log);
     ui.horizontal_wrapped(|ui| {
         ui.label("筛选");
         ui.add(
@@ -151,12 +214,31 @@ pub fn render(
                     ui.selectable_value(&mut state.time_format, format, time_format_label(format));
                 }
             });
-        ui.label(format!(
-            "{} / {}",
-            state.matching_sequences.len(),
-            log.len()
-        ));
     });
+    if let Some(remaining) = state.update_debounced_filter(ui.input(|input| input.time)) {
+        ui.ctx()
+            .request_repaint_after(Duration::from_secs_f64(remaining));
+    }
+    let active_filter = state.applied_filter.clone();
+    let source_mode = active_filter != FrameFilter::default();
+    if source_mode {
+        state.load_source_page(session, revision, 0, &active_filter);
+    } else {
+        state.refresh(log);
+    }
+    let total = if source_mode {
+        state.source_page.as_ref().map_or(0, |page| page.total)
+    } else {
+        state.matching_sequences.len() as u64
+    };
+    ui.label(if source_mode {
+        format!("{total} 条源查询结果")
+    } else {
+        format!("{} / {}", state.matching_sequences.len(), log.len())
+    });
+    if let Some(error) = &state.source_error {
+        ui.colored_label(egui::Color32::RED, format!("源查询失败：{error}"));
+    }
     ui.separator();
     ui.horizontal(|ui| {
         ui.strong("时间");
@@ -173,26 +255,46 @@ pub fn render(
         ui.add_space(12.0);
         ui.strong("数据");
     });
-    let sequences = &state.matching_sequences;
     let time_format = state.time_format;
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
-        .show_rows(ui, ROW_HEIGHT, sequences.len(), |ui, row_range| {
+        .show_rows(ui, ROW_HEIGHT, total as usize, |ui, row_range| {
             for index in row_range {
-                let sequence = sequences[index];
-                let Some(row) = log.row(sequence) else {
-                    continue;
+                let (row, previous_timestamp) = if source_mode {
+                    let page_offset = (index / SOURCE_PAGE_SIZE * SOURCE_PAGE_SIZE) as u64;
+                    state.load_source_page(session, revision, page_offset, &active_filter);
+                    let Some(page) = state.source_page.as_ref() else {
+                        continue;
+                    };
+                    let local_index = index as u64 - page.offset;
+                    let Some(row) = page.rows.get(local_index as usize).cloned() else {
+                        continue;
+                    };
+                    let previous_timestamp = if local_index > 0 {
+                        page.rows
+                            .get(local_index as usize - 1)
+                            .map(|previous| previous.frame.timestamp)
+                    } else {
+                        page.previous_timestamp
+                    };
+                    (row, previous_timestamp)
+                } else {
+                    let sequence = state.matching_sequences[index];
+                    let Some(row) = log.row(sequence).cloned() else {
+                        continue;
+                    };
+                    let previous_timestamp = sequence
+                        .checked_sub(1)
+                        .and_then(|previous| log.row(previous))
+                        .map(|previous| previous.frame.timestamp);
+                    (row, previous_timestamp)
                 };
-                let previous_timestamp = sequence
-                    .checked_sub(1)
-                    .and_then(|previous| log.row(previous))
-                    .map(|previous| previous.frame.timestamp);
                 let timestamp = format_frame_time(
                     row.frame.timestamp,
                     previous_timestamp,
-                    time_origin,
+                    row.time_origin,
                     time_format,
-                    start_time,
+                    row.start_time.as_deref().or(start_time),
                 );
                 ui.horizontal(|ui| {
                     ui.monospace(timestamp);
@@ -262,6 +364,8 @@ mod tests {
         log.append_test_row(frame(0.0, 0x100));
         log.append_test_row(frame(1.0, 0x200));
         state.filter.can_id = "0x100".into();
+        state.update_debounced_filter(0.0);
+        state.update_debounced_filter(FILTER_DEBOUNCE_SECONDS + 0.01);
 
         state.refresh(&log);
 
@@ -280,6 +384,25 @@ mod tests {
         );
     }
 
+    #[test]
+    fn source_filter_is_applied_after_debounce_and_reschedules_on_change() {
+        let mut state = FrameTableState::default();
+        state.filter.can_id = "0x100".into();
+
+        assert_eq!(state.update_debounced_filter(1.0), Some(0.2));
+        assert_eq!(state.applied_filter, FrameFilter::default());
+        let remaining = state.update_debounced_filter(1.1).unwrap();
+        assert!((remaining - 0.1).abs() < 1e-9);
+        assert!(state.update_debounced_filter(1.21).is_none());
+        assert_eq!(state.applied_filter.can_id, "0x100");
+
+        state.filter.can_id = "0x200".into();
+        assert_eq!(state.update_debounced_filter(2.0), Some(0.2));
+        assert_eq!(state.applied_filter.can_id, "0x100");
+        assert!(state.update_debounced_filter(2.21).is_none());
+        assert_eq!(state.applied_filter.can_id, "0x200");
+    }
+
     fn frame(timestamp: f64, can_id: u32) -> FrameRow {
         FrameRow {
             frame: CanFrame {
@@ -296,6 +419,8 @@ mod tests {
                 data: [0; 64],
             },
             message_name: None,
+            time_origin: 0.0,
+            start_time: None,
         }
     }
 }

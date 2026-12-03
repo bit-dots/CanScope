@@ -1,21 +1,48 @@
+use std::collections::BTreeSet;
+
 use canscope_app_core::{
     AppState, ChannelBinding, Command, DbcCommand, DbcResource, Event, LoopScope, PlaybackCommand,
-    PlaybackMode, PlaybackSnapshot, PlaybackStatus,
+    PlaybackMode, PlaybackSnapshot, PlaybackStatus, PlaylistEntrySnapshot, SourceChannelMapping,
 };
 use egui::Ui;
+
+#[derive(Default)]
+pub struct PlaybackPanelState {
+    selected_entries: BTreeSet<usize>,
+}
 
 pub fn render(
     root: &mut Ui,
     state: &mut AppState,
+    panel_state: &mut PlaybackPanelState,
     playback: &PlaybackSnapshot,
     playback_mode: PlaybackMode,
     loop_scope: LoopScope,
     dbc_resources: &[DbcResource],
     channel_bindings: &[ChannelBinding],
+    playlist_entries: &[PlaylistEntrySnapshot],
 ) -> Vec<Event> {
     let mut events = Vec::new();
+    let playlist_mutable = playback.state == PlaybackStatus::Stopped;
     root.horizontal_wrapped(|ui| {
-        let has_source = state.session.load == canscope_app_core::LoadState::Ready;
+        let has_source = state.session.load == canscope_app_core::LoadState::Ready
+            && playlist_entries.iter().any(|entry| entry.enabled);
+        if ui
+            .add_enabled(playlist_mutable, egui::Button::new("添加文件"))
+            .clicked()
+        {
+            events.push(Event::PlaybackCommandRequested(
+                PlaybackCommand::OpenFileDialog,
+            ));
+        }
+        if ui
+            .add_enabled(playlist_mutable, egui::Button::new("添加文件夹"))
+            .clicked()
+        {
+            events.push(Event::PlaybackCommandRequested(
+                PlaybackCommand::OpenFolderDialog,
+            ));
+        }
         if ui
             .add_enabled(has_source, egui::Button::new("播放"))
             .clicked()
@@ -112,6 +139,201 @@ pub fn render(
             ))));
         }
     });
+    root.separator();
+    egui::CollapsingHeader::new(format!("播放列表 ({})", playlist_entries.len()))
+        .default_open(true)
+        .show(root, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(format!(
+                    "已启用 {}/{} · 已选 {}",
+                    playlist_entries
+                        .iter()
+                        .filter(|entry| entry.enabled)
+                        .count(),
+                    playlist_entries.len(),
+                    panel_state.selected_entries.len()
+                ));
+                if ui
+                    .add_enabled(
+                        playlist_mutable && !panel_state.selected_entries.is_empty(),
+                        egui::Button::new("移除所选"),
+                    )
+                    .clicked()
+                {
+                    events.push(state.apply(Command::Playback(
+                        PlaybackCommand::RemovePlaylistEntries(
+                            panel_state.selected_entries.iter().copied().collect(),
+                        ),
+                    )));
+                    panel_state.selected_entries.clear();
+                }
+            });
+            if playlist_entries.is_empty() {
+                ui.label("没有已加载的文件");
+            }
+            for (index, entry) in playlist_entries.iter().enumerate() {
+                ui.group(|ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        let mut selected = panel_state.selected_entries.contains(&index);
+                        if ui
+                            .checkbox(&mut selected, format!("选择第 {} 项", index + 1))
+                            .changed()
+                        {
+                            if selected {
+                                panel_state.selected_entries.insert(index);
+                            } else {
+                                panel_state.selected_entries.remove(&index);
+                            }
+                        }
+                        let mut enabled = entry.enabled;
+                        if ui
+                            .add_enabled(
+                                playback.state == PlaybackStatus::Stopped,
+                                egui::Checkbox::new(&mut enabled, "启用"),
+                            )
+                            .changed()
+                        {
+                            events.push(state.apply(Command::Playback(
+                                PlaybackCommand::SetPlaylistEntryEnabled { index, enabled },
+                            )));
+                        }
+                        if entry.current {
+                            ui.strong(&entry.file_name);
+                        } else {
+                            ui.label(&entry.file_name);
+                        }
+                        ui.label(format!(
+                            "{} 帧 · {}",
+                            entry
+                                .total_frames
+                                .map_or_else(|| "未知".to_string(), |frames| frames.to_string()),
+                            entry.duration.map_or_else(
+                                || "时长未知".to_string(),
+                                |duration| format!("{duration:.3}s")
+                            )
+                        ));
+                        if ui
+                            .add_enabled(playlist_mutable, egui::Button::new("移除"))
+                            .clicked()
+                        {
+                            events.push(state.apply(Command::Playback(
+                                PlaybackCommand::RemovePlaylistEntries(vec![index]),
+                            )));
+                            panel_state.selected_entries.clear();
+                        }
+                    });
+                    if let Some(duration) = entry.duration.filter(|duration| *duration > 0.0) {
+                        let mut start = entry.play_start_offset;
+                        let mut end = entry.play_end_offset.unwrap_or(duration);
+                        let mut changed = false;
+                        ui.horizontal(|ui| {
+                            ui.label("播放区间");
+                            changed |= ui
+                                .add_enabled(
+                                    playlist_mutable,
+                                    egui::DragValue::new(&mut start)
+                                        .range(0.0..=duration)
+                                        .speed(0.05)
+                                        .suffix("s"),
+                                )
+                                .changed();
+                            ui.label("至");
+                            changed |= ui
+                                .add_enabled(
+                                    playlist_mutable,
+                                    egui::DragValue::new(&mut end)
+                                        .range(0.0..=duration)
+                                        .speed(0.05)
+                                        .suffix("s"),
+                                )
+                                .changed();
+                        });
+                        if changed {
+                            events.push(state.apply(Command::Playback(
+                                PlaybackCommand::SetPlaylistEntryOffsets {
+                                    index,
+                                    start,
+                                    end: Some(end),
+                                },
+                            )));
+                        }
+                    }
+                    egui::CollapsingHeader::new("通道映射")
+                        .default_open(false)
+                        .show(ui, |ui| {
+                            for source_bus in 0..entry.bus_count {
+                                let mut logical_bus = entry
+                                    .channel_mappings
+                                    .iter()
+                                    .find(|mapping| mapping.source_bus_id == source_bus)
+                                    .map_or(source_bus, |mapping| mapping.logical_bus_id);
+                                let mut mapping_changed = false;
+                                ui.add_enabled_ui(playlist_mutable, |ui| {
+                                    egui::ComboBox::from_id_salt((
+                                        "playlist-channel-mapping",
+                                        index,
+                                        source_bus,
+                                    ))
+                                    .selected_text(format!(
+                                        "源 CAN {} → CAN {}",
+                                        source_bus + 1,
+                                        logical_bus + 1
+                                    ))
+                                    .show_ui(ui, |ui| {
+                                        for target in 0..16 {
+                                            mapping_changed |= ui
+                                                .selectable_value(
+                                                    &mut logical_bus,
+                                                    target,
+                                                    format!("CAN {}", target + 1),
+                                                )
+                                                .changed();
+                                        }
+                                    });
+                                });
+                                if mapping_changed {
+                                    let mut mappings = entry.channel_mappings.clone();
+                                    mappings.retain(|mapping| mapping.source_bus_id != source_bus);
+                                    if logical_bus != source_bus {
+                                        mappings.push(SourceChannelMapping {
+                                            source_bus_id: source_bus,
+                                            logical_bus_id: logical_bus,
+                                        });
+                                    }
+                                    events.push(state.apply(Command::Playback(
+                                        PlaybackCommand::SetFileChannelMapping {
+                                            file_path: entry.file_path.clone(),
+                                            mappings,
+                                        },
+                                    )));
+                                }
+                            }
+                        });
+                });
+            }
+            let enabled_entries: Vec<_> = playlist_entries
+                .iter()
+                .filter(|entry| entry.enabled)
+                .collect();
+            let total_duration = enabled_entries
+                .iter()
+                .map(|entry| entry.duration)
+                .collect::<Option<Vec<_>>>()
+                .map(|durations| durations.into_iter().sum::<f64>());
+            let total_frames = enabled_entries
+                .iter()
+                .map(|entry| entry.total_frames)
+                .collect::<Option<Vec<_>>>()
+                .map(|frames| frames.into_iter().sum::<u64>());
+            ui.label(format!(
+                "启用列表合计：{} 帧 · {}",
+                total_frames.map_or_else(|| "未知".to_string(), |frames| frames.to_string()),
+                total_duration.map_or_else(
+                    || "时长未知".to_string(),
+                    |duration| { format!("{duration:.3}s") }
+                )
+            ));
+        });
     root.separator();
     let position = playback
         .current_time
@@ -228,16 +450,33 @@ mod tests {
     fn playback_controls_emit_app_core_events() {
         let mut state = AppState::default();
         state.session.load = canscope_app_core::LoadState::Ready;
+        let playlist = [PlaylistEntrySnapshot {
+            file_name: "test.asc".into(),
+            file_path: "test.asc".into(),
+            enabled: true,
+            current: true,
+            start_time: None,
+            duration: Some(1.0),
+            total_frames: Some(1),
+            bus_count: 1,
+            global_start_offset: 0.0,
+            play_start_offset: 0.0,
+            play_end_offset: None,
+            channel_mappings: Vec::new(),
+        }];
         let mut events = Vec::new();
+        let mut panel_state = PlaybackPanelState::default();
         let mut harness = Harness::builder().allow_missing_glyphs().build_ui(|ui| {
             events.extend(render(
                 ui,
                 &mut state,
+                &mut panel_state,
                 &PlaybackSnapshot::default(),
                 PlaybackMode::Continuous,
                 LoopScope::All,
                 &[],
                 &[],
+                &playlist,
             ));
         });
 
@@ -255,21 +494,92 @@ mod tests {
     fn controls_are_disabled_without_a_loaded_source() {
         let mut state = AppState::default();
         let mut events = Vec::new();
+        let mut panel_state = PlaybackPanelState::default();
         let mut harness = Harness::builder().allow_missing_glyphs().build_ui(|ui| {
-            events = render(
+            events.extend(render(
                 ui,
                 &mut state,
+                &mut panel_state,
                 &PlaybackSnapshot::default(),
                 PlaybackMode::Continuous,
                 LoopScope::All,
                 &[],
                 &[],
-            );
+                &[],
+            ));
         });
 
         harness.get_by_label("播放").click();
         harness.run();
         drop(harness);
         assert!(events.is_empty());
+    }
+
+    #[test]
+    fn selected_playlist_entries_can_be_removed_together() {
+        let mut state = AppState::default();
+        let playlist = (0..2)
+            .map(|index| PlaylistEntrySnapshot {
+                file_name: format!("test-{index}.asc"),
+                file_path: format!("test-{index}.asc"),
+                enabled: true,
+                current: false,
+                start_time: None,
+                duration: Some(1.0),
+                total_frames: Some(1),
+                bus_count: 1,
+                global_start_offset: 0.0,
+                play_start_offset: 0.0,
+                play_end_offset: None,
+                channel_mappings: Vec::new(),
+            })
+            .collect::<Vec<_>>();
+        let mut events = Vec::new();
+        let mut panel_state = PlaybackPanelState::default();
+        let mut harness = Harness::builder().allow_missing_glyphs().build_ui(|ui| {
+            events = render(
+                ui,
+                &mut state,
+                &mut panel_state,
+                &PlaybackSnapshot::default(),
+                PlaybackMode::Continuous,
+                LoopScope::All,
+                &[],
+                &[],
+                &playlist,
+            );
+        });
+
+        harness.get_by_label("选择第 1 项").click();
+        harness.run();
+        harness.get_by_label("选择第 2 项").click();
+        harness.run();
+        drop(harness);
+        assert_eq!(panel_state.selected_entries, BTreeSet::from([0, 1]));
+
+        let mut harness = Harness::builder().allow_missing_glyphs().build_ui(|ui| {
+            events.extend(render(
+                ui,
+                &mut state,
+                &mut panel_state,
+                &PlaybackSnapshot::default(),
+                PlaybackMode::Continuous,
+                LoopScope::All,
+                &[],
+                &[],
+                &playlist,
+            ));
+        });
+        harness.get_by_label("移除所选").click();
+        harness.run();
+        drop(harness);
+
+        assert!(panel_state.selected_entries.is_empty());
+        assert_eq!(
+            events,
+            vec![Event::PlaybackCommandRequested(
+                PlaybackCommand::RemovePlaylistEntries(vec![0, 1])
+            )]
+        );
     }
 }

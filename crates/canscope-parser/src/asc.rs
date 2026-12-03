@@ -21,6 +21,72 @@ const READ_PAGE_SIZE: usize = 512;
 const MAX_PAGE_SIZE: usize = 4096;
 const INDEX_SCHEMA_VERSION: i64 = 5;
 
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FrameQuery {
+    pub can_id: Option<u32>,
+    pub time_start: Option<f64>,
+    pub time_end: Option<f64>,
+    pub bus_ids: Option<Vec<u8>>,
+    pub flags_mask: u8,
+    pub flags_value: u8,
+    pub dlc: Option<u8>,
+    pub data_hex_contains: Option<String>,
+}
+
+fn frame_query_where(query: &FrameQuery) -> Option<(String, Vec<rusqlite::types::Value>)> {
+    let mut predicates = Vec::new();
+    let mut values = Vec::new();
+    if let Some(bus_ids) = &query.bus_ids {
+        if bus_ids.is_empty() {
+            return None;
+        }
+        predicates.push(format!(
+            "bus_id IN ({})",
+            std::iter::repeat_n("?", bus_ids.len())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+        values.extend(
+            bus_ids
+                .iter()
+                .map(|bus_id| rusqlite::types::Value::Integer(i64::from(*bus_id))),
+        );
+    }
+    if let Some(can_id) = query.can_id {
+        predicates.push("can_id = ?".to_string());
+        values.push(rusqlite::types::Value::Integer(i64::from(can_id)));
+    }
+    if let Some(time_start) = query.time_start {
+        predicates.push("timestamp >= ?".to_string());
+        values.push(rusqlite::types::Value::Real(time_start));
+    }
+    if let Some(time_end) = query.time_end {
+        predicates.push("timestamp <= ?".to_string());
+        values.push(rusqlite::types::Value::Real(time_end));
+    }
+    if query.flags_mask != 0 {
+        predicates.push("(flags & ?) = ?".to_string());
+        values.push(rusqlite::types::Value::Integer(i64::from(query.flags_mask)));
+        values.push(rusqlite::types::Value::Integer(i64::from(
+            query.flags_value & query.flags_mask,
+        )));
+    }
+    if let Some(dlc) = query.dlc {
+        predicates.push("dlc = ?".to_string());
+        values.push(rusqlite::types::Value::Integer(i64::from(dlc)));
+    }
+    if let Some(data_hex) = query.data_hex_contains.as_deref() {
+        predicates.push("instr(hex(substr(data, 1, dlc)), ?) > 0".to_string());
+        values.push(rusqlite::types::Value::Text(data_hex.to_ascii_uppercase()));
+    }
+    let where_clause = if predicates.is_empty() {
+        String::new()
+    } else {
+        format!(" WHERE {}", predicates.join(" AND "))
+    };
+    Some((where_clause, values))
+}
+
 fn normalized_csv_header(value: &str) -> String {
     value
         .trim_start_matches('\u{feff}')
@@ -196,6 +262,7 @@ pub struct AscReader {
     metadata: StreamMetadata,
     timestamp_origin: f64,
     connection: Mutex<Connection>,
+    count_cache: Mutex<Option<(FrameQuery, u64)>>,
     cursor: u64,
     page: VecDeque<CanFrame>,
 }
@@ -356,6 +423,7 @@ impl AscReader {
             metadata,
             timestamp_origin,
             connection: Mutex::new(connection),
+            count_cache: Mutex::new(None),
             cursor: 0,
             page: VecDeque::new(),
         })
@@ -793,35 +861,96 @@ impl AscReader {
         time_start: Option<f64>,
         time_end: Option<f64>,
     ) -> Result<(u64, Vec<CanFrame>), ParseError> {
+        self.query_page_by_filter(
+            offset,
+            limit,
+            &FrameQuery {
+                can_id,
+                time_start,
+                time_end,
+                ..FrameQuery::default()
+            },
+        )
+    }
+
+    pub fn query_page_by_bus_ids(
+        &self,
+        offset: u64,
+        limit: usize,
+        can_id: Option<u32>,
+        time_start: Option<f64>,
+        time_end: Option<f64>,
+        bus_ids: Option<&[u8]>,
+    ) -> Result<(u64, Vec<CanFrame>), ParseError> {
+        self.query_page_by_filter(
+            offset,
+            limit,
+            &FrameQuery {
+                can_id,
+                time_start,
+                time_end,
+                bus_ids: bus_ids.map(<[u8]>::to_vec),
+                ..FrameQuery::default()
+            },
+        )
+    }
+
+    pub fn query_page_by_filter(
+        &self,
+        offset: u64,
+        limit: usize,
+        query: &FrameQuery,
+    ) -> Result<(u64, Vec<CanFrame>), ParseError> {
+        let total = self.count_by_filter(query)?;
+        let frames = self.read_query_page_by_filter(offset, limit, query)?;
+        Ok((total, frames))
+    }
+
+    pub fn count_by_filter(&self, query: &FrameQuery) -> Result<u64, ParseError> {
+        if let Some((_, total)) = self
+            .count_cache
+            .lock()
+            .map_err(|error| ParseError::IndexError(error.to_string()))?
+            .as_ref()
+            .filter(|(cached_query, _)| cached_query == query)
+        {
+            return Ok(*total);
+        }
+        let Some((where_clause, values)) = frame_query_where(query) else {
+            return Ok(0);
+        };
         let connection = self
             .connection
             .lock()
             .map_err(|e| ParseError::IndexError(e.to_string()))?;
-        let mut predicates = Vec::new();
-        let mut values = Vec::new();
-        if let Some(can_id) = can_id {
-            predicates.push("can_id = ?");
-            values.push(rusqlite::types::Value::Integer(i64::from(can_id)));
-        }
-        if let Some(time_start) = time_start {
-            predicates.push("timestamp >= ?");
-            values.push(rusqlite::types::Value::Real(time_start));
-        }
-        if let Some(time_end) = time_end {
-            predicates.push("timestamp <= ?");
-            values.push(rusqlite::types::Value::Real(time_end));
-        }
-        let where_clause = if predicates.is_empty() {
-            String::new()
-        } else {
-            format!(" WHERE {}", predicates.join(" AND "))
-        };
         let total: i64 = connection
             .query_row(
                 &format!("SELECT COUNT(*) FROM frames{where_clause}"),
-                rusqlite::params_from_iter(values.iter()),
+                rusqlite::params_from_iter(values),
                 |row| row.get(0),
             )
+            .map_err(|e| ParseError::IndexError(e.to_string()))?;
+        let total = total as u64;
+        *self
+            .count_cache
+            .lock()
+            .map_err(|error| ParseError::IndexError(error.to_string()))? =
+            Some((query.clone(), total));
+        Ok(total)
+    }
+
+    pub fn read_query_page_by_filter(
+        &self,
+        offset: u64,
+        limit: usize,
+        query: &FrameQuery,
+    ) -> Result<Vec<CanFrame>, ParseError> {
+        let Some((where_clause, mut values)) = frame_query_where(query) else {
+            return Ok(Vec::new());
+        };
+        let connection = self
+            .connection
+            .lock()
             .map_err(|e| ParseError::IndexError(e.to_string()))?;
         let mut statement = connection
             .prepare(&format!(
@@ -845,7 +974,7 @@ impl AscReader {
         let frames = rows
             .map(|row| row.map_err(|e| ParseError::IndexError(e.to_string())))
             .collect::<Result<Vec<_>, _>>()?;
-        Ok((total as u64, frames))
+        Ok(frames)
     }
 
     pub fn for_each_frame(
@@ -1248,7 +1377,7 @@ mod tests {
 
     use canscope_core::{CanFrameStream, FileFormat};
 
-    use crate::AscReader;
+    use crate::{AscReader, FrameQuery};
 
     fn write_temp_asc(name: &str, content: &str) -> String {
         let dir = std::env::temp_dir();
@@ -1572,6 +1701,35 @@ End Triggerblock
         assert_eq!(total, 2);
         assert_eq!(frames.len(), 1);
         assert!((frames[0].timestamp - 0.02).abs() < 1e-9);
+
+        let (bus_total, bus_frames) = reader
+            .query_page_by_bus_ids(0, 10, None, None, None, Some(&[0]))
+            .unwrap();
+        assert_eq!(bus_total, 3);
+        assert!(bus_frames.iter().all(|frame| frame.bus_id == 0));
+        let (empty_total, empty_frames) = reader
+            .query_page_by_bus_ids(0, 10, None, None, None, Some(&[]))
+            .unwrap();
+        assert_eq!(empty_total, 0);
+        assert!(empty_frames.is_empty());
+        let query = FrameQuery {
+            can_id: Some(0x100),
+            time_start: Some(0.01),
+            time_end: Some(0.02),
+            bus_ids: Some(vec![0]),
+            flags_mask: 8,
+            flags_value: 0,
+            dlc: Some(1),
+            data_hex_contains: Some("02".into()),
+        };
+        let (query_total, query_frames) = reader.query_page_by_filter(0, 10, &query).unwrap();
+        assert_eq!(query_total, 1);
+        assert_eq!(query_frames[0].timestamp, 0.02);
+        assert_eq!(reader.count_by_filter(&query).unwrap(), query_total);
+        assert_eq!(
+            reader.read_query_page_by_filter(0, 10, &query).unwrap(),
+            query_frames
+        );
 
         drop(reader);
         let mut reused_progress = Vec::new();

@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError};
@@ -6,9 +6,10 @@ use std::thread::JoinHandle;
 use std::time::Instant;
 
 use canscope_app_core::{
-    ChannelBinding, ChartSignalRef, DbcConflictPolicy, DbcResource, FrameRow, IndexTaskMessage,
-    LoopScope, PlaybackDriver, PlaybackDriverError, PlaybackFrame, PlaybackMode, PlaybackTick,
-    ProjectConfig, SessionSnapshot, start_asc_index_task,
+    ChannelBinding, ChartSignalRef, DbcConflictPolicy, DbcResource, FrameFilter, FramePage,
+    FrameRow, IndexTaskMessage, LoopScope, PlaybackDriver, PlaybackDriverError, PlaybackFrame,
+    PlaybackMode, PlaybackTick, PlaylistEntrySnapshot, ProjectConfig, SessionSnapshot,
+    SourceChannelMapping, start_asc_index_task,
 };
 use canscope_chartdata::{
     AppendError, ChartDataStore, MemoryBudget, Precision, SeriesKey, SeriesMeta,
@@ -24,6 +25,7 @@ pub struct SessionRuntime {
     driver: PlaybackDriver,
     signals: Vec<ChartSignalRef>,
     pending_index: Option<PendingIndex>,
+    queued_indices: VecDeque<(std::path::PathBuf, std::path::PathBuf)>,
     last_appended_timestamp: Option<f64>,
     frame_log: FrameLog,
     playback_mode: PlaybackMode,
@@ -65,7 +67,7 @@ impl FrameLog {
         self.next_sequence = self.next_sequence.saturating_add(1);
     }
 
-    fn append(&mut self, frame: &PlaybackFrame) {
+    fn append(&mut self, frame: &PlaybackFrame, driver: &PlaybackDriver) {
         if self.rows.len() == FRAME_LOG_LIMIT {
             self.rows.pop_front();
         }
@@ -82,19 +84,22 @@ impl FrameLog {
             dlc: frame.dlc,
             data: *frame.data,
         };
+        let (time_origin, start_time) = driver.frame_time_context(frame);
         self.rows.push_back((
             self.next_sequence,
             FrameRow {
                 frame: can_frame,
                 message_name: frame.message_name.clone(),
+                time_origin,
+                start_time,
             },
         ));
         self.next_sequence = self.next_sequence.saturating_add(1);
     }
 
-    fn append_batch(&mut self, frames: &[PlaybackFrame]) {
+    fn append_batch(&mut self, frames: &[PlaybackFrame], driver: &PlaybackDriver) {
         for frame in frames {
-            self.append(frame);
+            self.append(frame, driver);
         }
     }
 
@@ -135,6 +140,7 @@ impl Default for SessionRuntime {
             driver: PlaybackDriver::default(),
             signals: Vec::new(),
             pending_index: None,
+            queued_indices: VecDeque::new(),
             last_appended_timestamp: None,
             frame_log: FrameLog::default(),
             playback_mode: PlaybackMode::Continuous,
@@ -146,14 +152,41 @@ impl Default for SessionRuntime {
 impl SessionRuntime {
     pub fn begin_add_asc(&mut self, path: impl AsRef<Path>, cache_dir: impl AsRef<Path>) {
         let path = path.as_ref().to_path_buf();
-        let (receiver, worker) =
-            start_asc_index_task(path.clone(), cache_dir.as_ref().to_path_buf());
+        let cache_dir = cache_dir.as_ref().to_path_buf();
+        if self.pending_index.is_some() {
+            self.queued_indices.push_back((path, cache_dir));
+            return;
+        }
+        self.start_index_task(path, cache_dir);
+    }
+
+    pub fn begin_add_ascs(
+        &mut self,
+        paths: impl IntoIterator<Item = std::path::PathBuf>,
+        cache_dir: impl AsRef<Path>,
+    ) {
+        let cache_dir = cache_dir.as_ref().to_path_buf();
+        for path in paths {
+            self.begin_add_asc(path, &cache_dir);
+        }
+    }
+
+    fn start_index_task(&mut self, path: std::path::PathBuf, cache_dir: std::path::PathBuf) {
+        let (receiver, worker) = start_asc_index_task(path.clone(), cache_dir);
         self.driver.session.load = canscope_app_core::LoadState::Indexing { indexed_frames: 0 };
         self.pending_index = Some(PendingIndex {
             path,
             receiver,
             worker,
         });
+    }
+
+    fn start_queued_index(&mut self) {
+        if self.pending_index.is_none()
+            && let Some((path, cache_dir)) = self.queued_indices.pop_front()
+        {
+            self.start_index_task(path, cache_dir);
+        }
     }
 
     pub fn poll_index_task(&mut self) -> Result<bool, SessionRuntimeError> {
@@ -176,13 +209,16 @@ impl SessionRuntime {
                     }
                     match *result {
                         Ok(reader) => {
-                            self.driver.add_reader(reader, pending.path)?;
+                            let result = self.driver.add_reader(reader, pending.path);
+                            self.start_queued_index();
+                            result?;
                             return Ok(true);
                         }
                         Err(error) => {
                             self.driver.session.load = canscope_app_core::LoadState::Error {
                                 message: error.to_string(),
                             };
+                            self.start_queued_index();
                             return Err(PlaybackDriverError::from(error).into());
                         }
                     }
@@ -199,6 +235,7 @@ impl SessionRuntime {
                     self.driver.session.load = canscope_app_core::LoadState::Error {
                         message: "ASC index worker disconnected before reporting a result".into(),
                     };
+                    self.start_queued_index();
                     return Err(SessionRuntimeError::IndexWorkerDisconnected);
                 }
             }
@@ -278,8 +315,61 @@ impl SessionRuntime {
         self.driver.session.snapshot()
     }
 
+    pub fn source_query_revision(&self) -> u64 {
+        self.driver.source_query_revision()
+    }
+
+    pub fn playlist_entries(&self) -> Vec<PlaylistEntrySnapshot> {
+        self.driver.playlist_entries()
+    }
+
+    pub fn set_playlist_entry_enabled(
+        &mut self,
+        index: usize,
+        enabled: bool,
+    ) -> Result<(), SessionRuntimeError> {
+        self.driver.set_playlist_entry_enabled(index, enabled)?;
+        Ok(())
+    }
+
+    pub fn set_playlist_entry_offsets(
+        &mut self,
+        index: usize,
+        start: f64,
+        end: Option<f64>,
+    ) -> Result<(), SessionRuntimeError> {
+        self.driver.set_playlist_entry_offsets(index, start, end)?;
+        Ok(())
+    }
+
+    pub fn remove_playlist_entries(
+        &mut self,
+        indices: &[usize],
+    ) -> Result<(), SessionRuntimeError> {
+        self.driver.remove_playlist_entries(indices)?;
+        Ok(())
+    }
+
+    pub fn set_file_channel_mapping(
+        &mut self,
+        file_path: &str,
+        mappings: Vec<SourceChannelMapping>,
+    ) -> Result<(), SessionRuntimeError> {
+        self.driver.set_file_channel_mapping(file_path, mappings)?;
+        Ok(())
+    }
+
     pub fn frame_log(&self) -> &FrameLog {
         &self.frame_log
+    }
+
+    pub fn query_frame_page(
+        &self,
+        filter: &FrameFilter,
+        offset: u64,
+        limit: usize,
+    ) -> Result<FramePage, SessionRuntimeError> {
+        Ok(self.driver.query_frame_page(filter, offset, limit)?)
     }
 
     pub fn project_config(&self) -> &ProjectConfig {
@@ -375,7 +465,7 @@ impl SessionRuntime {
 
     fn append_tick(&mut self, tick: &PlaybackTick) -> Result<(), SessionRuntimeError> {
         self.append_decoded(tick)?;
-        self.frame_log.append_batch(&tick.frames);
+        self.frame_log.append_batch(&tick.frames, &self.driver);
         Ok(())
     }
 
@@ -604,8 +694,8 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "manual N4b sparse/full signal tick benchmark"]
-    fn benchmark_tick_p95_with_one_and_fifty_selected_signals() {
+    #[ignore = "manual N4b SourceQuery and sparse/full signal benchmark"]
+    fn benchmark_source_query_and_tick_p95() {
         let test_dir = std::env::temp_dir().join(format!(
             "canscope_session_runtime_{}_tick_bench",
             std::process::id()
@@ -617,7 +707,7 @@ mod tests {
         let mut asc = String::from(
             "date Wed Dec 31 13:15:30 2025\nbase hex  timestamps absolute\ninternal events logged\nBegin Triggerblock Wed Dec 31 13:15:30 2025\n",
         );
-        for index in 0..2_000 {
+        for index in 0..100_000 {
             asc.push_str(&format!(
                 "   {:.6} 1  100             Rx   d 8 00 00 00 00 00 00 00 00\n",
                 index as f64 / 1000.0
@@ -662,6 +752,26 @@ mod tests {
             let start = Instant::now();
             let mut tick_samples_ms = Vec::with_capacity(100);
             let mut chart_samples_ms = Vec::with_capacity(100);
+            let mut query_samples_ms = Vec::with_capacity(30);
+            let query_filter = FrameFilter {
+                can_id: "0x100".into(),
+                data_hex: "00".into(),
+                ..FrameFilter::default()
+            };
+            for sample in 0..30 {
+                let offset = match sample % 3 {
+                    0 => 0,
+                    1 => 50_000,
+                    _ => 99_000,
+                };
+                let before_query = Instant::now();
+                let page = runtime
+                    .query_frame_page(&query_filter, offset, 512)
+                    .unwrap();
+                query_samples_ms.push(before_query.elapsed().as_secs_f64() * 1000.0);
+                assert_eq!(page.total, 100_000);
+                assert_eq!(page.rows.len(), 512);
+            }
             for frame in 0..100 {
                 let target = start + Duration::from_millis(frame * 10);
                 let before = Instant::now();
@@ -676,14 +786,16 @@ mod tests {
             }
             tick_samples_ms.sort_by(f64::total_cmp);
             chart_samples_ms.sort_by(f64::total_cmp);
+            query_samples_ms.sort_by(f64::total_cmp);
             let tick_p95 = tick_samples_ms[(tick_samples_ms.len() * 95).div_ceil(100) - 1];
             let chart_p95 = chart_samples_ms[(chart_samples_ms.len() * 95).div_ceil(100) - 1];
-            results.push((selected_count, tick_p95, chart_p95));
+            let query_p95 = query_samples_ms[(query_samples_ms.len() * 95).div_ceil(100) - 1];
+            results.push((selected_count, tick_p95, chart_p95, query_p95));
         }
 
         println!(
-            "N4b real ASC+DBC p95 (100 Hz, 50 DBC signals): tick one/fifty={:.3}/{:.3}ms, chart-scene one/fifty={:.3}/{:.3}ms",
-            results[0].1, results[1].1, results[0].2, results[1].2
+            "N4b real ASC+DBC p95 (100 Hz, 100k frames, 50 DBC signals): tick one/fifty={:.3}/{:.3}ms, chart-scene one/fifty={:.3}/{:.3}ms, SourceQuery one/fifty={:.3}/{:.3}ms",
+            results[0].1, results[1].1, results[0].2, results[1].2, results[0].3, results[1].3
         );
         drop(results);
         fs::remove_dir_all(test_dir).unwrap();

@@ -1044,7 +1044,7 @@ fn get_frame_page(
                         dbc.and_then(|dbc| {
                             dbc.get_message_for_frame(frame.can_id, frame.is_extended)
                         })
-                            .map(|message| message.name.as_str())
+                        .map(|message| message.name.as_str())
                     };
                     if !matches_frame_table_filter(
                         &frame,
@@ -1273,11 +1273,8 @@ fn get_chart_data(
             .for_each_frame(local_start, local_end, |mut frame| {
                 frame.timestamp += source.global_offset;
                 frame.bus_id = logical_bus_id(&source.channel_mapping, frame.bus_id);
-                let exact_signal_indexes = signals_by_can_id.get(&(
-                    Some(frame.bus_id),
-                    frame.can_id,
-                    frame.is_extended,
-                ));
+                let exact_signal_indexes =
+                    signals_by_can_id.get(&(Some(frame.bus_id), frame.can_id, frame.is_extended));
                 let any_channel_signal_indexes =
                     signals_by_can_id.get(&(None, frame.can_id, frame.is_extended));
                 if exact_signal_indexes.is_none() && any_channel_signal_indexes.is_none() {
@@ -2559,12 +2556,11 @@ fn update_project_state(
     dbc_conflict_policy: Option<DbcConflictPolicy>,
     dbc_resources: Option<Vec<String>>,
 ) -> Result<(), String> {
-    let configuration_changed =
-        channel_ids.is_some()
-            || disabled_channel_ids.is_some()
-            || dbc_bindings.is_some()
-            || dbc_conflict_policy.is_some()
-            || dbc_resources.is_some();
+    let configuration_changed = channel_ids.is_some()
+        || disabled_channel_ids.is_some()
+        || dbc_bindings.is_some()
+        || dbc_conflict_policy.is_some()
+        || dbc_resources.is_some();
     let _engine_guard = if configuration_changed {
         let guard = state.engine.lock().map_err(|e| e.to_string())?;
         if guard
@@ -2849,9 +2845,11 @@ mod tests {
         assert!(validate_asc_path(Path::new("capture.ASC")).is_ok());
         assert!(validate_asc_path(Path::new("capture.csv")).is_ok());
         assert!(validate_asc_path(Path::new("capture.CSV")).is_ok());
-        assert!(validate_asc_path(Path::new("capture.blf"))
-            .unwrap_err()
-            .contains("仅支持 ASC 或 CSV"));
+        assert!(
+            validate_asc_path(Path::new("capture.blf"))
+                .unwrap_err()
+                .contains("仅支持 ASC 或 CSV")
+        );
     }
 
     #[test]

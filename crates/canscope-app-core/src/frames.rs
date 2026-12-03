@@ -47,12 +47,15 @@ pub struct FrameFilter {
 pub struct FrameRow {
     pub frame: CanFrame,
     pub message_name: Option<String>,
+    pub time_origin: f64,
+    pub start_time: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct FramePage {
     pub total: u64,
     pub offset: u64,
+    pub previous_timestamp: Option<f64>,
     pub rows: Vec<FrameRow>,
 }
 
@@ -135,7 +138,7 @@ pub fn matches_frame_filter(
 pub fn format_frame_time(
     timestamp: f64,
     previous_timestamp: Option<f64>,
-    _origin: f64,
+    origin: f64,
     format: FrameTimeFormat,
     start_time: Option<&str>,
 ) -> String {
@@ -147,11 +150,11 @@ pub fn format_frame_time(
         ),
         FrameTimeFormat::Absolute => {
             if let Some(start_time) = start_time
-                && let Some(formatted) = format_absolute_datetime(start_time, timestamp)
+                && let Some(formatted) = format_absolute_datetime(start_time, timestamp + origin)
             {
                 return formatted;
             }
-            let total_millis = (timestamp.max(0.0) * 1000.0).round() as u64;
+            let total_millis = ((timestamp + origin).max(0.0) * 1000.0).round() as u64;
             let hours = total_millis / 3_600_000;
             let minutes = total_millis / 60_000 % 60;
             let seconds = total_millis / 1000 % 60;
@@ -295,6 +298,20 @@ mod tests {
                 Some("2025-12-31T23:59:59.500")
             ),
             "2026-01-01 00:00:00.500"
+        );
+    }
+
+    #[test]
+    fn absolute_frame_time_applies_source_timestamp_origin() {
+        assert_eq!(
+            format_frame_time(
+                0.1,
+                None,
+                10.0,
+                FrameTimeFormat::Absolute,
+                Some("2026-01-01T10:00:00"),
+            ),
+            "2026-01-01 10:00:10.100"
         );
     }
 

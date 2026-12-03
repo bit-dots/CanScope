@@ -1525,10 +1525,12 @@ mod tests {
             .next_batch_timed(2, start + Duration::from_secs(1))
             .unwrap();
         assert_eq!(after_update.len(), 2);
-        assert!(after_update.iter().all(|frame| frame
-            .signals
-            .as_ref()
-            .is_some_and(|signals| !signals.is_empty())));
+        assert!(after_update.iter().all(|frame| {
+            frame
+                .signals
+                .as_ref()
+                .is_some_and(|signals| !signals.is_empty())
+        }));
     }
 
     #[test]

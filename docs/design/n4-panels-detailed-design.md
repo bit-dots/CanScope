@@ -234,7 +234,7 @@ pub trait FrameRows {
 
 - 常量沿用 legacy：`ROW_HEIGHT = 28`、`PAGE_SIZE = 512`、`OVERSCAN ≈ 20`；固定行高使虚拟化简单。
 - **PlaybackLog**：播放/步进时追加的最近帧（默认上限如 200k 行，超出丢弃最旧），保持 `frameOffset`/淘汰计数不变量；自动滚动到末尾（用户滚离底部则停止跟随）。
-- **SourceQuery**：激活过滤/搜索时 `AscReader::query_page(offset, PAGE_SIZE, &filter)` 分页；`OFFSET` 大偏移的线性代价作为已知风险（§14）。后端页大小通常 ≤512（带 `playback_time` 时放宽到 4096）。`FrameFilter.channel` 表示逻辑通道；查询每个文件时，必须按该文件的 channel mapping 转为源 `bus_id` 集合后过滤，不能直接比较源通道号与逻辑通道号。
+- **SourceQuery**：激活过滤/搜索时通过 SQLite 分页；计数与分页读取可分开调用，避免仅取一页时构造并丢弃结果行。读取可见页时合并页首前项时间查询（同一源文件内）；`OFFSET` 大偏移的线性代价作为已知风险（§14）。后端页大小通常 ≤512（带 `playback_time` 时放宽到 4096）。`FrameFilter.channel` 表示逻辑通道；查询每个文件时，必须按该文件的 channel mapping 转为源 `bus_id` 集合后过滤，不能直接比较源通道号与逻辑通道号。
 - `row()` 维护 1~2 页缓存；`TableBuilder` 顺序请求可见行，翻页时每帧最多取页一次。
 - 展开帧信号子行：在 `row()` 层把一帧展开为「帧行 + 若干信号子行」，行高不同时需按展开集合计算视图总行数；选中锚点跨页/跨展开时保持稳定 id。
 
@@ -256,7 +256,7 @@ pub trait FrameRows {
 - `FrameFilter`（app-core）：时间、通道、CAN ID（hex/dec）、帧类型、方向、DLC、数据 hex、名称；`matches_frame_filter` 由 legacy `matches_frame_table_filter` 平移并单测。
 - **双路径**（必须对齐规则）：
   - 前端「trace/暂停」态：对**已加载帧**同步过滤；
-  - 非 trace 态：过滤变化 **200ms 防抖** 后重置滚动/选择，走 `SourceQuery` 第 0 页。
+  - 非 trace 态：过滤变化 **200ms 防抖** 后重置滚动/选择，走 `SourceQuery` 第 0 页。当前 SourceQuery 入口已防抖；本地 PlaybackLog 路径和快照暂停语义仍需补齐。
 - 匹配规则：时间/通道/ID/数据/名称大小写不敏感；类型/方向/DLC 精确；数据去空格比较；CAN ID 同时支持 `0x` 十六进制与十进制前缀。
 - **搜索范围是已加载帧**（legacy）；若原生要「全文件搜索」，需新增后端查询接口，不能假设 legacy 行为。
 - SourceQuery 的通道过滤使用源通道空间，必须先依据当前文件的 channel mapping 将逻辑通道展开成源通道集合。
@@ -468,6 +468,7 @@ pub struct ProjectConfig {
 - E 工程打开：加载→seek→图表有数据；
 - N4b/N4d 扩展 `--bench`：用代表性 ASC+DBC 驱动真实 `SessionRuntime` 回放，JSON 输出报文表滚动、回放 tick（p50/p95）、查询延迟；真实 tick 指标不得用 synthetic chart 帧耗时替代。
 - 初始本地测量（被忽略的手动测试 `benchmark_tick_p95_with_one_and_fifty_selected_signals`）：2,000 帧 ASC、每帧 50 个 DBC 信号、100Hz；仅选 1 个 / 全选 50 个时 tick p95 为 **0.228 / 1.298ms**，`ChartDataClient` 场景构建 p95 为 **0.063 / 2.707ms**。两项 CPU 测量均低于 10ms 输入帧预算，暂不做按需解码优化。场景构建不含 egui/WGPU 渲染，完整图表帧 p95 仍待测。
+- N4b SourceQuery 本地测量（手动 `benchmark_source_query_and_tick_p95`）：100,000 帧 ASC，50 个 DBC 信号，逻辑通道与数据 Hex 过滤，分页 512 行；分离 count/read、合并页首相邻时间读取，并缓存每个源最近一次 filter count 后，SourceQuery p95（仅选 1 / 选 50 信号）为 **46.265 / 46.501ms**。相较前次 **231.650 / 231.809ms** 有明显改善，但单页读取仍扫描数据 Hex 候选帧，延迟仍需后续优化；N4b 不应据此宣称性能验收通过。同期 tick p95 为 **0.220 / 1.296ms**、场景构建 p95 为 **0.056 / 2.731ms**。
 - 刷新节流：回放数据泵可沿用 legacy 的 `monitor_refresh_rate`（1–30Hz）合并刷新报文表，避免每帧重建可见行。
 
 ### 14.3 功能验收
@@ -502,7 +503,7 @@ pub struct ProjectConfig {
 
 > **N4a 实施状态：已完成。** 普通桌面启动支持通过命令行加载 ASC/CSV 与 DBC，索引在后台执行，回放解码样本写入 chartdata；合成数据仅用于 `--bench`。N4b 已移除启动自动绑定/全选/自动播放，并加入回放、报文面板与基础信号选择。SourceQuery 翻页/映射过滤、完整播放列表、报文列设置、GPU 图表帧基准和文件选择入口仍未完成。
 
-> **N4b 实施状态：进行中。** 当前支持虚拟化帧表、已加载帧过滤、回放控制/seek/倍速/循环范围、逻辑通道 DBC 绑定、已绑定信号添加到曲线、命令事件桥接及文件通道映射应用。尚未满足 N4b 全部验收项；不要将上述局部实现视为 N4b 完成。
+> **N4b 实施状态：进行中。** 当前支持虚拟化帧表、已加载帧过滤、SourceQuery 分页/逻辑通道映射/最近查询计数缓存、200ms 过滤防抖、回放控制/seek/倍速/循环范围、播放列表文件/文件夹导入及多选移除/汇总、DBC 绑定、已绑定信号添加到曲线与命令桥接。SourceQuery 100k p95 约 46ms；列设置持久化、表格暂停快照/选择与属性、`--bench` 真实 SourceQuery 延迟统计及其他 §14 验收仍未完成；不要将上述局部实现视为 N4b 完成。
 
 合计约 **8~12 周**（与上位计划一致）。
 
