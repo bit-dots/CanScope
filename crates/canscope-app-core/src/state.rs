@@ -182,24 +182,25 @@ impl AppState {
                 }
                 Event::ChartSignalsChanged
             }
-            Command::TogglePause {
-                panel,
-                currently_paused,
-                latest_secs,
-            } => self.update_chart_view(panel, |view| {
-                let next = if currently_paused {
-                    let range = view.x_range(latest_secs);
-                    XView::FollowLatest {
-                        span_secs: range.1 - range.0,
-                        padding_secs: 0.0,
-                    }
-                } else {
+            Command::TogglePause { panel, latest_secs } => self.update_chart_view(panel, |view| {
+                let next_paused = !view.paused;
+                let next_x = if next_paused {
                     let (lo, hi) = view.x_range(latest_secs);
                     XView::Manual { lo, hi }
+                } else {
+                    let span_secs = match view.x {
+                        XView::FollowLatest { span_secs, .. } => clamp_span(span_secs),
+                        XView::Manual { lo, hi } => clamp_span(hi - lo),
+                    };
+                    XView::FollowLatest {
+                        span_secs,
+                        padding_secs: 0.0,
+                    }
                 };
-                let changed = view.x != next;
-                view.x = next;
-                (changed, changed)
+                let mapping_changed = view.x != next_x;
+                view.x = next_x;
+                view.paused = next_paused;
+                (true, mapping_changed)
             }),
             Command::ZoomX {
                 panel,
@@ -236,9 +237,11 @@ impl AppState {
                         span_secs: clamp_span(span_secs),
                         padding_secs: 0.0,
                     };
-                    let changed = view.x != next;
+                    let mapping_changed = view.x != next;
+                    let changed = mapping_changed || view.paused;
                     view.x = next;
-                    (changed, changed)
+                    view.paused = false;
+                    (changed, mapping_changed)
                 })
             }
             Command::SetManualX { panel, lo, hi } => self.update_chart_view(panel, |view| {
@@ -504,12 +507,12 @@ mod tests {
         assert_eq!(
             state.apply(Command::TogglePause {
                 panel: id,
-                currently_paused: false,
                 latest_secs: 120.0,
             }),
             Event::ChartViewChanged(id)
         );
         let chart = state.chart.as_ref().unwrap();
+        assert!(chart.view.paused);
         assert_eq!(
             chart.view.x,
             XView::Manual {
@@ -521,10 +524,10 @@ mod tests {
 
         state.apply(Command::TogglePause {
             panel: id,
-            currently_paused: true,
             latest_secs: 140.0,
         });
         let chart = state.chart.as_ref().unwrap();
+        assert!(!chart.view.paused);
         assert_eq!(
             chart.view.x,
             XView::FollowLatest {
@@ -553,6 +556,17 @@ mod tests {
                 padding_secs: 0.0,
             }
         );
+
+        state.apply(Command::TogglePause {
+            panel: id,
+            latest_secs: 120.0,
+        });
+        assert!(state.chart.as_ref().unwrap().view.paused);
+        state.apply(Command::SetFollowLatest {
+            panel: id,
+            span_secs: 30.0,
+        });
+        assert!(!state.chart.as_ref().unwrap().view.paused);
     }
 
     #[test]
@@ -588,13 +602,16 @@ mod tests {
 
         state.apply(Command::TogglePause {
             panel: id,
-            currently_paused: false,
             latest_secs: 100.0,
         });
-        assert!(matches!(
+        assert_eq!(
             state.chart.as_ref().unwrap().view.x,
-            XView::Manual { .. }
-        ));
+            XView::Manual {
+                lo: 70.0,
+                hi: 100.0,
+            }
+        );
+        assert!(state.chart.as_ref().unwrap().view.paused);
         assert_eq!(state.chart.as_ref().unwrap().view.revision, 2);
     }
 

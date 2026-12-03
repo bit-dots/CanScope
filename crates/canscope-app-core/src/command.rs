@@ -27,7 +27,6 @@ pub enum Command {
     SetChartSignals(Vec<ChartSignalRef>),
     TogglePause {
         panel: PanelId,
-        currently_paused: bool,
         latest_secs: f64,
     },
     ZoomX {

@@ -97,7 +97,11 @@ pub struct ChartViewState {
     pub lanes: LaneMode,
     pub y: YOverride,          // 每信号手动 Y 范围；空 = 自动
     pub time_format: TimeFormat,
+    #[serde(skip)]             // 暂停态只在当前会话有效
+    pub paused: bool,          // 暂停与否的唯一状态源
+    #[serde(skip)]
     pub cursor: Option<f64>,   // 光标绝对秒
+    #[serde(skip)]
     pub measurements: Vec<f64>,// T 与 T2 游标时间（0..2 个）
     #[serde(skip)]             // 运行期计数，不持久化
     pub revision: u64,         // 视图版本：任何影响映射的变更 +1
@@ -145,7 +149,7 @@ impl Default for ChartViewState {
 }
 ```
 
-- `XView::Manual` 同时承担「用户平移/缩放后的手动范围」与「暂停冻结」：暂停只是一个语义标记（`paused` 由 `workspace` 运行时持有，见 §8），范围本身仍是 `Manual`。
+- `XView::Manual` 同时承担「用户平移/缩放后的手动范围」与「暂停冻结」；`ChartViewState.paused` 是暂停状态的唯一真值源，workspace 只持有与之同步的 pin token。
 - `YOverride` 按信号存手动范围；缺省信号使用自动范围（由当前窗口数据计算）。分轨模式下同一结构按 lane 内信号生效。
 - `revision` 是**视图版本**：任何影响像素映射的变更（X 范围、Y 覆盖、分轨模式、可见集合）都 +1；仅影响标签的变更（时间格式）不 +1（不触发 GPU 重传）。
 - **与 N2 的字段迁移**：N2 `ChartWindowState` 上的 `follow_span_secs`、`y_range` 折叠进 `view`（`XView::FollowLatest.span_secs`、`YOverride`）。
@@ -232,8 +236,8 @@ pub fn pan_y(range: (f64, f64), delta_frac: f64) -> (f64, f64);
 ### 4.4 跟随最新 / 暂停 / 恢复
 
 - 工具栏按钮与快捷键（建议 `Space` 或工具栏）：`Command::TogglePause`。
-- **进入暂停**：将当前 `XView` 转为 `Manual { lo, hi }`（冻结），并由 `workspace` 运行时对该面板可见信号调用 `pin_range(series, lo, hi)` 持有 `PinToken`。
-- **恢复跟随**：释放 pin，`XView = FollowLatest`（回到实时）。
+- **进入暂停**：`app-core` 翻转 `ChartViewState.paused` 并将当前 `XView` 转为 `Manual { lo, hi }`（冻结）；workspace 观察 `paused` 转换，对可见信号调用 `pin_range(series, lo, hi)` 持有 `PinToken`。
+- **恢复跟随**：`app-core` 清除 `paused` 并切回 `XView = FollowLatest`；workspace 观察状态转换并释放 pin。
 - 暂停期间新数据继续写入 store，但视图不移动；pin 阻止相关块被淘汰。
 
 ### 4.5 光标与读数
@@ -263,7 +267,7 @@ pub fn pan_y(range: (f64, f64), delta_frac: f64) -> (f64, f64);
 
 ### 4.9 双击重置
 
-- 双击 `plot_rect`：恢复 `FollowLatest`（默认 span 60s）、清空该面板 `YOverride`（回到自动）。
+- 双击 `plot_rect`：恢复 `FollowLatest`（默认 span 60s，并清除暂停态）、清空该面板 `YOverride`（回到自动）。
 
 ### 4.10 输入不冲突
 
@@ -398,7 +402,7 @@ pub enum Command {
     // 已有：OpenPanel/ClosePanel/FocusPanel/SetPanelRect/SetPanelSnap/SetPanelMinimized/
     //       ToggleSidebar/SetSidebarWidth/ToggleSignalVisible/SetChartSignals
     // 说明：OpenPanel(PanelKind::Chart) 语义改为「总是新建」，受面板上限约束（§6.5）。
-    TogglePause { panel: PanelId, currently_paused: bool, latest_secs: f64 },
+    TogglePause { panel: PanelId, latest_secs: f64 },
     ZoomX { panel: PanelId, anchor_secs: f64, factor: f64, latest_secs: f64 },
     PanX { panel: PanelId, delta_frac: f64, latest_secs: f64 },
     SetFollowLatest { panel: PanelId, span_secs: f64 },
@@ -418,7 +422,7 @@ pub enum Command {
 - **本次迁移只有 1 个图表面板**，`panel` 字段固定为当前图表 id；保留该字段以便未来多面板升级无需改命令签名。
 - `apply` 返回 `Event` 并递增 `revision`；视图变更同时递增 `ChartViewState.revision`；
 - 几何/视图转移全部在 `app-core`（纯函数 + 单测）；UI 只发送命令、读取状态。
-- `app-core` 不持有数据 store，也无法独立推导实时窗口和自动 Y 范围。因此 `TogglePause`/`ZoomX`/`PanX` 携带执行时的 `latest_secs`；`TogglePause` 还携带 workspace 运行时的 `currently_paused`（`Manual` 也可能来自用户平移/缩放，不能单独代表暂停）；`ZoomY`/`PanY` 携带当前自动 Y 的 `base_range`（若已有手动覆盖则以覆盖为准）。这些只是命令输入快照，不写入独立状态。
+- `app-core` 不持有数据 store，也无法独立推导实时窗口和自动 Y 范围。因此 `TogglePause`/`ZoomX`/`PanX` 携带执行时的 `latest_secs`；`TogglePause` 依据 `ChartViewState.paused` 切换，UI 不维护第二份暂停状态；`ZoomY`/`PanY` 携带当前自动 Y 的 `base_range`（若已有手动覆盖则以覆盖为准）。这些只是命令输入快照，不写入独立状态。
 - 暂停切到 `Manual` 时冻结当前跟随范围；恢复时切回 `FollowLatest`，以手动范围跨度作为新的跟随跨度、padding 归零。
 
 ---
@@ -427,10 +431,10 @@ pub enum Command {
 
 | 事件 | 动作 |
 |---|---|
-| 进入暂停 | `XView.Manual = 当前窗口`；`workspace` 运行时对可见信号 `pin_range(t0,t1)` 持有 token |
+| 进入暂停 | `ChartViewState.paused = true`，`XView.Manual = 当前窗口`；workspace 对可见信号 `pin_range(t0,t1)` 持有 token |
 | 暂停中切换可见信号 | 对新可见集合补 pin（对已有范围），旧的不再需要则 release 后重 pin |
 | 暂停中缩放/平移 | 更新 `Manual` 范围；若超出已 pin 范围，release 旧 token 并以新范围重新 pin |
-| 恢复跟随 | 释放 pin；`XView = FollowLatest` |
+| 恢复跟随 | `ChartViewState.paused = false`，`XView = FollowLatest`；释放 pin |
 | 关闭图表面板 | 释放 pin；GPU 资源保留（单面板有界）或清理 |
 | 测量（暂停内） | 复用暂停的 pin 范围；测量时间吸附到样本 |
 | 测量（实时） | 不 pin（数据实时，读数即时）；拖动测量时读取当前值 |
