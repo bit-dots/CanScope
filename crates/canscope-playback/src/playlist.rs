@@ -193,6 +193,14 @@ impl<S: CanFrameStream> PlaylistEngine<S> {
         self.current_entry_index
     }
 
+    pub fn focus_entry(&mut self, index: usize) -> bool {
+        if self.state != PlaybackState::Stopped || index >= self.entries.len() {
+            return false;
+        }
+        self.current_entry_index = index;
+        true
+    }
+
     pub fn entries(&self) -> &[PlaylistEntry<S>] {
         &self.entries
     }

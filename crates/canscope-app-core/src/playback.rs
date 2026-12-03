@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Instant;
 
@@ -99,6 +99,11 @@ impl PlaybackDriver {
         path: impl AsRef<Path>,
         cache_dir: impl AsRef<Path>,
     ) -> Result<(), PlaybackDriverError> {
+        if self.focus_source_path(path.as_ref()) {
+            self.session.load = LoadState::Ready;
+            self.refresh_snapshot();
+            return Ok(());
+        }
         self.session.load = LoadState::Indexing { indexed_frames: 0 };
         let reader = match AscReader::open_with_cache(&path, cache_dir) {
             Ok(reader) => reader,
@@ -115,8 +120,14 @@ impl PlaybackDriver {
     pub fn add_reader(
         &mut self,
         reader: AscReader,
-        path: impl Into<std::path::PathBuf>,
+        path: impl Into<PathBuf>,
     ) -> Result<(), PlaybackDriverError> {
+        let path = path.into();
+        if self.focus_source_path(&path) {
+            self.session.load = LoadState::Ready;
+            self.refresh_snapshot();
+            return Ok(());
+        }
         let source = AscSource::from_reader(reader, path);
         let metadata = source.metadata().clone();
         let file_path = source.path().to_string_lossy().into_owned();
@@ -162,6 +173,30 @@ impl PlaybackDriver {
         self.bump_source_query_revision();
         self.refresh_snapshot();
         Ok(())
+    }
+
+    pub fn focus_source_path(&mut self, path: impl AsRef<Path>) -> bool {
+        let path = canonical_or_original(path.as_ref());
+        let Some(engine) = &self.session.engine else {
+            return false;
+        };
+        let Some(index) = engine
+            .entries()
+            .iter()
+            .position(|entry| canonical_or_original(Path::new(&entry.file_path)) == path)
+        else {
+            return false;
+        };
+        let focused = self
+            .session
+            .engine
+            .as_mut()
+            .is_some_and(|engine| engine.focus_entry(index));
+        if focused {
+            self.session.revision = self.session.revision.saturating_add(1);
+            self.refresh_snapshot();
+        }
+        true
     }
 
     pub fn import_dbc(&mut self, path: impl AsRef<Path>) -> Result<(), PlaybackDriverError> {
@@ -968,6 +1003,10 @@ fn parse_timestamp_origin(start_time: &str) -> Option<f64> {
     Some(hours * 3600.0 + minutes * 60.0 + seconds)
 }
 
+fn canonical_or_original(path: &Path) -> PathBuf {
+    path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
+}
+
 #[cfg(test)]
 mod tests {
     use std::io::Write;
@@ -1030,6 +1069,20 @@ mod tests {
         driver.add_reader(reader, &path).unwrap();
         let second_reader = AscReader::open_with_cache(&second_path, &cache_dir).unwrap();
         driver.add_reader(second_reader, &second_path).unwrap();
+        let equivalent_second_path = second_path
+            .parent()
+            .unwrap()
+            .join(".")
+            .join(second_path.file_name().unwrap());
+        let duplicate_reader =
+            AscReader::open_with_cache(&equivalent_second_path, &cache_dir).unwrap();
+        driver
+            .add_reader(duplicate_reader, &equivalent_second_path)
+            .unwrap();
+        let playlist = driver.playlist_entries();
+        assert_eq!(playlist.len(), 2);
+        assert!(playlist[1].current);
+        assert_eq!(Path::new(&playlist[1].file_path), second_path.as_path());
         let mut project = ProjectConfig::default();
         project.channel_mappings.push(crate::FileChannelMapping {
             file_path: path.to_string_lossy().into_owned(),
