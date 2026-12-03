@@ -9,6 +9,27 @@ use egui::Ui;
 #[derive(Default)]
 pub struct PlaybackPanelState {
     selected_entries: BTreeSet<usize>,
+    seek_preview: Option<f64>,
+}
+
+fn seek_submission_time(
+    panel_state: &mut PlaybackPanelState,
+    changed: bool,
+    dragged: bool,
+    drag_stopped: bool,
+    clicked: bool,
+    seek_time: f64,
+) -> Option<f64> {
+    if dragged {
+        panel_state.seek_preview = Some(seek_time);
+    }
+
+    if drag_stopped || (clicked && changed) {
+        panel_state.seek_preview = None;
+        Some(seek_time)
+    } else {
+        None
+    }
 }
 
 pub fn render(
@@ -368,18 +389,22 @@ pub fn render(
         && duration.is_finite()
         && duration > 0.0
     {
-        let mut seek_time = playback.current_time.unwrap_or(0.0).clamp(0.0, duration);
-        if root
-            .add(
-                egui::Slider::new(&mut seek_time, 0.0..=duration)
-                    .text("时间")
-                    .show_value(true),
-            )
-            .changed()
-        {
-            events.push(state.apply(Command::Playback(PlaybackCommand::Seek {
-                timestamp: seek_time,
-            })));
+        let current_time = playback.current_time.unwrap_or(0.0).clamp(0.0, duration);
+        let mut seek_time = panel_state.seek_preview.unwrap_or(current_time);
+        let response = root.add(
+            egui::Slider::new(&mut seek_time, 0.0..=duration)
+                .text("时间")
+                .show_value(true),
+        );
+        if let Some(timestamp) = seek_submission_time(
+            panel_state,
+            response.changed(),
+            response.dragged(),
+            response.drag_stopped(),
+            response.clicked(),
+            seek_time,
+        ) {
+            events.push(state.apply(Command::Playback(PlaybackCommand::Seek { timestamp })));
         }
     }
     root.separator();
@@ -445,6 +470,31 @@ fn loop_scope_label(scope: LoopScope) -> &'static str {
 mod tests {
     use super::*;
     use egui_kittest::{Harness, kittest::Queryable};
+
+    #[test]
+    fn seeking_commits_once_when_drag_stops() {
+        let mut panel_state = PlaybackPanelState::default();
+        assert_eq!(
+            seek_submission_time(&mut panel_state, true, true, false, false, 1.0),
+            None
+        );
+        assert_eq!(panel_state.seek_preview, Some(1.0));
+        assert_eq!(
+            seek_submission_time(&mut panel_state, true, true, false, false, 2.0),
+            None
+        );
+        assert_eq!(panel_state.seek_preview, Some(2.0));
+
+        assert_eq!(
+            seek_submission_time(&mut panel_state, false, false, true, false, 2.0),
+            Some(2.0)
+        );
+        assert_eq!(panel_state.seek_preview, None);
+        assert_eq!(
+            seek_submission_time(&mut panel_state, false, false, false, false, 2.0),
+            None
+        );
+    }
 
     #[test]
     fn playback_controls_emit_app_core_events() {
