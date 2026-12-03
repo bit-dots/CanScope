@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::time::Instant;
 
 use canscope_app_core::ChartSignalRef;
 use canscope_chartdata::{
@@ -6,6 +7,7 @@ use canscope_chartdata::{
 };
 use parking_lot::RwLock;
 
+use crate::bench::BenchMetrics;
 use crate::chart::scene::{ChartScene, LodPoint, SeriesScene};
 
 struct QueryKey {
@@ -21,10 +23,15 @@ pub struct ChartDataClient {
     query_key: Option<QueryKey>,
     scene: Option<Arc<ChartScene>>,
     next_revision: u64,
+    metrics: Option<Arc<BenchMetrics>>,
 }
 
 impl ChartDataClient {
-    pub fn new(store: Arc<RwLock<ChartDataStore>>, signals: Vec<ChartSignalRef>) -> Self {
+    pub fn new(
+        store: Arc<RwLock<ChartDataStore>>,
+        signals: Vec<ChartSignalRef>,
+        metrics: Option<Arc<BenchMetrics>>,
+    ) -> Self {
         Self {
             store,
             signals,
@@ -32,6 +39,7 @@ impl ChartDataClient {
             query_key: None,
             scene: None,
             next_revision: 0,
+            metrics,
         }
     }
 
@@ -55,20 +63,10 @@ impl ChartDataClient {
                 .scene
                 .as_ref()
                 .is_some_and(|scene| scene.plot_size != plot_size);
-            let width_changed = self
-                .scene
-                .as_ref()
-                .is_some_and(|scene| scene.plot_size.0 != plot_size.0);
-            if width_changed {
-                self.next_revision = self.next_revision.saturating_add(1);
-            }
             if size_changed {
                 let scene = self.scene.as_mut().expect("query cache has a scene");
                 let scene = Arc::make_mut(scene);
                 scene.plot_size = plot_size;
-                if width_changed {
-                    scene.revision = self.next_revision;
-                }
             }
             return Ok(Arc::clone(
                 self.scene.as_ref().expect("query cache has a scene"),
@@ -91,7 +89,11 @@ impl ChartDataClient {
         let mut signals = Vec::new();
         {
             let store = self.store.read();
+            let query_started = Instant::now();
             store.query_window(&request, &mut self.output)?;
+            if let Some(metrics) = &self.metrics {
+                metrics.record_query(query_started.elapsed());
+            }
             for (index, window) in self.output.series.iter().enumerate() {
                 let Some(signal) = visible_keys
                     .get(index)
@@ -172,12 +174,18 @@ impl ChartDataClient {
     pub fn session_info(&self) -> canscope_chartdata::SessionInfo {
         self.store.read().session_info()
     }
+
+    pub fn bench_metrics(&self) -> Option<Arc<BenchMetrics>> {
+        self.metrics.as_ref().map(Arc::clone)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::bench::{BenchConfig, BenchMetrics};
     use canscope_chartdata::{MemoryBudget, Precision, SeriesMeta};
+    use std::time::Duration;
 
     fn client() -> (ChartDataClient, SeriesKey) {
         let store = Arc::new(RwLock::new(ChartDataStore::new(MemoryBudget::with_limit(
@@ -211,7 +219,7 @@ mod tests {
             unit: "V".to_string(),
             color: [255, 0, 0, 255],
         }];
-        (ChartDataClient::new(store, signals), key)
+        (ChartDataClient::new(store, signals, None), key)
     }
 
     #[test]
@@ -227,12 +235,21 @@ mod tests {
     #[test]
     fn plot_resize_updates_scene_without_changing_query_data() {
         let (mut client, key) = client();
+        let metrics = BenchMetrics::shared();
+        client.metrics = Some(Arc::clone(&metrics));
         let first = client.update((200.0, 200.0), &[key.clone()], 1.0).unwrap();
         let first_revision = first.revision;
         let resized = client.update((201.0, 240.0), &[key], 1.0).unwrap();
 
         assert_eq!(resized.plot_size, (201.0, 240.0));
-        assert!(resized.revision > first_revision);
+        assert_eq!(resized.revision, first_revision);
+        let config = BenchConfig {
+            series_count: 1,
+            rate_hz: 100.0,
+            duration: Some(Duration::from_secs(1)),
+            frame_limit: 300,
+        };
+        assert_eq!(metrics.report(2, config)["query"]["count"], 1);
     }
 
     #[test]

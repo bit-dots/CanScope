@@ -120,7 +120,12 @@ pub fn render(
     if !lod_instances.is_empty() {
         let callback = egui_wgpu::Callback::new_paint_callback(
             plot_rect,
-            ChartRenderer::new(lod_instances, scene.revision, target_format),
+            ChartRenderer::new(
+                lod_instances,
+                scene.revision,
+                target_format,
+                client.bench_metrics(),
+            ),
         );
         ui.painter().add(egui::Shape::Callback(callback));
     }

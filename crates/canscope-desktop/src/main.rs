@@ -1,4 +1,5 @@
 mod app;
+mod bench;
 mod chart;
 mod config;
 mod data;
@@ -7,13 +8,14 @@ mod theme;
 mod ui;
 mod workspace;
 
-fn main() -> eframe::Result {
+fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
                 .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
         )
         .init();
+    let bench = bench::BenchConfig::from_args_and_env()?;
 
     let native_options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -27,6 +29,7 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "CanScope",
         native_options,
-        Box::new(|cc| Ok(Box::new(app::CanScopeApp::new(cc)))),
-    )
+        Box::new(move |cc| Ok(Box::new(app::CanScopeApp::new(cc, bench)))),
+    )?;
+    Ok(())
 }

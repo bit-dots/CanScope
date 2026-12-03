@@ -51,3 +51,25 @@ pub fn render(root: &mut Ui, state: &mut AppState) {
             });
         });
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui_kittest::{Harness, kittest::Queryable};
+
+    #[test]
+    fn clicking_chart_opens_a_chart_panel() {
+        let mut state = AppState::default();
+        let mut harness = Harness::builder()
+            .allow_missing_glyphs()
+            .build_ui(|ui| render(ui, &mut state));
+
+        harness.get_by_label("曲线").click();
+        harness.run();
+        drop(harness);
+
+        assert_eq!(state.panels.len(), 1);
+        assert_eq!(state.panels[0].kind, PanelKind::Chart);
+        assert!(state.chart.is_some());
+    }
+}
