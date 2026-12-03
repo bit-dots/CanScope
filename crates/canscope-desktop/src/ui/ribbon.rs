@@ -1,7 +1,8 @@
-use canscope_app_core::{AppState, Command, PanelKind};
+use canscope_app_core::{AppState, Command, Event, PanelKind};
 use egui::{RichText, Ui};
 
-pub fn render(root: &mut Ui, state: &mut AppState) {
+pub fn render(root: &mut Ui, state: &mut AppState) -> Vec<Event> {
+    let mut events = Vec::new();
     egui::Panel::top("ribbon")
         .exact_size(64.0)
         .show(root, |ui| {
@@ -28,12 +29,23 @@ pub fn render(root: &mut Ui, state: &mut AppState) {
                     ui.label(RichText::new("报文").size(11.0).strong());
                     let response = ui.add(egui::Button::new("曲线").min_size([72.0, 30.0].into()));
                     if response.clicked() {
-                        state.apply(Command::OpenPanel(PanelKind::Chart));
+                        events.push(state.apply(Command::OpenPanel(PanelKind::Chart)));
+                    }
+                    let response = ui.add(egui::Button::new("报文").min_size([72.0, 30.0].into()));
+                    if response.clicked() {
+                        events.push(state.apply(Command::OpenPanel(PanelKind::FrameMonitor)));
                     }
                 });
                 ui.separator();
-                for (title, label) in [("记录与回放", "回放"), ("分析", "分析"), ("工具", "工具")]
-                {
+                ui.vertical(|ui| {
+                    ui.label(RichText::new("记录与回放").size(11.0).strong());
+                    let response = ui.add(egui::Button::new("回放").min_size([72.0, 30.0].into()));
+                    if response.clicked() {
+                        events.push(state.apply(Command::OpenPanel(PanelKind::Playback)));
+                    }
+                });
+                ui.separator();
+                for (title, label) in [("分析", "分析"), ("工具", "工具")] {
                     ui.vertical(|ui| {
                         ui.label(RichText::new(title).size(11.0).strong());
                         ui.add_enabled(
@@ -50,6 +62,7 @@ pub fn render(root: &mut Ui, state: &mut AppState) {
                 }
             });
         });
+    events
 }
 
 #[cfg(test)]
@@ -60,9 +73,9 @@ mod tests {
     #[test]
     fn clicking_chart_opens_a_chart_panel() {
         let mut state = AppState::default();
-        let mut harness = Harness::builder()
-            .allow_missing_glyphs()
-            .build_ui(|ui| render(ui, &mut state));
+        let mut harness = Harness::builder().allow_missing_glyphs().build_ui(|ui| {
+            render(ui, &mut state);
+        });
 
         harness.get_by_label("曲线").click();
         harness.run();

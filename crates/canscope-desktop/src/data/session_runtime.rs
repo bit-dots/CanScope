@@ -6,14 +6,18 @@ use std::thread::JoinHandle;
 use std::time::Instant;
 
 use canscope_app_core::{
-    ChartSignalRef, IndexTaskMessage, PlaybackDriver, PlaybackDriverError, PlaybackTick,
-    SessionSnapshot, start_asc_index_task,
+    ChannelBinding, ChartSignalRef, DbcConflictPolicy, DbcResource, FrameRow, IndexTaskMessage,
+    LoopScope, PlaybackDriver, PlaybackDriverError, PlaybackFrame, PlaybackMode, PlaybackTick,
+    ProjectConfig, SessionSnapshot, start_asc_index_task,
 };
 use canscope_chartdata::{
     AppendError, ChartDataStore, MemoryBudget, Precision, SeriesKey, SeriesMeta,
 };
+use canscope_core::CanFrame;
 use parking_lot::RwLock;
 use thiserror::Error;
+
+const FRAME_LOG_LIMIT: usize = 200_000;
 
 pub struct SessionRuntime {
     pub store: Arc<RwLock<ChartDataStore>>,
@@ -21,6 +25,87 @@ pub struct SessionRuntime {
     signals: Vec<ChartSignalRef>,
     pending_index: Option<PendingIndex>,
     last_appended_timestamp: Option<f64>,
+    frame_log: FrameLog,
+    playback_mode: PlaybackMode,
+    loop_scope: LoopScope,
+}
+
+#[derive(Default)]
+pub struct FrameLog {
+    rows: std::collections::VecDeque<(u64, FrameRow)>,
+    next_sequence: u64,
+}
+
+impl FrameLog {
+    pub fn len(&self) -> usize {
+        self.rows.len()
+    }
+
+    pub fn first_sequence(&self) -> u64 {
+        self.rows
+            .front()
+            .map_or(self.next_sequence, |(sequence, _)| *sequence)
+    }
+
+    pub fn next_sequence(&self) -> u64 {
+        self.next_sequence
+    }
+
+    pub fn row(&self, sequence: u64) -> Option<&FrameRow> {
+        let index = sequence.checked_sub(self.first_sequence())? as usize;
+        self.rows.get(index).map(|(_, row)| row)
+    }
+
+    #[cfg(test)]
+    pub fn append_test_row(&mut self, row: FrameRow) {
+        if self.rows.len() == FRAME_LOG_LIMIT {
+            self.rows.pop_front();
+        }
+        self.rows.push_back((self.next_sequence, row));
+        self.next_sequence = self.next_sequence.saturating_add(1);
+    }
+
+    fn append(&mut self, frame: &PlaybackFrame) {
+        if self.rows.len() == FRAME_LOG_LIMIT {
+            self.rows.pop_front();
+        }
+        let can_frame = CanFrame {
+            timestamp: frame.timestamp,
+            bus_id: frame.bus_id,
+            can_id: frame.can_id,
+            is_extended: frame.is_extended,
+            is_remote: frame.is_remote,
+            is_fd: frame.is_fd,
+            is_brs: frame.is_brs,
+            is_error: frame.is_error,
+            is_tx: frame.is_tx,
+            dlc: frame.dlc,
+            data: *frame.data,
+        };
+        self.rows.push_back((
+            self.next_sequence,
+            FrameRow {
+                frame: can_frame,
+                message_name: frame.message_name.clone(),
+            },
+        ));
+        self.next_sequence = self.next_sequence.saturating_add(1);
+    }
+
+    fn append_batch(&mut self, frames: &[PlaybackFrame]) {
+        for frame in frames {
+            self.append(frame);
+        }
+    }
+
+    fn clear(&mut self) {
+        self.rows.clear();
+    }
+
+    #[cfg(test)]
+    pub fn clear_test_rows(&mut self) {
+        self.clear();
+    }
 }
 
 struct PendingIndex {
@@ -51,6 +136,9 @@ impl Default for SessionRuntime {
             signals: Vec::new(),
             pending_index: None,
             last_appended_timestamp: None,
+            frame_log: FrameLog::default(),
+            playback_mode: PlaybackMode::Continuous,
+            loop_scope: LoopScope::All,
         }
     }
 }
@@ -122,6 +210,11 @@ impl SessionRuntime {
         Ok(())
     }
 
+    pub fn remove_dbc(&mut self, path: impl AsRef<Path>) -> Result<(), SessionRuntimeError> {
+        self.driver.remove_dbc(path)?;
+        Ok(())
+    }
+
     pub fn bind_dbc(
         &mut self,
         bus_id: u8,
@@ -129,6 +222,14 @@ impl SessionRuntime {
         paths: Vec<std::path::PathBuf>,
     ) -> Result<(), SessionRuntimeError> {
         self.driver.set_channel_dbcs(bus_id, enabled, paths)?;
+        Ok(())
+    }
+
+    pub fn set_conflict_policy(
+        &mut self,
+        policy: DbcConflictPolicy,
+    ) -> Result<(), SessionRuntimeError> {
+        self.driver.set_conflict_policy(policy)?;
         Ok(())
     }
 
@@ -158,6 +259,14 @@ impl SessionRuntime {
         self.driver.session.dbc.chart_signals(bus_id)
     }
 
+    pub fn dbc_resources(&self) -> Vec<DbcResource> {
+        self.driver.session.dbc.resources.clone()
+    }
+
+    pub fn channel_bindings(&self) -> Vec<ChannelBinding> {
+        self.driver.session.dbc.channels.clone()
+    }
+
     pub fn select_signals(
         &mut self,
         signals: Vec<ChartSignalRef>,
@@ -169,6 +278,19 @@ impl SessionRuntime {
         self.driver.session.snapshot()
     }
 
+    pub fn frame_log(&self) -> &FrameLog {
+        &self.frame_log
+    }
+
+    pub fn project_config(&self) -> &ProjectConfig {
+        &self.driver.session.project.config
+    }
+
+    pub fn set_project(&mut self, project: ProjectConfig) -> Result<(), SessionRuntimeError> {
+        self.driver.set_project(project)?;
+        Ok(())
+    }
+
     pub fn latest_timestamp(&self) -> Option<f64> {
         self.driver.session.playback.current_time
     }
@@ -178,9 +300,61 @@ impl SessionRuntime {
             self.store.read().clear();
             self.register_selected_signals()?;
             self.last_appended_timestamp = None;
+            self.frame_log.clear();
         }
         self.driver.play()?;
         Ok(())
+    }
+
+    pub fn pause(&mut self) {
+        self.driver.pause();
+    }
+
+    pub fn stop(&mut self) {
+        self.driver.stop();
+        self.frame_log.clear();
+    }
+
+    pub fn set_speed(&mut self, speed: f64) {
+        self.driver.set_speed(speed);
+    }
+
+    pub fn set_loop(&mut self, enabled: bool) {
+        self.driver.set_loop(enabled);
+    }
+
+    pub fn set_playback_mode(&mut self, mode: PlaybackMode) {
+        self.playback_mode = mode;
+        self.driver.set_playback_mode(mode);
+    }
+
+    pub fn set_loop_scope(&mut self, scope: LoopScope) {
+        self.loop_scope = scope;
+        self.driver.set_loop_scope(scope);
+    }
+
+    pub fn playback_mode(&self) -> PlaybackMode {
+        self.playback_mode
+    }
+
+    pub fn loop_scope(&self) -> LoopScope {
+        self.loop_scope
+    }
+
+    pub fn step_forward(&mut self) -> Result<Option<PlaybackTick>, SessionRuntimeError> {
+        let Some(tick) = self.driver.step_forward()? else {
+            return Ok(None);
+        };
+        self.append_tick(&tick)?;
+        Ok(Some(tick))
+    }
+
+    pub fn step_back(&mut self) -> Result<Option<PlaybackTick>, SessionRuntimeError> {
+        let Some(tick) = self.driver.step_back()? else {
+            return Ok(None);
+        };
+        self.append_tick(&tick)?;
+        Ok(Some(tick))
     }
 
     #[allow(dead_code)]
@@ -189,13 +363,20 @@ impl SessionRuntime {
         self.store.read().clear();
         self.register_selected_signals()?;
         self.last_appended_timestamp = None;
+        self.frame_log.clear();
         Ok(())
     }
 
     pub fn tick(&mut self, now: Instant) -> Result<PlaybackTick, SessionRuntimeError> {
         let tick = self.driver.tick(now)?;
-        self.append_decoded(&tick)?;
+        self.append_tick(&tick)?;
         Ok(tick)
+    }
+
+    fn append_tick(&mut self, tick: &PlaybackTick) -> Result<(), SessionRuntimeError> {
+        self.append_decoded(tick)?;
+        self.frame_log.append_batch(&tick.frames);
+        Ok(())
     }
 
     fn append_decoded(&mut self, tick: &PlaybackTick) -> Result<(), SessionRuntimeError> {
@@ -249,8 +430,14 @@ impl SessionRuntime {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::chart::layout::compute_lanes;
+    use crate::data::client::ChartDataClient;
     use canscope_app_core::PlaybackStatus;
+    use canscope_app_core::{
+        ChartViewState, FileChannelMapping, LaneMode, ProjectConfig, SourceChannelMapping,
+    };
     use std::fs;
+    use std::time::Duration;
 
     #[test]
     fn asc_playback_decodes_selected_dbc_signal_into_chartdata() {
@@ -264,7 +451,7 @@ mod tests {
         let cache_dir = test_dir.join("cache");
         fs::write(
             &asc_path,
-            "date Wed Dec 31 13:15:30 2025\nbase hex  timestamps absolute\ninternal events logged\nBegin Triggerblock Wed Dec 31 13:15:30 2025\n   0.000000 1  100             Rx   d 1 2A\nEnd Triggerblock\n",
+            "date Wed Dec 31 13:15:30 2025\nbase hex  timestamps absolute\ninternal events logged\nBegin Triggerblock Wed Dec 31 13:15:30 2025\n   0.000000 2  100             Rx   d 1 2A\nEnd Triggerblock\n",
         )
         .unwrap();
         fs::write(
@@ -285,6 +472,18 @@ mod tests {
             color: [255, 0, 0, 255],
         };
         let mut runtime = SessionRuntime::default();
+        runtime
+            .set_project(ProjectConfig {
+                channel_mappings: vec![FileChannelMapping {
+                    file_path: asc_path.to_string_lossy().into_owned(),
+                    mappings: vec![SourceChannelMapping {
+                        source_bus_id: 1,
+                        logical_bus_id: 0,
+                    }],
+                }],
+                ..ProjectConfig::default()
+            })
+            .unwrap();
         runtime.begin_add_asc(&asc_path, &cache_dir);
         let deadline = Instant::now() + std::time::Duration::from_secs(2);
         loop {
@@ -298,11 +497,16 @@ mod tests {
         runtime.bind_dbc(0, true, vec![dbc_path.clone()]).unwrap();
         runtime.set_signals(vec![signal]).unwrap();
         assert_eq!(runtime.snapshot().source_meta.time_origin, 47_730.0);
+        assert_eq!(
+            runtime.snapshot().source_meta.start_time.as_deref(),
+            Some("2025-12-31T13:15:30")
+        );
         runtime.play().unwrap();
 
         let tick = runtime.tick(Instant::now()).unwrap();
 
         assert_eq!(tick.frames.len(), 1);
+        assert_eq!(tick.frames[0].bus_id, 0);
         assert_eq!(tick.decoded.len(), 1);
         assert_eq!(tick.decoded[0].value, 42.0);
         assert_eq!(runtime.store.read().session_info().total_samples, 1);
@@ -396,6 +600,92 @@ mod tests {
             0.0
         );
         drop(runtime);
+        fs::remove_dir_all(test_dir).unwrap();
+    }
+
+    #[test]
+    #[ignore = "manual N4b sparse/full signal tick benchmark"]
+    fn benchmark_tick_p95_with_one_and_fifty_selected_signals() {
+        let test_dir = std::env::temp_dir().join(format!(
+            "canscope_session_runtime_{}_tick_bench",
+            std::process::id()
+        ));
+        fs::create_dir_all(&test_dir).unwrap();
+        let asc_path = test_dir.join("trace.asc");
+        let dbc_path = test_dir.join("engine.dbc");
+        let cache_dir = test_dir.join("cache");
+        let mut asc = String::from(
+            "date Wed Dec 31 13:15:30 2025\nbase hex  timestamps absolute\ninternal events logged\nBegin Triggerblock Wed Dec 31 13:15:30 2025\n",
+        );
+        for index in 0..2_000 {
+            asc.push_str(&format!(
+                "   {:.6} 1  100             Rx   d 8 00 00 00 00 00 00 00 00\n",
+                index as f64 / 1000.0
+            ));
+        }
+        asc.push_str("End Triggerblock\n");
+        fs::write(&asc_path, asc).unwrap();
+
+        let mut dbc = String::from("BO_ 256 Engine: 8 ECU\n");
+        for index in 0..50 {
+            dbc.push_str(&format!(
+                " SG_ Signal{index:02} : 0|1@1+ (1,0) [0|1] \"\" ECU\n"
+            ));
+        }
+        fs::write(&dbc_path, dbc).unwrap();
+
+        let mut results = Vec::new();
+        for selected_count in [1, 50] {
+            let mut runtime = SessionRuntime::default();
+            runtime.begin_add_asc(&asc_path, &cache_dir);
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !runtime.poll_index_task().unwrap() {
+                assert!(Instant::now() < deadline, "ASC indexing timed out");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            runtime.import_dbc(&dbc_path).unwrap();
+            runtime.bind_dbc(0, true, vec![dbc_path.clone()]).unwrap();
+            let signals = runtime.dbc_signals(0);
+            assert_eq!(signals.len(), 50);
+            let selected_signals = signals[..selected_count].to_vec();
+            runtime.select_signals(selected_signals.clone()).unwrap();
+            runtime.play().unwrap();
+
+            let visible: Vec<_> = selected_signals
+                .iter()
+                .map(|signal| signal.key.clone())
+                .collect();
+            let layout = compute_lanes((0.0, 0.0, 800.0, 400.0), &visible, LaneMode::Overlay, 0.0);
+            let mut chart_client =
+                ChartDataClient::new(Arc::clone(&runtime.store), selected_signals, None);
+            let view = ChartViewState::default();
+            let start = Instant::now();
+            let mut tick_samples_ms = Vec::with_capacity(100);
+            let mut chart_samples_ms = Vec::with_capacity(100);
+            for frame in 0..100 {
+                let target = start + Duration::from_millis(frame * 10);
+                let before = Instant::now();
+                runtime.tick(target).unwrap();
+                tick_samples_ms.push(before.elapsed().as_secs_f64() * 1000.0);
+                let latest = runtime.latest_timestamp().unwrap_or(0.0);
+                let before_scene = Instant::now();
+                chart_client
+                    .update(&view, (800.0, 400.0), &visible, latest, &layout)
+                    .unwrap();
+                chart_samples_ms.push(before_scene.elapsed().as_secs_f64() * 1000.0);
+            }
+            tick_samples_ms.sort_by(f64::total_cmp);
+            chart_samples_ms.sort_by(f64::total_cmp);
+            let tick_p95 = tick_samples_ms[(tick_samples_ms.len() * 95).div_ceil(100) - 1];
+            let chart_p95 = chart_samples_ms[(chart_samples_ms.len() * 95).div_ceil(100) - 1];
+            results.push((selected_count, tick_p95, chart_p95));
+        }
+
+        println!(
+            "N4b real ASC+DBC p95 (100 Hz, 50 DBC signals): tick one/fifty={:.3}/{:.3}ms, chart-scene one/fifty={:.3}/{:.3}ms",
+            results[0].1, results[1].1, results[0].2, results[1].2
+        );
+        drop(results);
         fs::remove_dir_all(test_dir).unwrap();
     }
 }

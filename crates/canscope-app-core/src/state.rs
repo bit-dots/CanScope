@@ -93,11 +93,14 @@ impl AppState {
             Command::Playback(command) => Event::PlaybackCommandRequested(command),
             Command::Dbc(command) => Event::DbcCommandRequested(command),
             Command::OpenPanel(kind) => {
-                if kind == PanelKind::Chart {
+                if matches!(
+                    kind,
+                    PanelKind::Chart | PanelKind::FrameMonitor | PanelKind::Playback
+                ) {
                     if let Some(existing_id) = self
                         .panels
                         .iter()
-                        .find(|panel| panel.kind == PanelKind::Chart)
+                        .find(|panel| panel.kind == kind)
                         .map(|panel| panel.id)
                     {
                         self.bring_to_front(existing_id);
@@ -110,7 +113,13 @@ impl AppState {
                     self.panels.push(PanelWindow {
                         id,
                         kind,
-                        title: "曲线".to_string(),
+                        title: match kind {
+                            PanelKind::Chart => "曲线".to_string(),
+                            PanelKind::FrameMonitor => "报文".to_string(),
+                            PanelKind::Playback => "回放".to_string(),
+                            PanelKind::Resource => "资源".to_string(),
+                            PanelKind::Placeholder => "面板".to_string(),
+                        },
                         rect,
                         z,
                         visible: true,
@@ -119,11 +128,21 @@ impl AppState {
                         pre_max: None,
                         pre_snap: None,
                         min_size: PanelSize {
-                            width: 320.0,
-                            height: 240.0,
+                            width: if kind == PanelKind::FrameMonitor {
+                                560.0
+                            } else {
+                                320.0
+                            },
+                            height: if kind == PanelKind::Playback {
+                                150.0
+                            } else {
+                                240.0
+                            },
                         },
                     });
-                    self.chart = Some(ChartWindowState::default());
+                    if kind == PanelKind::Chart {
+                        self.chart = Some(ChartWindowState::default());
+                    }
                     self.revision = self.revision.saturating_add(1);
                     Event::PanelOpened(id)
                 } else {
@@ -136,6 +155,8 @@ impl AppState {
                             PanelKind::Resource => "资源".to_string(),
                             PanelKind::Placeholder => "面板".to_string(),
                             PanelKind::Chart => "曲线".to_string(),
+                            PanelKind::FrameMonitor => "报文".to_string(),
+                            PanelKind::Playback => "回放".to_string(),
                         },
                         rect: default_panel_rect(&self.workspace),
                         z,

@@ -838,6 +838,7 @@ dependencies = [
  "bytemuck",
  "canscope-app-core",
  "canscope-chartdata",
+ "canscope-core",
  "directories",
  "eframe",
  "egui",

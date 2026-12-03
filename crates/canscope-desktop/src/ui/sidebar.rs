@@ -1,9 +1,15 @@
-use canscope_app_core::{AppState, ChartSignalRef, Command};
+use canscope_app_core::{AppState, ChartSignalRef, Command, Event, PanelKind};
 use egui::Ui;
 
-pub fn render(root: &mut Ui, state: &mut AppState, signals: &[ChartSignalRef]) {
+pub fn render(
+    root: &mut Ui,
+    state: &mut AppState,
+    signals: &[ChartSignalRef],
+    available_signals: &[ChartSignalRef],
+) -> Vec<Event> {
+    let mut events = Vec::new();
     if !state.ui.sidebar_visible {
-        return;
+        return events;
     }
 
     egui::Panel::left("sidebar")
@@ -30,6 +36,54 @@ pub fn render(root: &mut Ui, state: &mut AppState, signals: &[ChartSignalRef]) {
                         state.apply(Command::ToggleSignalVisible(signal.key.clone()));
                     }
                 }
+                ui.separator();
+                egui::CollapsingHeader::new("添加到曲线")
+                    .default_open(false)
+                    .show(ui, |ui| {
+                        for bus_id in 0..16 {
+                            let channel_signals: Vec<_> = available_signals
+                                .iter()
+                                .filter(|signal| signal.key.bus_id == bus_id)
+                                .collect();
+                            if channel_signals.is_empty() {
+                                continue;
+                            }
+                            egui::CollapsingHeader::new(format!("CAN {}", bus_id + 1))
+                                .default_open(false)
+                                .show(ui, |ui| {
+                                    for signal in &channel_signals {
+                                        let is_selected =
+                                            state.chart.as_ref().is_some_and(|chart| {
+                                                chart
+                                                    .signals
+                                                    .iter()
+                                                    .any(|item| item.key == signal.key)
+                                            });
+                                        let mut selected = is_selected;
+                                        let label =
+                                            format!("{} · 0x{:X}", signal.name, signal.key.can_id);
+                                        if ui.checkbox(&mut selected, label).changed() {
+                                            let mut next = state
+                                                .chart
+                                                .as_ref()
+                                                .map_or_else(Vec::new, |chart| {
+                                                    chart.signals.clone()
+                                                });
+                                            if selected {
+                                                next.push((*signal).clone());
+                                            } else {
+                                                next.retain(|item| item.key != signal.key);
+                                            }
+                                            if state.chart.is_none() {
+                                                state.apply(Command::OpenPanel(PanelKind::Chart));
+                                            }
+                                            events
+                                                .push(state.apply(Command::SetChartSignals(next)));
+                                        }
+                                    }
+                                });
+                        }
+                    });
             });
 
             let handle_rect = egui::Rect::from_min_size(
@@ -43,4 +97,5 @@ pub fn render(root: &mut Ui, state: &mut AppState, signals: &[ChartSignalRef]) {
                 ));
             }
         });
+    events
 }

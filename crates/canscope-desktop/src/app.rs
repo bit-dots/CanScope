@@ -1,5 +1,6 @@
 use canscope_app_core::{
-    AppState, ChartWindowState, Command, PanelKind, UI_LAYOUT_VERSION, UiLayout,
+    AppState, ChartWindowState, Command, DbcCommand, Event, PanelKind, PlaybackCommand,
+    UI_LAYOUT_VERSION, UiLayout,
 };
 use eframe::{App, CreationContext, Frame};
 use std::sync::Arc;
@@ -11,6 +12,7 @@ use crate::bench::{BenchConfig, BenchRun};
 use crate::data::client::ChartDataClient;
 use crate::data::session_runtime::SessionRuntime;
 use crate::data::synthetic::SyntheticRuntime;
+use crate::ui::frame_table::FrameTableState;
 use crate::{config, fonts, theme, ui};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -47,7 +49,7 @@ pub struct CanScopeApp {
     target_format: TextureFormat,
     bench: Option<BenchRun>,
     startup_traces: VecDeque<PathBuf>,
-    startup_playback_pending: bool,
+    frame_table_state: FrameTableState,
 }
 
 impl CanScopeApp {
@@ -110,23 +112,16 @@ impl CanScopeApp {
         });
         let mut session = SessionRuntime::default();
         let mut startup_traces: VecDeque<_> = startup_files.traces.into();
-        let mut startup_playback_pending = !startup_traces.is_empty();
         let startup_dbc_paths = startup_files.dbcs;
-        let mut loaded_dbc_paths = Vec::new();
         for dbc_path in &startup_dbc_paths {
             match session.import_dbc(dbc_path) {
-                Ok(()) => loaded_dbc_paths.push(dbc_path.clone()),
+                Ok(()) => {}
                 Err(error) => {
                     tracing::error!(path = %dbc_path.display(), error = %error, "failed to load startup DBC");
                 }
             }
         }
-        if !loaded_dbc_paths.is_empty()
-            && let Err(error) = session.bind_dbc(0, true, loaded_dbc_paths)
-        {
-            tracing::error!(error = %error, "failed to bind startup DBC resources");
-        }
-        if startup_playback_pending {
+        if !startup_traces.is_empty() {
             if let Some(cache_dir) = config::cache_dir() {
                 if let Some(path) = startup_traces.pop_front() {
                     session.begin_add_asc(path, cache_dir);
@@ -141,7 +136,6 @@ impl CanScopeApp {
             } else {
                 tracing::error!("failed to resolve application cache directory");
                 startup_traces.clear();
-                startup_playback_pending = false;
             }
         }
         let signals = synthetic.as_ref().map_or_else(
@@ -167,7 +161,7 @@ impl CanScopeApp {
             target_format,
             bench,
             startup_traces,
-            startup_playback_pending,
+            frame_table_state: FrameTableState::default(),
         }
     }
 }
@@ -192,24 +186,13 @@ impl App for CanScopeApp {
                     } else {
                         tracing::error!("failed to resolve application cache directory");
                         self.startup_traces.clear();
-                        self.startup_playback_pending = false;
                     }
-                } else if self.startup_playback_pending {
-                    let signals = self.session.dbc_signals(0);
-                    if let Err(error) = self.session.select_signals(signals) {
-                        tracing::error!(error = %error, "failed to register startup chart signals");
-                    }
-                    if let Err(error) = self.session.play() {
-                        tracing::error!(error = %error, "failed to start startup playback");
-                    }
-                    self.startup_playback_pending = false;
                 }
             }
             Ok(false) => {}
             Err(error) => {
                 tracing::error!(error = %error, "startup ASC indexing failed");
                 self.startup_traces.clear();
-                self.startup_playback_pending = false;
             }
         }
         if matches!(
@@ -228,6 +211,14 @@ impl App for CanScopeApp {
             || self.session.signals().to_vec(),
             |runtime| runtime.signals.clone(),
         );
+        if self.state.session.project.dirty
+            && self.state.session.project.config != *self.session.project_config()
+            && let Err(error) = self
+                .session
+                .set_project(self.state.session.project.config.clone())
+        {
+            tracing::error!(error = %error, "failed to synchronize project with playback runtime");
+        }
         self.state.apply(Command::SetSessionSnapshot(Box::new(
             self.session.snapshot(),
         )));
@@ -253,7 +244,10 @@ impl App for CanScopeApp {
         {
             bench.metrics.record_interactive_x_range_change();
         }
-        ui::ribbon::render(root, &mut self.state);
+        let mut events = ui::ribbon::render(root, &mut self.state);
+        let available_signals: Vec<_> = (0..16)
+            .flat_map(|bus_id| self.session.dbc_signals(bus_id))
+            .collect();
         let time_format = self
             .state
             .chart
@@ -261,14 +255,22 @@ impl App for CanScopeApp {
             .map(|chart| chart.view.time_format)
             .unwrap_or_default();
         ui::statusbar::render(root, latest, time_format, &self.chart_client);
-        ui::sidebar::render(root, &mut self.state, &signals);
-        ui::workspace::render(
+        events.extend(ui::sidebar::render(
+            root,
+            &mut self.state,
+            &signals,
+            &available_signals,
+        ));
+        events.extend(ui::workspace::render(
             root,
             &mut self.state,
             &mut self.chart_client,
+            &self.session,
+            &mut self.frame_table_state,
             latest,
             self.target_format,
-        );
+        ));
+        self.dispatch_events(events);
         if let Some(bench) = &mut self.bench {
             bench.record_frame(frame_started.elapsed());
             root.ctx().request_repaint();
@@ -287,6 +289,93 @@ impl App for CanScopeApp {
         };
         if !config::save_layout(&layout) {
             tracing::warn!("failed to save UI layout");
+        }
+    }
+}
+
+impl CanScopeApp {
+    fn dispatch_events(&mut self, events: Vec<Event>) {
+        for event in events {
+            match event {
+                Event::PlaybackCommandRequested(command) => {
+                    let result = match command {
+                        PlaybackCommand::Play => self.session.play().map(|_| None),
+                        PlaybackCommand::Pause => {
+                            self.session.pause();
+                            Ok(None)
+                        }
+                        PlaybackCommand::Stop => {
+                            self.session.stop();
+                            Ok(None)
+                        }
+                        PlaybackCommand::Seek { timestamp } => {
+                            self.session.seek_to(timestamp).map(|_| None)
+                        }
+                        PlaybackCommand::StepForward => {
+                            self.session.step_forward().map(|tick| tick.map(|_| ()))
+                        }
+                        PlaybackCommand::StepBack => {
+                            self.session.step_back().map(|tick| tick.map(|_| ()))
+                        }
+                        PlaybackCommand::SetSpeed(speed) => {
+                            self.session.set_speed(speed);
+                            Ok(None)
+                        }
+                        PlaybackCommand::SetLoop(enabled) => {
+                            self.session.set_loop(enabled);
+                            Ok(None)
+                        }
+                        PlaybackCommand::SetPlaybackMode(mode) => {
+                            self.session.set_playback_mode(mode);
+                            Ok(None)
+                        }
+                        PlaybackCommand::SetLoopScope(scope) => {
+                            self.session.set_loop_scope(scope);
+                            Ok(None)
+                        }
+                    };
+                    if let Err(error) = result {
+                        tracing::error!(error = %error, "playback command failed");
+                    }
+                }
+                Event::DbcCommandRequested(command) => {
+                    let result = match command {
+                        DbcCommand::Import(path) => self.session.import_dbc(path).map(|_| ()),
+                        DbcCommand::Remove(path) => self.session.remove_dbc(path).map(|_| ()),
+                        DbcCommand::SetChannelBindings {
+                            bus_id,
+                            enabled,
+                            paths,
+                        } => self.session.bind_dbc(bus_id, enabled, paths).map(|_| ()),
+                        DbcCommand::SetConflictPolicy(policy) => {
+                            self.session.set_conflict_policy(policy).map(|_| ())
+                        }
+                    };
+                    if let Err(error) = result {
+                        tracing::error!(error = %error, "DBC command failed");
+                    }
+                }
+                Event::ChartSignalsChanged => {
+                    let signals = self
+                        .state
+                        .chart
+                        .as_ref()
+                        .map_or_else(Vec::new, |chart| chart.signals.clone());
+                    if let Err(error) = self.session.select_signals(signals.clone()) {
+                        tracing::error!(error = %error, "failed to register selected chart signals");
+                    }
+                    self.chart_client.set_signals(signals);
+                }
+                Event::ProjectChanged => {
+                    if let Err(error) = self
+                        .session
+                        .set_project(self.state.session.project.config.clone())
+                    {
+                        tracing::error!(error = %error, "project command failed");
+                    }
+                }
+                _ => {}
+            }
         }
     }
 }
