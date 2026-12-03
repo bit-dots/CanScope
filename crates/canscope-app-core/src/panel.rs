@@ -6,6 +6,8 @@ pub struct PanelId(pub u64);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PanelKind {
     Chart,
+    FrameMonitor,
+    Playback,
     Resource,
     Placeholder,
 }

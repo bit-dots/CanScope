@@ -135,30 +135,102 @@ pub fn matches_frame_filter(
 pub fn format_frame_time(
     timestamp: f64,
     previous_timestamp: Option<f64>,
-    origin: f64,
+    _origin: f64,
     format: FrameTimeFormat,
     start_time: Option<&str>,
 ) -> String {
     match format {
-        FrameTimeFormat::RelativeToStart => format!("{:.6}", timestamp - origin),
+        FrameTimeFormat::RelativeToStart => format!("{timestamp:.6}"),
         FrameTimeFormat::RelativeToPrev => format!(
             "{:.6}",
             previous_timestamp.map_or(0.0, |previous| timestamp - previous)
         ),
         FrameTimeFormat::Absolute => {
-            let relative = (timestamp - origin).max(0.0);
-            if let Some(start_time) = start_time {
-                format!("{start_time} +{relative:.3}s")
-            } else {
-                let total_millis = (relative * 1000.0).round() as u64;
-                let hours = total_millis / 3_600_000;
-                let minutes = total_millis / 60_000 % 60;
-                let seconds = total_millis / 1000 % 60;
-                let millis = total_millis % 1000;
-                format!("{hours:02}:{minutes:02}:{seconds:02}.{millis:03}")
+            if let Some(start_time) = start_time
+                && let Some(formatted) = format_absolute_datetime(start_time, timestamp)
+            {
+                return formatted;
             }
+            let total_millis = (timestamp.max(0.0) * 1000.0).round() as u64;
+            let hours = total_millis / 3_600_000;
+            let minutes = total_millis / 60_000 % 60;
+            let seconds = total_millis / 1000 % 60;
+            let millis = total_millis % 1000;
+            format!("{hours:02}:{minutes:02}:{seconds:02}.{millis:03}")
         }
     }
+}
+
+fn format_absolute_datetime(start_time: &str, relative_secs: f64) -> Option<String> {
+    let (date, time) = start_time.split_once('T')?;
+    let mut date_parts = date.split('-');
+    let year = date_parts.next()?.parse::<i64>().ok()?;
+    let month = date_parts.next()?.parse::<u32>().ok()?;
+    let day = date_parts.next()?.parse::<u32>().ok()?;
+    if date_parts.next().is_some() || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    if civil_from_days(days_from_civil(year, month, day)) != (year, month, day) {
+        return None;
+    }
+
+    let mut time_parts = time.split(':');
+    let hours = time_parts.next()?.parse::<i64>().ok()?;
+    let minutes = time_parts.next()?.parse::<i64>().ok()?;
+    let seconds = time_parts.next()?.parse::<f64>().ok()?;
+    if time_parts.next().is_some()
+        || !(0..=23).contains(&hours)
+        || !(0..=59).contains(&minutes)
+        || !seconds.is_finite()
+        || !(0.0..60.0).contains(&seconds)
+        || !relative_secs.is_finite()
+    {
+        return None;
+    }
+
+    let day_millis = 86_400_000_i64;
+    let base_millis = days_from_civil(year, month, day)
+        .checked_mul(day_millis)?
+        .checked_add(hours.checked_mul(3_600_000)?)?
+        .checked_add(minutes.checked_mul(60_000)?)?
+        .checked_add((seconds * 1000.0).round() as i64)?;
+    let offset_millis = (relative_secs.max(0.0) * 1000.0).round() as i64;
+    let total_millis = base_millis.checked_add(offset_millis)?;
+    let days = total_millis.div_euclid(day_millis);
+    let millis_of_day = total_millis.rem_euclid(day_millis);
+    let (year, month, day) = civil_from_days(days);
+    let hours = millis_of_day / 3_600_000;
+    let minutes = millis_of_day / 60_000 % 60;
+    let seconds = millis_of_day / 1000 % 60;
+    let millis = millis_of_day % 1000;
+    Some(format!(
+        "{year:04}-{month:02}-{day:02} {hours:02}:{minutes:02}:{seconds:02}.{millis:03}"
+    ))
+}
+
+fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
+    let year = year - i64::from(month <= 2);
+    let era = year.div_euclid(400);
+    let year_of_era = year - era * 400;
+    let adjusted_month = i64::from(month) + if month > 2 { -3 } else { 9 };
+    let day_of_year = (153 * adjusted_month + 2) / 5 + i64::from(day) - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    era * 146_097 + day_of_era - 719_468
+}
+
+fn civil_from_days(days: i64) -> (i64, u32, u32) {
+    let days = days + 719_468;
+    let era = days.div_euclid(146_097);
+    let day_of_era = days - era * 146_097;
+    let year_of_era =
+        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let mut year = year_of_era + era * 400;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_prime = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * month_prime + 2) / 5 + 1;
+    let month = month_prime + if month_prime < 10 { 3 } else { -9 };
+    year += i64::from(month <= 2);
+    (year, month as u32, day as u32)
 }
 
 #[cfg(test)]
@@ -213,17 +285,37 @@ mod tests {
     }
 
     #[test]
-    fn relative_frame_time_formats_use_start_and_previous_timestamps() {
+    fn absolute_frame_time_includes_the_date_and_rolls_over_at_midnight() {
         assert_eq!(
-            format_frame_time(1.5, None, 1.0, FrameTimeFormat::RelativeToStart, None),
-            "0.500000"
+            format_frame_time(
+                1.0,
+                None,
+                0.0,
+                FrameTimeFormat::Absolute,
+                Some("2025-12-31T23:59:59.500")
+            ),
+            "2026-01-01 00:00:00.500"
+        );
+    }
+
+    #[test]
+    fn relative_frame_time_formats_use_session_and_previous_timestamps() {
+        assert_eq!(
+            format_frame_time(1.5, None, 47_730.0, FrameTimeFormat::RelativeToStart, None),
+            "1.500000"
         );
         assert_eq!(
-            format_frame_time(1.5, Some(1.25), 1.0, FrameTimeFormat::RelativeToPrev, None),
+            format_frame_time(
+                1.5,
+                Some(1.25),
+                47_730.0,
+                FrameTimeFormat::RelativeToPrev,
+                None
+            ),
             "0.250000"
         );
         assert_eq!(
-            format_frame_time(1.5, None, 1.0, FrameTimeFormat::RelativeToPrev, None),
+            format_frame_time(1.5, None, 47_730.0, FrameTimeFormat::RelativeToPrev, None),
             "0.000000"
         );
     }

@@ -1,8 +1,10 @@
 pub mod geometry;
 
 use crate::data::client::ChartDataClient;
+use crate::data::session_runtime::SessionRuntime;
 use crate::theme::{BG_SECONDARY, BG_TERTIARY, BORDER, TEXT_PRIMARY};
-use canscope_app_core::{AppState, PanelKind, PanelRect};
+use crate::ui::frame_table::FrameTableState;
+use canscope_app_core::{AppState, Event, PanelKind, PanelRect};
 use egui::{Align2, Area, Id, Pos2, Sense, Ui};
 
 use geometry::{
@@ -15,9 +17,12 @@ pub fn render(
     root: &mut Ui,
     state: &mut AppState,
     chart_client: &mut ChartDataClient,
+    session: &SessionRuntime,
+    frame_table_state: &mut FrameTableState,
     latest: f64,
     target_format: TextureFormat,
-) {
+) -> Vec<Event> {
+    let mut events = Vec::new();
     if !state
         .panels
         .iter()
@@ -71,6 +76,13 @@ pub fn render(
 
     let mut z_ordered: Vec<_> = state.panels.clone();
     z_ordered.sort_by_key(|panel| panel.z);
+    let playback_snapshot = state.session.playback.clone();
+    let playback_mode = session.playback_mode();
+    let loop_scope = session.loop_scope();
+    let dbc_resources = session.dbc_resources();
+    let channel_bindings = session.channel_bindings();
+    let time_origin = state.session.source_meta.time_origin;
+    let start_time = state.session.source_meta.start_time.clone();
 
     for (index, panel) in z_ordered.into_iter().enumerate() {
         if !panel.visible {
@@ -238,18 +250,39 @@ pub fn render(
                             toggle_maximized(state, panel_id, workspace_rect);
                         }
 
-                        if panel.kind == PanelKind::Chart {
-                            let content = ui.available_rect_before_wrap();
-                            crate::chart::render(
+                        match panel.kind {
+                            PanelKind::Chart => {
+                                let content = ui.available_rect_before_wrap();
+                                crate::chart::render(
+                                    ui,
+                                    content,
+                                    state,
+                                    chart_client,
+                                    latest,
+                                    target_format,
+                                );
+                            }
+                            PanelKind::FrameMonitor => crate::ui::frame_table::render(
                                 ui,
-                                content,
-                                state,
-                                chart_client,
-                                latest,
-                                target_format,
-                            );
-                        } else {
-                            ui.label("占位面板");
+                                frame_table_state,
+                                session.frame_log(),
+                                time_origin,
+                                start_time.as_deref(),
+                            ),
+                            PanelKind::Playback => {
+                                events.extend(crate::ui::playback::render(
+                                    ui,
+                                    state,
+                                    &playback_snapshot,
+                                    playback_mode,
+                                    loop_scope,
+                                    &dbc_resources,
+                                    &channel_bindings,
+                                ));
+                            }
+                            _ => {
+                                ui.label("占位面板");
+                            }
                         }
 
                         render_resize_handle(ui, state, panel_id, rect, workspace_rect, min_size);
@@ -257,6 +290,7 @@ pub fn render(
                 });
             });
     }
+    events
 }
 
 fn toggle_maximized(state: &mut AppState, id: canscope_app_core::PanelId, workspace: PanelRect) {

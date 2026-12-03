@@ -47,6 +47,7 @@ pub struct SessionMetadata {
     pub total_frames: Option<u64>,
     pub enabled_files: usize,
     pub time_origin: f64,
+    pub start_time: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

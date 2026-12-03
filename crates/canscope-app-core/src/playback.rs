@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::Path;
 use std::time::Instant;
 
@@ -10,8 +11,8 @@ use canscope_playback::{
 use thiserror::Error;
 
 use crate::{
-    DbcConflictPolicy, DbcRegistryError, LoadState, PlaybackSnapshot, PlaybackStatus, SessionState,
-    source::AscSource,
+    DbcConflictPolicy, DbcRegistryError, LoadState, PlaybackSnapshot, PlaybackStatus,
+    ProjectConfig, SessionState, SourceChannelMapping, source::AscSource,
 };
 
 const MAX_BATCH: usize = 4096;
@@ -89,17 +90,19 @@ impl PlaybackDriver {
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_else(|| file_path.clone());
+        let channel_mapping = project_channel_mapping(&self.session.project.config, &file_path);
         let engine = self.session.engine.get_or_insert_with(PlaylistEngine::new);
         engine.add_entry(PlaylistEntry {
             engine: PlaybackEngine::new(source),
             file_name,
-            file_path,
+            file_path: file_path.clone(),
             enabled: true,
             global_start_offset: 0.0,
             global_end_offset: None,
             play_start_offset: 0.0,
             play_end_offset: None,
         });
+        engine.set_file_channel_mapping(&file_path, channel_mapping)?;
         engine.set_dbcs(self.session.dbc.merged_dbcs())?;
         let total_duration = engine.total_duration();
         let total_frames = engine.total_frames();
@@ -116,6 +119,7 @@ impl PlaybackDriver {
             .as_deref()
             .and_then(parse_timestamp_origin)
             .unwrap_or(0.0);
+        self.session.source_meta.start_time = metadata.start_time;
         self.session.load = LoadState::Ready;
         self.session.revision = self.session.revision.saturating_add(1);
         self.refresh_snapshot();
@@ -124,6 +128,15 @@ impl PlaybackDriver {
 
     pub fn import_dbc(&mut self, path: impl AsRef<Path>) -> Result<(), PlaybackDriverError> {
         self.session.dbc.import(path)?;
+        if let Some(engine) = &mut self.session.engine {
+            engine.set_dbcs(self.session.dbc.merged_dbcs())?;
+        }
+        self.session.revision = self.session.revision.saturating_add(1);
+        Ok(())
+    }
+
+    pub fn remove_dbc(&mut self, path: impl AsRef<Path>) -> Result<(), PlaybackDriverError> {
+        self.session.dbc.remove(path);
         if let Some(engine) = &mut self.session.engine {
             engine.set_dbcs(self.session.dbc.merged_dbcs())?;
         }
@@ -165,6 +178,28 @@ impl PlaybackDriver {
             self.session.chart_signals = next;
             self.session.revision = self.session.revision.saturating_add(1);
         }
+    }
+
+    pub fn set_project(&mut self, project: ProjectConfig) -> Result<(), PlaybackDriverError> {
+        self.session.project.config = project;
+        if let Some(engine) = &mut self.session.engine {
+            let mappings: Vec<_> = engine
+                .entries()
+                .iter()
+                .map(|entry| {
+                    (
+                        entry.file_path.clone(),
+                        project_channel_mapping(&self.session.project.config, &entry.file_path),
+                    )
+                })
+                .collect();
+            for (file_path, mapping) in mappings {
+                engine.set_file_channel_mapping(&file_path, mapping)?;
+            }
+        }
+        self.session.project.dirty = true;
+        self.session.revision = self.session.revision.saturating_add(1);
+        Ok(())
     }
 
     pub fn play(&mut self) -> Result<(), PlaybackDriverError> {
@@ -310,6 +345,30 @@ impl PlaybackDriver {
             self.session.revision = self.session.revision.saturating_add(1);
         }
     }
+}
+
+fn project_channel_mapping(project: &ProjectConfig, file_path: &str) -> HashMap<u8, u8> {
+    let mappings = project
+        .playlist
+        .as_ref()
+        .and_then(|entries| entries.iter().find(|entry| entry.file_path == file_path))
+        .map(|entry| entry.channel_mappings.as_slice())
+        .or_else(|| {
+            project
+                .channel_mappings
+                .iter()
+                .find(|entry| entry.file_path == file_path)
+                .map(|entry| entry.mappings.as_slice())
+        })
+        .unwrap_or_default();
+    source_channel_mapping(mappings)
+}
+
+fn source_channel_mapping(mappings: &[SourceChannelMapping]) -> HashMap<u8, u8> {
+    mappings
+        .iter()
+        .map(|mapping| (mapping.source_bus_id, mapping.logical_bus_id))
+        .collect()
 }
 
 fn decoded_samples(
