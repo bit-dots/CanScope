@@ -1,0 +1,543 @@
+# N4 其余面板与数据接入详细设计
+
+> 版本：1.0
+> 日期：2026-12-03
+> 状态：**详细设计（待评审）** —— N4 实现以此为准
+> 上位文档：[egui-implementation-plan.md](egui-implementation-plan.md) §6/§9/§10/§12、[native-desktop-architecture.md](native-desktop-architecture.md) §8
+> 前置：N1（chartdata，tag `egui-n1`）、N2（外壳，tag `egui-n2`）、N3（图表交互，egui-n3）均已完成
+> 复用：[chart-rendering-architecture.md](chart-rendering-architecture.md)（数据/场景）、[frame-monitor-audit.md](frame-monitor-audit.md)（报文表）、[playback-panel-prd.md](playback-panel-prd.md)（回放）、[channel-config.md](channel-config.md)（通道）、[tab-architecture.md](tab-architecture.md)（工程结构）
+> 范围：真实数据接入（解析/回放/DBC）+ 报文表格、回放、资源管理、信号树、工程/设置对话框、启动页
+
+---
+
+## 0. 使用说明与已确认决策
+
+- 本文是 **N4** 的实现级设计。开发者先读上位文档 §6（表格）、§9（app-core）、§10（平台集成），以及 [n2-shell-detailed-design.md](n2-shell-detailed-design.md)、[n3-chart-detailed-design.md](n3-chart-detailed-design.md) 了解已落地结构。
+- **不重新选型**：egui/eframe 0.37 + wgpu 30；领域层 `canscope-core/parser/dbc/playback` 原样复用，不重写。
+- **Tauri 不再是运行路径**：legacy `canscope-app` 保留为回退基线；原生侧把其命令层能力提炼为 `canscope-app-core` 的进程内服务，UI 直接调用，无 IPC/JSON。
+- **工程格式**：`.canscope` 继续使用 camelCase JSON；新增字段一律 `#[serde(default)]`，保证旧工程可读，旧版本忽略新字段。
+- **设置迁移**：按 D5 接受重置；原生端在 `config_dir` 新建 JSON 设置，不读取 WebView localStorage。
+- **启动页**：N2/N3 计划遗漏的 `WelcomeScreen` 纳入 N4（见 §11）。
+- **框架隔离**：`app-core` / `chartdata` 不依赖 egui/wgpu；egui 只在 `canscope-desktop`。
+
+---
+
+## 1. 范围与目标
+
+### 1.1 N4 目标
+
+1. **真实数据接入**：ASC/CSV 加载与索引、DBC 解析与解码、单/多文件回放，替换 N3 的合成数据源；
+2. **报文监控表**：虚拟滚动、列配置、过滤/搜索、变化字节高亮、右键菜单、DBC 信号子列；
+3. **回放面板**：播放列表、播放/暂停/停止/步进/倍速/循环、时间轴与区间裁剪、通道映射；
+4. **资源与通道**：DBC 资源管理、逻辑通道（CAN 1..16）、绑定/排序/冲突策略、信号树与「添加到曲线」；
+5. **工程与设置**：新建/打开/保存 `.canscope`、最近工程、应用设置、启动页；
+6. **回放 → 图表数据管线**：解码样本写入 `canscope-chartdata`，图表/测量沿用 N3；
+7. **可量化验收**：10 万行滚动、500MB 加载、回放帧率、解码吞吐、冷启动。
+
+### 1.2 N4 不做（留给 N5 / 后续）
+
+- 安装包、更新、三平台 CI、文件关联/单实例（N5）；N4 只用 `rfd` 做基础打开/保存；
+- 实时硬件接入（SocketCAN/PCAN）、录制、BLF/TRC（需求 Phase 2/3）；
+- 多曲线图表面板/联动（**本次 egui 迁移不做**，见 N3 §6）；
+- 富文本、无障碍完善、运行时字体子集（后续）；
+- 长期归档层（N1b）。
+
+### 1.3 现状与差距
+
+| 能力 | N3 现状 | N4 需要 |
+|---|---|---|
+| 数据源 | 合成线程写 `chartdata` | `AscReader` 索引/分页 + 解码后写入 `chartdata` |
+| app-core 状态 | 工程名、面板、单图表视图 | 会话、回放引擎、DBC 注册表、工程、设置、过滤器 |
+| 桌面 app | `SyntheticRuntime` + `ChartDataClient` | `SessionRuntime`（回放 tick + 解码） + 面板 UI |
+| 面板 | Ribbon/Sidebar/Statusbar 骨架 + 单图表 | 报文表、回放、资源/通道、信号树、对话框、启动页 |
+| 持久化 | `ui-layout.json` | `.canscope` 工程 + 最近工程 + `settings.json` |
+
+---
+
+## 2. 技术基线与领域层复用
+
+| 领域 crate | 复用的关键 API | 说明 |
+|---|---|---|
+| `canscope-core` | `CanFrame`、`CanFrameStream`、`StreamMetadata`、`SourceType/FileFormat` | 帧与流抽象 |
+| `canscope-parser` | `AscReader::open/open_with_cache/open_with_cache_and_progress`、`read_page`、`query_page`、`for_each_frame`、`frame_count` | SQLite 索引分页；`INDEX_SCHEMA_VERSION` 变更需重建缓存 |
+| `canscope-playback` | `PlaylistEngine<AscReader>`：`add_entry/remove_entry/toggle_entry/reorder/set_entry_offsets`、`next_batch_timed`、`seek_to`、`step_forward/back`、`set_speed/set_loop/set_playback_mode/set_loop_scope`、`set_dbcs`、`set_file_channel_mapping`、`state/progress` | 回放状态机与串接时间轴 |
+| `canscope-dbc` | `parse_dbc`、`Dbc::decode_frame/get_message_for_frame/merge_messages`、`Dbc/DbcMessage/DbcSignal/DecodedSignal` | 解码与冲突合并 |
+| `canscope-chartdata` | `register/append_batch/pin_range/value_at/query_window` | 图表数据服务（N1） |
+
+- **不搬迁** legacy `get_chart_data`（查询时 min/max）：图表 LOD 由 `chartdata` 承担。
+- **不搬迁** legacy 前端 `frames()` 全量数组：改由「回放日志环形缓冲 + 分页查询」承载（§6）。
+- 依赖新增（desktop）：`rfd`（文件对话框）、`directories`（已有）。解析/回放/DBC 作为 `app-core` 依赖引入（此前 app-core 只依赖 chartdata）。
+
+---
+
+## 3. 架构与模块
+
+### 3.1 crate 结构
+
+```
+canscope-app-core（无 egui）
+  session.rs      // SessionState：当前工程/源/回放引擎/过滤器/播放驱动
+  source.rs       // FrameSource trait + AscSource（封装 AscReader）+ 元数据
+  playback.rs     // PlaybackDriver：tick(now) → 解码批次；状态机封装；seek/stop 语义
+  dbc.rs          // DbcRegistry：资源、每通道绑定、冲突策略、合并解码
+  frames.rs       // FrameFilter/FrameRow/FramePage、过滤匹配、时间格式化、通道映射
+  project.rs      // ProjectConfig（兼容 camelCase）、normalize、最近工程
+  settings.rs     // AppSettings（帧表/图表/缓存/日志）
+  persistence.rs  // ui-layout（已有）+ 工程/设置的纯 serde 结构
+  command.rs      // 新增会话/回放/DBC/工程/设置命令
+  state.rs        // AppState：ui/panels/chart + session 快照
+  tasks.rs        // 后台任务（索引/加载）进度与结果回传（std::sync::mpsc）
+```
+
+```
+canscope-desktop
+  session_runtime.rs   // 每帧驱动 PlaybackDriver、把解码样本写入 chartdata
+  frame_cache.rs       // 报文表分页缓存（UI 侧，小 LRU）
+  ui/
+    ribbon.rs
+    sidebar.rs         // 左侧栏：资源/网络树或图表信号列表
+    frame_table.rs     // TableBuilder + 虚拟滚动 + 列/过滤/上下文菜单
+    playback.rs        // 播放列表 + 控制 + 双时间轴
+    resource.rs        // 项目资源树 / 网络树（含搜索；点击信号设为过滤）
+    signal_picker.rs   // AddSignalDialog 信号树 + 图表信号列表联动
+    dialogs/           // new_project / channel_config / dbc_manager / settings / add_signal / confirm
+    welcome.rs         // 启动页
+    statusbar.rs
+  platform/files.rs    // rfd 打开/保存、拖放、最近工程
+  data/
+    client.rs          // 图表查询（已有）
+    synthetic.rs       // 仅 --bench/开发用
+  config.rs            // ui-layout + settings + recent 读写
+```
+
+### 3.2 线程与状态
+
+- **UI 线程 owning 全部应用状态**；不做跨线程共享 `AppState`。
+- **索引/加载放后台**：`AscReader::open_with_cache_and_progress` 在 worker 线程执行，经 `mpsc` 回传进度（替换 legacy `frame-index-progress` 事件）；完成后再构建 `PlaylistEngine`。
+- **回放不另起线程**：`PlaybackEngine` 基于 wall clock，UI 每帧 `PlaybackDriver::tick(now)` 调用 `next_batch_timed`，按帧率追赶（§5）。解码与 `chartdata` 写入默认在 UI 线程，N4 基准若超预算再下沉到 worker。
+- 请求重绘：播放中每帧 `ctx.request_repaint()`；空闲时按需。
+
+### 3.3 数据流
+
+```
+文件 → AscReader(SQLite 索引) ─┐
+                              ├→ PlaylistEngine.next_batch_timed(now)
+DBC 资源 → DbcRegistry ───────┘        │
+                                       ▼
+                           每帧解码 DecodedSignal
+                                       │
+                     ┌─────────────────┴─────────────────┐
+                     ▼                                   ▼
+          chartdata.append_batch(signals)        FrameLog 环形缓冲（报文表）
+                     │                                   │
+              ChartDataClient（N3）               FrameTable（虚拟滚动）
+```
+
+---
+
+## 4. 会话与数据源（`app-core`）
+
+### 4.1 FrameSource
+
+```rust
+pub trait FrameSource: Send {
+    fn metadata(&self) -> &StreamMetadata;
+    fn frame_count(&self) -> u64;                 // 单文件帧数
+    fn read_page(&mut self, start: u64, limit: usize) -> Result<Vec<CanFrame>, ParseError>;
+    fn query_page(&mut self, offset: u64, limit: usize, filter: &FrameFilter)
+        -> Result<(u64, Vec<CanFrame>), ParseError>; // (匹配总数, 页)
+    fn for_each_frame(&mut self, start: f64, end: f64,
+        visit: &mut dyn FnMut(CanFrame) -> bool) -> Result<(), ParseError>;
+}
+```
+
+- `AscSource` 包装 `AscReader`，构造时传入 `cache_dir`（`directories` 的 cache 目录）与进度回调。
+- 播放列表由 `PlaylistEngine<AscReader>` 持有；`FrameSource` 用于报文表的显式查询（`playlist` 的每个启用条目各一个）。
+- 通道映射：`logical_bus_id(source_bus, mapping)`（复用 legacy 语义：仅显式映射的源通道重编号，不过滤报文）。
+
+### 4.2 SessionState
+
+```rust
+pub struct SessionState {
+    pub project: ProjectState,          // §9
+    pub engine: Option<PlaylistEngine<AscReader>>,
+    pub dbc: DbcRegistry,               // §8
+    pub filter: FrameFilter,            // 报文表过滤
+    pub source_meta: SessionMetadata,   // 总时长/帧数/启用文件/时间原点
+    pub playback: PlaybackSnapshot,     // state/time/progress/speed/loop/mode
+    pub load: LoadState,                // Idle/Indexing{progress}/Ready/Error
+    pub revision: u64,                  // 会话版本（UI 判断刷新）
+}
+```
+
+- `ProjectState`：`name/path/dirty/channels/dbc_resources/playlist/chart_signals/filters/last_position/layout`。
+- 逻辑通道 0..15，显示 CAN 1..16；通道启用/绑定顺序/冲突策略见 §8。
+
+---
+
+## 5. 回放驱动（`app-core::playback`）
+
+### 5.1 状态机与语义（沿用 legacy）
+
+- `PlaybackState::{Stopped, Playing, Paused}`；`Continuous|Single` 播放模式；`LoopScope::{All,Single}`。
+- **播放**：`Stopped → Playing` 时若此前是 Stopped（新一轮）→ **清空 chartdata**（图表从新起点重画）；`Paused → Playing` 仅恢复时钟。
+- **暂停**：冻结时钟，报文/图表保留。
+- **停止**：`engine.stop()`；**清空报文监控日志**；图表保留（与 chart PRD 一致）。
+- **Seek**：`engine.seek_to(t)`；**清空 chartdata 与报文日志**；若原本播放中则**暂停在目标位置**，再次播放才继续绘制（chart PRD 语义）。
+- **步进**：`step_forward/back` 返回单帧；追加该帧到报文日志并解码写入 chartdata，视图时间更新。
+- 倍速 0.1..32、循环、模式：直接调用引擎 setter；要求 Stopped 的配置变更（通道/DBC/映射）在 UI 禁用并提示。
+
+### 5.2 tick 与解码
+
+```rust
+pub struct PlaybackTick { pub frames: Vec<CanFrame>, pub decoded: Vec<DecodedBatch>, pub state_changed: bool }
+
+impl PlaybackDriver {
+    pub fn tick(&mut self, now: Instant) -> PlaybackTick;
+}
+```
+
+- `tick`：若 `Playing`，`next_batch_timed(MAX_BATCH, now)`；每帧经通道映射与 `DbcRegistry::decode_frame` 得到样本；按信号汇总为 `(SeriesKey, ts, value)` 批次。
+- **写入 chartdata**：每 tick 一次 `append_batch`（先校验后写入，N1 保证无部分写入）；信号首次出现时 `register`（F32 默认）。
+- **解码范围策略（D-N4-2 已定）**：只解码「当前工程图表信号集合 ∪ 已注册信号」以控制开销；新加入的信号**不做自动回填**，曲线从加入时刻开始，UI 标注「自加入起有数据」（见 §8.5）。
+- 时间轴：使用全局播放时间（串接多文件）；frame 时间戳经 `source_offset` 归一化后写入 chartdata，确保单调。
+
+### 5.3 追赶与帧率
+
+- `next_batch_timed` 按日志时间吐出到期帧；UI 卡顿时下一 tick 会一次追赶多帧，`MAX_BATCH`（如 4096）限制单次工作量。
+- 若 tick 耗时 p95 超预算，再考虑把「解码 + chartdata 写入」移到 worker（N4 基准决策）。
+
+---
+
+## 6. 报文监控表（`ui/frame_table.rs`）
+
+### 6.1 数据模型与索引空间
+
+`FrameTableModel` 统一为「随机访问第 i 个视图行」，但必须显式区分 legacy 的三套索引（易错点）：
+
+1. **绝对帧号**（源内序号）；
+2. **视图/显示索引**（经 `frameOffset` 偏移与缓存淘汰后，表格看到的下标）；
+3. **扁平行号**（展开信号子行后的行号）。
+
+```rust
+pub enum RowSource {
+    PlaybackLog(FrameLog),      // 播放期间追加的环形缓冲（默认）
+    SourceQuery(FrameQuery),    // 过滤/搜索时按 SQLite 分页
+}
+pub trait FrameRows {
+    fn len(&self) -> u64;                                   // 视图总行数
+    fn row(&mut self, view_row: u64) -> Option<FrameRow>;   // 内部按 512 行页缓存
+}
+```
+
+- 常量沿用 legacy：`ROW_HEIGHT = 28`、`PAGE_SIZE = 512`、`OVERSCAN ≈ 20`；固定行高使虚拟化简单。
+- **PlaybackLog**：播放/步进时追加的最近帧（默认上限如 200k 行，超出丢弃最旧），保持 `frameOffset`/淘汰计数不变量；自动滚动到末尾（用户滚离底部则停止跟随）。
+- **SourceQuery**：激活过滤/搜索时 `AscReader::query_page(offset, PAGE_SIZE, &filter)` 分页；`OFFSET` 大偏移的线性代价作为已知风险（§14）。后端页大小通常 ≤512（带 `playback_time` 时放宽到 4096）。
+- `row()` 维护 1~2 页缓存；`TableBuilder` 顺序请求可见行，翻页时每帧最多取页一次。
+- 展开帧信号子行：在 `row()` 层把一帧展开为「帧行 + 若干信号子行」，行高不同时需按展开集合计算视图总行数；选中锚点跨页/跨展开时保持稳定 id。
+
+### 6.2 虚拟化、列与显示
+
+- `egui_extras::TableBuilder` + `body.rows(...)`，只格式化可见行；行高 28。
+- 列：时间、通道、ID、名称、类型（CAN/FD/BRS）、方向（RX/TX）、DLC、数据(Hex)、信号值；列宽可拖拽、可见性可配置（`AppSettings.frame_columns`），持久化到 `settings.json`（替代 localStorage）。
+- **不支持列排序**（legacy 也没有；只加载分页窗口，排序必须由后端索引/查询支持，列为 N4 之后可选增强）。
+- 等宽字体（JetBrains Mono）、tabular numerals；时间列三种格式：
+  - `absolute`：文件 `startTime + timestampOrigin + playStartOffset + (ts - startOffset)`，无起始时间则 `HH:MM:SS.mmm`；
+  - `relative-to-start`：`ts - timeOrigin`；
+  - `relative-to-prev`：后端 `relative_time` 或相邻帧差。
+- 选择：单选 / Ctrl 追加 / Shift 连选；属性面板（信号值树 + Hex/ASCII 字节视图，字节可高亮）。
+- **表格「暂停」= 冻结当前显示快照**（复制视图状态），**不是**回放引擎暂停；与回放面板的暂停/停止是两回事。
+- 变化字节高亮：维护 `prev_data: HashMap<(bus,id), [u8;64]>`，新追加帧与同 ID 上一帧逐字节比较，差异字节闪烁（egui 自绘背景/动画），仅非暂停且追加时触发。
+
+### 6.3 过滤 / 搜索
+
+- `FrameFilter`（app-core）：时间、通道、CAN ID（hex/dec）、帧类型、方向、DLC、数据 hex、名称；`matches_frame_filter` 由 legacy `matches_frame_table_filter` 平移并单测。
+- **双路径**（必须对齐规则）：
+  - 前端「trace/暂停」态：对**已加载帧**同步过滤；
+  - 非 trace 态：过滤变化 **200ms 防抖** 后重置滚动/选择，走 `SourceQuery` 第 0 页。
+- 匹配规则：时间/通道/ID/数据/名称大小写不敏感；类型/方向/DLC 精确；数据去空格比较；CAN ID 同时支持 `0x` 十六进制与十进制前缀。
+- **搜索范围是已加载帧**（legacy）；若原生要「全文件搜索」，需新增后端查询接口，不能假设 legacy 行为。
+- 通道标签统一为 `CAN N`（legacy 前端按 busType 显示 LIN/FR/ETH、后端只认 `can N`，存在不一致，N4 以 `CAN N` 为准）。
+- 工具栏：查找（内联搜索、大小写/全字开关、上下结果导航）、暂停、时间格式、列设置、清空（2 秒内二次确认）。
+- 过滤激活 → `RowSource::SourceQuery`；清除 → 回到 `PlaybackLog`。
+
+### 6.4 右键菜单 / 属性
+
+- 复制行 / CAN ID / Hex / Binary / 信号值（egui 剪贴板）。
+- 「添加到曲线」（加入图表信号集合）、「按此 CAN ID 过滤」（写 `FrameFilter.can_id`）、「查看报文属性」。
+- 信号值子列：DBC 加载后按帧解码展示；详情面板展示信号值树与 Hex。
+
+### 6.5 空状态
+
+- 无数据源：「打开文件或工程以开始」；加载中显示索引进度；无匹配显示「无匹配报文」。
+
+---
+
+## 7. 回放面板（`ui/playback.rs`）
+
+### 7.1 播放列表
+
+- 文件行：启用勾选、文件名、时长、帧数、首帧绝对时间、当前播放高亮、通道映射入口（播放中禁用）、移除；支持 Ctrl/Shift 多选批量移除。
+- 添加文件（rfd 多选）/添加文件夹（递归扫描 `.asc/.csv`）；加入后按 `start_time` 升序重排；拖拽排序后续可选（后端 `playlist_reorder` 已就绪）。
+- 底部汇总：已选 N/M、总时长、总帧。
+- 通道映射对话框：按文件 `bus_count` 列出源通道，逐个选择逻辑通道（0..15），默认恒等；**只保存 source≠logical 的映射**；修改要求 Stopped（UI 禁用 + app-core 校验）。
+
+### 7.2 控制
+
+- 播放/暂停/停止、步进前后（播放中禁用步进）、倍速下拉（0.1/0.25/0.5/0.75/1/1.5/2/4/8/16/32）、循环勾选、播放模式（continuous/single）与循环范围（all/single）。
+- 与 Ribbon 快捷按钮共享同一 app-core 命令；快捷键 Space 播放/暂停、Esc 停止，**仅在面板/窗口焦点内生效，输入控件聚焦时不拦截**。
+- 回放设置（模式/循环范围）应用后调用引擎 setter；配置类操作要求 Stopped。
+- 播放面板设置另含「随工程保存播放列表」开关（默认开，见 D-N4-1）。
+
+### 7.3 时间轴
+
+- **全局进度条**：当前时间/总时长、点击 seek、游标跟随；拖动中只更新本地显示，松手调用 seek。播放中约 5Hz 刷新进度（legacy 200ms）。
+- **单文件区间裁剪**：每文件小时间轴左右圆点设置 `play_start_offset/play_end_offset`（最小跨度 0.1s），松手提交；起点调整可能触发全局 seek；跳过区间与已播放区间用不同颜色。
+- seek 语义见 §5.1（清空曲线/日志、播放中则暂停在目标位置、不自动恢复）。
+
+---
+
+## 8. DBC、通道与资源（`app-core::dbc` + `ui/resource.rs` + `ui/signal_picker.rs` + `ui/dialogs/`）
+
+### 8.1 DbcRegistry
+
+```rust
+pub struct DbcRegistry {
+    pub resources: Vec<DbcResource>,          // 导入的 DBC 资源（路径/名称/状态）
+    pub channels: Vec<ChannelBinding>,        // 逻辑通道：enabled、按优先级的 DBC 绑定
+    pub conflict: DbcConflictPolicy,          // LastWins(默认)/FirstWins
+    merged: HashMap<u8, Dbc>,                 // 每通道合并后的解码库
+    pub revision: u64,
+}
+```
+
+- 合并：同通道多 DBC 用 `Dbc::merge_messages`，冲突按通道/ID/帧格式与策略择一；不同帧格式可并存。
+- 解码：`decode_frame(logical_bus, &frame)`；停用通道不解码但报文照常显示。
+- 通道 0..15、显示 CAN 1..16；无绑定通道不解码。
+
+### 8.2 资源管理器（`ui/resource.rs`）
+
+- 左侧固定侧栏，两个 Tab：**项目资源**（数据库 / CAN 日志 / 工作区面板）与**网络**（`CAN N → sender → message → signal`，按 busId/sender 排序）。
+- 统一搜索（大小写不敏感，匹配路径/`CAN N`/ID（含 0x）/信号名/单位）；搜索时自动展开。
+- 点击信号行 → 将全局 `FrameFilter.can_id` 设为 `0x<ID>`（legacy 行为）。
+
+### 8.3 DBC 管理器与通道管理器（`ui/dialogs/`）
+
+- **数据库管理器**：DBC/LDF 资源表（文件名/类型/通道），导入（多选、按路径去重、**导入不自动绑定**）、移除/清空/刷新、多选、展开懒加载 DBC 树（messages/nodes/signals）、按通道勾选绑定。
+- **通道管理器**（channel-config.md）：最多 16 个逻辑通道；启用/停用 DBC 解析、新增（取最小可用编号）/删除（有绑定时拒绝）；每通道 DBC 绑定列表（添加/解绑/拖拽排序）；冲突策略 `lastWins|firstWins`；草稿 + 应用/确定/取消，播放中禁用。
+- 冲突键：逻辑通道 + CAN ID + 帧格式；停用通道只停解析、不过滤报文。
+
+### 8.4 信号选择与图表信号列表（`ui/signal_picker.rs`）
+
+- **AddSignalDialog**：按通道 → DBC → message/node → signal 的树；支持信号名搜索、Ctrl/Cmd 多选、Shift 连选、已存在信号置灰；`应用`保留对话框、`确定`关闭。
+- 图表信号列表（图表面板侧栏）：颜色点、信号名、`CAN N · 0xID`、显隐眼睛、当前值/游标值/单位/min-max；上移/下移/移除/清空。
+- 去重键 `chartSignalKey = busId:canId:isExtended:signalName`，与 `ChartSignalRef` 一致。
+
+### 8.5 图表信号回填
+
+- 默认：信号加入图表时 `chartdata.register`，随后播放中持续追加。
+- **回填策略（D-N4-2 已定）**：N4 **不做自动回填**——新加入信号从加入时刻开始有数据，UI 标注「自加入起有数据」；用户可 seek/重播获取历史。后续如需完整历史，再做「从会话起点重建」（清空该信号/整表后重放回填，注意 `chartdata` 单调性）。
+- 图表测量/游标沿用 N3（`value_at`）。
+
+---
+
+## 9. 工程与最近工程（`app-core::project`）
+
+### 9.1 `.canscope` 兼容
+
+沿用 legacy `ProjectConfig` 字段（camelCase，`#[serde(default)]`）：
+
+```rust
+pub struct ProjectConfig {
+    pub name: String,
+    pub can_log_path: Option<String>,
+    pub dbc_bindings: Vec<DbcBinding>,          // {bus_id, path}
+    pub dbc_conflict_policy: DbcConflictPolicy, // LastWins / FirstWins
+    pub dbc_resources: Vec<String>,
+    pub channel_ids: Vec<u8>,
+    pub disabled_channel_ids: Vec<u8>,
+    pub channel_mappings: Vec<FileChannelMapping>,
+    pub last_position: f64,
+    pub filters: FilterConfigJson,              // can_id/time_start/time_end
+    pub chart_signals: Vec<ChartSignalJson>,    // bus_id/can_id/is_extended/signal_name/unit/min/max/visible
+    pub ui_layout: UiLayoutJson,                // 面板布局
+    pub created_at: String, pub modified_at: String,
+    // N4 新增（可选、向后兼容）：
+    #[serde(default)] pub playlist: Option<Vec<PlaylistEntryJson>>, // 多文件/区间/启用/映射（默认随工程保存）
+    #[serde(default)] pub chart_view: Option<ChartViewJson>,        // 图表显示设置（随工程保存，D-N4-6 已定）
+}
+```
+
+- **兼容**：旧工程缺 `channels`/`dbc_resources`/`playlist` 时按 legacy `normalize_*` 规则推导；`last_position` 恢复后 seek。
+- **工程只存**：`filters`、`chart_signals`（信号集合与 visible）、`ui_layout`、`last_position`、通道/DBC。
+- **不落盘**（legacy 在 localStorage）：曲线采样历史；表格设置、测量/日志设置放 `settings.json`；图表显示设置随工程 `chart_view`（D-N4-6 已定）。
+- **播放列表持久化（已定）**：默认随工程保存，用可选 `playlist` 字段存多文件（路径/启用/起止偏移/通道映射）；播放面板设置提供「随工程保存播放列表」开关（默认开），关闭后仅会话内有效；旧版本忽略新字段。
+- 读写：`serde_json` + 原子写（临时文件 + rename）；路径由 UI 提供（rfd）。
+- **dirty**：工程字段变化置 dirty；关闭/新建前提示保存。
+
+### 9.2 最近工程
+
+- `config_dir/recent_projects.json`，最多 10 条 `{name, path, opened_at}`；加载时剔除不存在项；打开/保存后置顶去重。
+
+### 9.3 新建/打开/保存
+
+- 新建：名称 + 路径（rfd 保存）→ 初始化工程（空通道/空播放列表）→ 写文件。
+- 打开：解析 → normalize → 后台索引 `can_log_path`/playlist → 加载 DBC（跳过禁用/缺失）→ seek last_position → 更新会话。
+- 保存/另存：写工程；`last_position`/`filters`/`chart_signals`/`ui_layout`/`playlist` 同步。
+
+---
+
+## 10. 设置（`app-core::settings`）
+
+- `config_dir/settings.json`（单文件，替代 legacy 多个 localStorage 键）：
+  - **帧表**：`visible_columns`（含顺序）、`time_format`、`can_id_format`（no-prefix/0x）、`auto_scroll`、`monitor_refresh_rate`（1–30Hz）、`highlight_changes`；
+  - **图表显示**：`time_format`（relative-seconds/relative-days/absolute）、`view_mode`（overlay/stacked）、`grid_enabled`、`sample_markers`、`snap_to_samples`、`y_auto_fit`、`y_axis_viewport_width`——**随工程保存**（`.canscope` 可选 `chart_view`，D-N4-6 已定），`settings.json` 仅存新工程默认值；分轨=`stacked` 映射到 N3 `LaneMode`；
+  - **缓存/测量**：自动内存上限（可用内存 90%）或自定义 MB；满额策略 `evict-oldest | clear-all | stop-measurement`；
+  - **运行日志**：最大显示行数、时间格式、等级多选、写文件开关/路径；
+  - **启动页行为**（§11）。
+- **缓存策略落地**：
+  - 图表：`chartdata.set_budget(bytes)` 控制原始/LOD 上限（N1 淘汰）；
+  - 报文表：`FrameLog` 行数/字节上限；`clear-all` 时清空 `FrameLog` 与 chartdata；`stop-measurement` 暂停回放并保留现有缓存（与 legacy 一致）。
+- 加载失败回退默认；D5：不迁移 WebView 设置（可选提供 legacy 导出 JSON 导入）。
+- 设置页（`ui/dialogs/settings.rs`）分「测量/缓存」「日志」「显示」几节编辑，即时或「应用」保存。
+
+---
+
+## 11. 启动页（`ui/welcome.rs`）
+
+- 内容：品牌区、新建工程、打开工程、最近工程列表（点击/移除，显示「刚刚/N 分钟前/N 小时前/N 天前」或本地日期）、设置入口、错误提示。
+- 快捷键提示按平台显示 `⌘`（macOS）或 `Ctrl`（其他）。
+- 行为（D-N4-3 已定）：默认启动显示；若通过命令行参数或拖放给定文件/工程则直接加载；提供「启动时恢复上次工程」设置（默认关）。
+- 与主界面切换：`AppShell` 增加 `Screen::{Welcome, Workspace}` 状态；工程打开后进入 Workspace，关闭工程回到 Welcome。
+
+---
+
+## 12. Ribbon 与外壳接线（`ui/ribbon.rs`）
+
+| 分组 | 按钮（N4 实装） |
+|---|---|
+| 文件 | 新建、打开、保存、另存为、最近 |
+| 回放 | 添加文件/文件夹、播放、暂停、停止、步进、倍速、循环（与回放面板共享命令） |
+| 报文 | 报文监控（显隐）、曲线（N3 已有） |
+| DBC / 通道 | 资源管理、通道管理 |
+| 视图 | 布局重置、面板显隐 |
+| 工具 | 设置、运行日志 |
+
+- 无数据源时相关按钮禁用并提示；配置类操作在播放中禁用（Stopped 约束）。
+- 状态栏：帧计数、当前时间/总时长、缓存占用、总线负载（可选）、索引进度。
+
+---
+
+## 13. 文件对话框、拖放、剪贴板与持久化
+
+- 打开/保存用 `rfd`（原生对话框）。`rfd` 的阻塞调用放到 UI 线程会造成卡顿：使用 `rfd::AsyncFileDialog` + 轮询 future，或 `std::thread` + channel 回传。
+- 新建工程默认父目录取平台「文档」目录；预览最终路径 `<parent>/<name>/<name>.canscope` 或 `<parent>/<name>.canscope`（「创建子文件夹」语义），自动补 `.canscope` 扩展名。
+- 拖放：eframe `dropped_files` → 按扩展名路由（`.asc/.csv` 加载、`.dbc` 导入、`.canscope` 打开工程）；legacy 未实现 OS 拖放，属新增能力。
+- 剪贴板：复制行/ID/Hex/信号值用 egui 剪贴板 API（必要时 `arboard`）。
+- 原子写：工程/设置/最近均为「临时文件 + rename」；写失败记录日志、不崩溃。
+- 配置文件路径：`directories::ProjectDirs::from("com","canscope","CanScope")`；索引缓存放 cache 目录（`AscReader::open_with_cache`）。
+
+---
+
+## 14. 性能与验收
+
+### 14.1 指标（沿用需求 §5.1）
+
+| 指标 | 目标 |
+|---|---|
+| ASC 500MB 加载（索引建立） | < 3s（后台、显示进度） |
+| 10 万行报文表滚动 | ≥ 55fps（只渲染可见行） |
+| 回放帧率（图表刷新） | ≥ 30fps |
+| DBC 解码 10 万帧 × 50 信号 | < 500ms（回放分期，按 tick 摊薄） |
+| 冷启动（不含加载） | < 1s |
+| 1GB ASC 加载后内存 | < 300MB（不常驻全量帧） |
+| `chartdata` 查询 | 沿用 N1 p95 ≤ 4ms |
+
+### 14.2 基准与用例
+
+- A 报文表：合成 10 万行虚拟源，滚动 p95（页大小 512、行高 28）；
+- B 加载/索引：`examples/sample_trace_5min.asc` 与 500MB 生成文件；
+- C 回放+解码+chartdata：100 信号 × 100Hz 回放，tick p95、图表帧 p95；
+- D 过滤查询：10 万行 SourceQuery 翻页 p95（含 200ms 防抖后的首屏）；
+- E 工程打开：加载→seek→图表有数据；
+- `--bench` 扩展：报文表滚动、回放 tick、查询延迟输出 JSON。
+- 刷新节流：回放数据泵可沿用 legacy 的 `monitor_refresh_rate`（1–30Hz）合并刷新报文表，避免每帧重建可见行。
+
+### 14.3 功能验收
+
+- 加载 ASC/CSV 与 DBC，报文表/信号树/曲线数据正确；
+- 播放/暂停/停止/步进/倍速/循环/seek/区间裁剪语义符合 PRD；
+- 通道映射、通道/DBC 冲突策略生效，配置变更要求 Stopped；
+- 新建/打开/保存工程，最近工程、启动页；
+- 设置持久化；拖放打开；
+- 索引进度、错误提示（行号/格式）。
+
+---
+
+## 15. 测试计划
+
+- **app-core 单测**：工程 round-trip 与旧字段兼容、`normalize_*`、最近工程；DBC 合并/冲突策略/解码；回放驱动（注入 fake clock）验证 play/pause/stop/seek/step 的 chartdata 清空与暂停语义；`FrameFilter` 匹配与时间格式化；通道映射。
+- **kittest**：报文表滚动（假 `FrameRows`）、列配置、回放按钮、通道草稿应用、工程对话框、启动页最近列表。
+- **集成测试**：`examples/sample_trace.asc` + `sample.dbc` 端到端：索引→播放→解码→chartdata 查询非空。
+- **基准回归**：§14.2。
+- **手工回归**：legacy 回放/报文/工程行为对照（功能对照表）。
+
+---
+
+## 16. 工作包与排期
+
+| 工作包 | 内容 | 验收 |
+|---|---|---|
+| N4a | `app-core` 会话/数据源/回放驱动/DBC 注册表/工程/设置模型；替换合成源（保留 bench 开关）；单测 | app-core 单测通过；可加载 ASC 并解码写 chartdata |
+| N4b | 回放面板（播放列表/控制/时间轴）+ 报文表（虚拟滚动/列/过滤/搜索/高亮）+ Ribbon 回放接线 | 10 万行滚动达标；回放语义符合 PRD |
+| N4c | DBC/通道资源管理 + 信号树 + 添加到曲线 + 图表数据回填策略 | 通道/DBC 配置生效；曲线随回放绘制 |
+| N4d | 工程/设置对话框 + 启动页 + rfd/拖放 + 持久化/最近工程 + bench/验收调优 | 工程往返、启动页、设置、性能达标 |
+
+合计约 **8~12 周**（与上位计划一致）。
+
+---
+
+## 17. 风险与待定决策
+
+| 编号 | 事项 | 建议/缓解 |
+|---|---|---|
+| R1 | SQLite `OFFSET` 大偏移线性代价 | 先复用 `query_page`；基准超预算改 keyset 分页或命中索引 |
+| R2 | 回放 tick 中解码 + chartdata 写入阻塞 UI | `MAX_BATCH` 限制；超预算下沉 worker（channel 回传） |
+| R3 | 工程格式无版本号 | 只用 `#[serde(default)]` 向后兼容；新增可选字段；不破坏旧字段 |
+| R4 | `rfd` 阻塞 UI | 异步对话框或子线程 + channel |
+| R5 | 索引缓存与解析逻辑升级 | 遵循 `INDEX_SCHEMA_VERSION`，升级需重建缓存 |
+| R6 | 图表信号历史回填 | 先标注「自加入起有数据」（方案 A）；必要时再做回填 |
+| R7 | 报文表三套索引（绝对/视图/扁平行）与淘汰 offset 不变量 | 建立 `FrameTableView` 单一映射，UI 只读；单测覆盖页边界/展开/淘汰 |
+| R8 | 过滤规则前后端不一致（通道标签、大小写、0x/十进制） | 匹配逻辑收敛到 `app-core::frames`，UI 与查询共用同一函数；通道统一 `CAN N` |
+| D-N4-1 | 工程是否持久化播放列表 | **已定**：默认持久化（可选 `playlist` 字段）；播放面板设置提供「随工程保存播放列表」开关（默认开），关闭后仅会话内有效 |
+| D-N4-2 | 解码/回填范围 | **已定**：只解码图表信号集合；N4 不做自动回填，信号加入后曲线从加入时刻开始，UI 标注；后续可选「从会话起点重建」 |
+| D-N4-3 | 启动页显示策略 | **已定**：默认显示启动页；提供「启动时恢复上次工程」设置（默认关）；命令行/拖放直接加载 |
+| D-N4-4 | 报文表默认数据源 | **已定**：沿用回放面板驱动的播放日志；过滤/搜索时走源查询 |
+| D-N4-5 | 是否在 N4 引入 rfd | **已定**：是（打开/保存必需），N5 再处理打包/更新 |
+| D-N4-6 | 图表显示设置（网格/采样点/吸附/Y 轴宽）存哪 | **已定**：随工程保存（`.canscope` 可选 `chart_view`），`settings.json` 仅作新工程默认值 |
+| D-N4-7 | 报文表列排序 | **已定**：不做（legacy 无；需后端索引/查询支持），仅保留列宽/可见性 |
+| D-N4-8 | 搜索范围 | **已定**：沿用 legacy，仅覆盖已加载帧；全文件搜索列为后续增强 |
+
+---
+
+## 附录 A：与上位文档对应
+
+| 上位要求 | 本设计 |
+|---|---|
+| 报文表格（N3 约束/需求 F04） | §6 |
+| 回放控制（F06–F09） | §5/§7 |
+| DBC/通道（F03/F13、channel-config） | §8 |
+| 工程/设置对话框 | §9/§10 |
+| 信号列表/树 | §8.4 |
+| 启动页（计划遗漏项） | §11 |
+| plan §9 app-core 命令模式 | §3/§4 |
+| plan §10 平台集成（rfd/配置/拖放） | §13 |
+| 需求 §5.1 性能 | §14 |
+
+## 附录 B：术语
+
+- **会话（Session）**：一次工程打开后的运行时（源 + 回放引擎 + DBC + 过滤器）。
+- **播放日志（FrameLog）**：播放期间追加的最近帧环形缓冲，供报文表默认显示。
+- **源查询（SourceQuery）**：过滤/搜索时对 `AscReader` 的 SQLite 分页查询。
+- **逻辑通道**：工程内 CAN 1..16 的逻辑编号，独立于回放文件的来源通道；来源→逻辑由通道映射决定。
+- **合并解码库**：同一逻辑通道多 DBC 按冲突策略合成的解码 `Dbc`。
