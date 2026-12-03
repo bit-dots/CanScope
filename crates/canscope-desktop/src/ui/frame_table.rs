@@ -26,6 +26,8 @@ pub struct FrameTableState {
     source_filter: Option<FrameFilter>,
     source_revision: u64,
     source_page: Option<FramePage>,
+    source_total: Option<u64>,
+    requested_source_page: Option<u64>,
     source_error: Option<String>,
 }
 
@@ -81,19 +83,21 @@ impl FrameTableState {
         self.scanned_until = next;
     }
 
-    fn load_source_page(
-        &mut self,
-        session: &SessionRuntime,
-        revision: u64,
-        offset: u64,
-        filter: &FrameFilter,
-    ) {
+    fn prepare_source_query(&mut self, revision: u64, filter: &FrameFilter) {
         if self.source_filter.as_ref() != Some(filter) || self.source_revision != revision {
             self.source_filter = Some(filter.clone());
             self.source_revision = revision;
             self.source_page = None;
+            self.source_total = None;
+            self.requested_source_page = Some(0);
             self.source_error = None;
         }
+    }
+
+    fn load_requested_source_page(&mut self, session: &SessionRuntime, filter: &FrameFilter) {
+        let Some(offset) = self.requested_source_page.take() else {
+            return;
+        };
         if self
             .source_page
             .as_ref()
@@ -103,11 +107,26 @@ impl FrameTableState {
             return;
         }
         match session.query_frame_page(filter, offset, SOURCE_PAGE_SIZE) {
-            Ok(page) => self.source_page = Some(page),
+            Ok(page) => {
+                self.source_total.get_or_insert(page.total);
+                self.source_page = Some(page);
+            }
             Err(error) => {
                 tracing::error!(error = %error, "frame source query failed");
                 self.source_error = Some(error.to_string());
             }
+        }
+    }
+
+    fn request_source_page(&mut self, offset: u64) {
+        if self
+            .source_page
+            .as_ref()
+            .is_none_or(|page| page.offset != offset)
+            && self.requested_source_page != Some(offset)
+            && self.source_error.is_none()
+        {
+            self.requested_source_page = Some(offset);
         }
     }
 }
@@ -222,12 +241,13 @@ pub fn render(
     let active_filter = state.applied_filter.clone();
     let source_mode = active_filter != FrameFilter::default();
     if source_mode {
-        state.load_source_page(session, revision, 0, &active_filter);
+        state.prepare_source_query(revision, &active_filter);
+        state.load_requested_source_page(session, &active_filter);
     } else {
         state.refresh(log);
     }
     let total = if source_mode {
-        state.source_page.as_ref().map_or(0, |page| page.total)
+        state.source_total.unwrap_or(0)
     } else {
         state.matching_sequences.len() as u64
     };
@@ -262,7 +282,15 @@ pub fn render(
             for index in row_range {
                 let (row, previous_timestamp) = if source_mode {
                     let page_offset = (index / SOURCE_PAGE_SIZE * SOURCE_PAGE_SIZE) as u64;
-                    state.load_source_page(session, revision, page_offset, &active_filter);
+                    if state
+                        .source_page
+                        .as_ref()
+                        .is_none_or(|page| page.offset != page_offset)
+                    {
+                        state.request_source_page(page_offset);
+                        ui.ctx().request_repaint();
+                        continue;
+                    }
                     let Some(page) = state.source_page.as_ref() else {
                         continue;
                     };
@@ -401,6 +429,31 @@ mod tests {
         assert_eq!(state.applied_filter.can_id, "0x100");
         assert!(state.update_debounced_filter(2.21).is_none());
         assert_eq!(state.applied_filter.can_id, "0x200");
+    }
+
+    #[test]
+    fn source_page_scroll_requests_are_deferred_and_keep_cached_total() {
+        let filter = FrameFilter {
+            can_id: "0x100".into(),
+            ..FrameFilter::default()
+        };
+        let mut state = FrameTableState::default();
+        state.prepare_source_query(7, &filter);
+        assert_eq!(state.requested_source_page, Some(0));
+
+        state.source_page = Some(FramePage {
+            total: 1_000,
+            offset: 0,
+            previous_timestamp: None,
+            rows: Vec::new(),
+        });
+        state.source_total = Some(1_000);
+        state.requested_source_page = None;
+        state.request_source_page(512);
+
+        assert_eq!(state.requested_source_page, Some(512));
+        assert_eq!(state.source_page.as_ref().unwrap().offset, 0);
+        assert_eq!(state.source_total, Some(1_000));
     }
 
     fn frame(timestamp: f64, can_id: u32) -> FrameRow {
