@@ -802,7 +802,10 @@ fn handle_measurement_input(context: MeasurementInputContext<'_>) -> bool {
         return false;
     }
     if response.double_clicked() {
-        return active_drag.is_some();
+        state.apply(Command::ClearMeasurements { panel: panel_id });
+        ui.ctx()
+            .data_mut(|data| data.insert_temp(drag_id, None::<usize>));
+        return false;
     }
 
     if response.drag_started_by(egui::PointerButton::Primary) {
@@ -1542,6 +1545,61 @@ mod tests {
         drop(harness);
 
         assert!(state.chart.as_ref().unwrap().view.measurements.is_empty());
+    }
+
+    #[test]
+    fn double_click_resets_view_and_clears_measurements() {
+        let (mut state, panel_id) = chart_state();
+        state.apply(Command::SetManualX {
+            panel: panel_id,
+            lo: 10.0,
+            hi: 20.0,
+        });
+        let (client, _) = chart_client_with_sample();
+        let mut harness = Harness::builder()
+            .with_step_dt(0.01)
+            .allow_missing_glyphs()
+            .build_ui(|ui| show_measurement_input(ui, &mut state, &client, panel_id, None));
+        let point = Pos2::new(100.0, 50.0);
+
+        harness.hover_at(point);
+        harness.run();
+        harness.event(egui::Event::PointerButton {
+            pos: point,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        });
+        harness.run();
+        harness.event(egui::Event::PointerButton {
+            pos: point,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        harness.run();
+
+        harness.hover_at(point);
+        harness.run();
+        harness.event(egui::Event::PointerButton {
+            pos: point,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        });
+        harness.run();
+        harness.event(egui::Event::PointerButton {
+            pos: point,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        harness.run();
+        drop(harness);
+
+        let view = &state.chart.as_ref().unwrap().view;
+        assert!(view.measurements.is_empty());
+        assert!(matches!(view.x, XView::FollowLatest { .. }));
     }
 
     #[test]

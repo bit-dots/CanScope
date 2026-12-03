@@ -252,11 +252,11 @@ pub fn pan_y(range: (f64, f64), delta_frac: f64) -> (f64, f64);
 
 ### 4.6 测量 T / ΔT
 
-- 单击 `plot_rect`（无拖拽）放置 T；再次单击放置 T2；`measurements` 存于 `ChartViewState`；
-- 竖线与标签由 egui 绘制；标签显示 `T`、`T2`、`ΔT = |T2-T|`；
-- 拖动手柄移动游标（`Command::MoveMeasurement { index, time }`）；
+- 单击 `plot_rect`（无拖拽）放置 T1；再次单击放置 T2；`measurements` 存于 `ChartViewState`；
+- 竖线与标签由 egui 绘制；标签显示 `T1`、`T2`、`ΔT = |T2-T1|`；
+- 拖动测量标记移动游标（`Command::MoveMeasurement { index, time }`）；
 - 游标时间**吸附**到最近样本时间（`value_at` 返回的 `timestamp`），保证 ΔT 与样本一致；
-- 清除：工具栏「清除测量」或双击游标。
+- 右键绘图区清除测量；双击重置视图时也清除测量。
 
 ### 4.7 吸附
 
@@ -271,7 +271,7 @@ pub fn pan_y(range: (f64, f64), delta_frac: f64) -> (f64, f64);
 
 ### 4.9 双击重置
 
-- 双击 `plot_rect`：恢复 `FollowLatest`（默认 span 60s，并清除暂停态）、清空该面板 `YOverride`（回到自动）。
+- 双击 `plot_rect`：恢复 `FollowLatest`（默认 span 60s，并清除暂停态）、清空该面板 `YOverride`（回到自动）和测量标记。
 
 ### 4.10 输入不冲突
 
