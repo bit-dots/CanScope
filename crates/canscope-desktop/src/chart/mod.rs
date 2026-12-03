@@ -956,7 +956,7 @@ fn paint_measurements(
 
     if view.measurements.len() == 2 {
         painter.text(
-            plot.center_top() + egui::vec2(0.0, 6.0),
+            egui::pos2(plot.center().x, plot.top() + 20.0),
             Align2::CENTER_TOP,
             format!(
                 "ΔT {:.3}s",
@@ -1443,6 +1443,109 @@ mod tests {
         drop(harness);
 
         assert_eq!(state.chart.as_ref().unwrap().view.cursor, Some(91.0));
+    }
+
+    #[test]
+    fn split_measurement_snaps_to_the_hovered_lane_signal() {
+        let (mut state, panel_id) = chart_state();
+        let keys = ["first", "second"].map(|name| SeriesKey {
+            bus_id: 0,
+            can_id: 1,
+            is_extended: false,
+            signal_name: name.into(),
+        });
+        let signals: Vec<ChartSignalRef> = keys
+            .iter()
+            .map(|key| ChartSignalRef {
+                key: key.clone(),
+                name: key.signal_name.to_string(),
+                unit: "V".into(),
+                color: [255, 0, 0, 255],
+            })
+            .collect();
+        state.apply(Command::SetChartSignals(signals));
+        state.apply(Command::SetLaneMode {
+            panel: panel_id,
+            mode: LaneMode::Split,
+        });
+        let store = Arc::new(RwLock::new(ChartDataStore::new(MemoryBudget::with_limit(
+            1024 * 1024,
+        ))));
+        for key in &keys {
+            store
+                .write()
+                .register(
+                    key.clone(),
+                    SeriesMeta {
+                        unit: "V".into(),
+                        physical_min: None,
+                        physical_max: None,
+                        precision: Precision::F32,
+                    },
+                )
+                .unwrap();
+        }
+        store
+            .write()
+            .append_batch(&[
+                (keys[0].clone(), vec![(70.0, 1.0f32)]),
+                (keys[1].clone(), vec![(90.0, 2.0f32)]),
+            ])
+            .unwrap();
+        let client = ChartDataClient::new(store, Vec::new(), None);
+        let lane_layout =
+            layout::compute_lanes((0.0, 0.0, 320.0, 120.0), &keys, LaneMode::Split, 0.0);
+        let plot = rect_from_geometry(lane_layout.plot);
+        let scene = ChartScene {
+            lanes: keys
+                .iter()
+                .map(|key| crate::chart::scene::LaneScene {
+                    key: key.clone(),
+                    y_range: (0.0, 1.0),
+                    series: Vec::new(),
+                })
+                .collect(),
+            ..input_scene()
+        };
+        let pointer = Pos2::new(100.0, lane_layout.lanes[1].y + 10.0);
+        let mut harness = Harness::builder().allow_missing_glyphs().build_ui(|ui| {
+            let response = ui.interact(
+                plot,
+                ui.scope_id().with("split-measurement-plot"),
+                Sense::click_and_drag(),
+            );
+            let snap_key = cursor_snap_key(&response, LaneMode::Split, &lane_layout, &scene);
+            handle_measurement_input(MeasurementInputContext {
+                ui,
+                state: &mut state,
+                client: &client,
+                panel_id,
+                plot,
+                response: &response,
+                x_range_ms: (60_000.0, 120_000.0),
+                snap_key,
+            });
+        });
+
+        harness.hover_at(pointer);
+        harness.run();
+        harness.event(egui::Event::PointerButton {
+            pos: pointer,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        });
+        harness.run();
+        harness.event(egui::Event::PointerButton {
+            pos: pointer,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        harness.run();
+        drop(harness);
+
+        assert_eq!(state.chart.as_ref().unwrap().view.measurements, vec![90.0]);
     }
 
     #[test]
