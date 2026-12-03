@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::Mutex;
 use std::time::Instant;
 
 use canscope_chartdata::SeriesKey;
@@ -68,6 +69,8 @@ pub enum PlaybackDriverError {
     Dbc(#[from] DbcRegistryError),
     #[error("playlist configuration requires playback to be stopped")]
     PlaylistMustBeStopped,
+    #[error("source query count cache lock was poisoned")]
+    SourceQueryCachePoisoned,
 }
 
 pub struct PlaybackDriver {
@@ -75,6 +78,7 @@ pub struct PlaybackDriver {
     playback_mode: PlaybackMode,
     loop_scope: LoopScope,
     source_query_revision: u64,
+    name_query_total_cache: Mutex<Option<(u64, FrameFilter, u64)>>,
 }
 
 impl Default for PlaybackDriver {
@@ -84,6 +88,7 @@ impl Default for PlaybackDriver {
             playback_mode: PlaybackMode::Continuous,
             loop_scope: LoopScope::All,
             source_query_revision: 0,
+            name_query_total_cache: Mutex::new(None),
         }
     }
 }
@@ -391,6 +396,18 @@ impl PlaybackDriver {
         };
         let limit = limit.min(SOURCE_QUERY_PAGE_SIZE);
         let page_end = offset.saturating_add(limit as u64);
+        let cached_name_total = if filter.name.trim().is_empty() {
+            None
+        } else {
+            self.name_query_total_cache
+                .lock()
+                .map_err(|_| PlaybackDriverError::SourceQueryCachePoisoned)?
+                .as_ref()
+                .filter(|(revision, cached_filter, _)| {
+                    *revision == self.source_query_revision && cached_filter == filter
+                })
+                .map(|(_, _, total)| *total)
+        };
         let mut source_queries = Vec::new();
         for (entry_index, entry) in engine
             .entries()
@@ -527,7 +544,7 @@ impl PlaybackDriver {
         let mut total = 0_u64;
         let mut previous_timestamp = None;
         let mut rows = Vec::with_capacity(limit);
-        for source_query in &source_queries {
+        'sources: for source_query in &source_queries {
             let (entry, mapping) = source_entry(engine, source_query.entry_index);
             let source = entry.engine.stream();
             for source_offset in (0..source_query.candidate_count).step_by(SOURCE_QUERY_PAGE_SIZE) {
@@ -548,11 +565,24 @@ impl PlaybackDriver {
                         rows.push(row);
                     }
                     total = total.saturating_add(1);
+                    if cached_name_total.is_some() && total >= page_end {
+                        break 'sources;
+                    }
                 }
             }
         }
+        let page_total = if let Some(total) = cached_name_total {
+            total
+        } else {
+            *self
+                .name_query_total_cache
+                .lock()
+                .map_err(|_| PlaybackDriverError::SourceQueryCachePoisoned)? =
+                Some((self.source_query_revision, filter.clone(), total));
+            total
+        };
         Ok(FramePage {
-            total,
+            total: page_total,
             offset,
             previous_timestamp,
             rows,
@@ -964,6 +994,8 @@ mod tests {
             "canscope_source_query_{}_b.asc",
             std::process::id()
         ));
+        let dbc_path =
+            std::env::temp_dir().join(format!("canscope_source_query_{}.dbc", std::process::id()));
         let cache_dir = std::env::temp_dir().join(format!(
             "canscope_source_query_cache_{}",
             std::process::id()
@@ -1014,6 +1046,17 @@ mod tests {
             }],
         });
         driver.set_project(project).unwrap();
+        std::fs::write(
+            &dbc_path,
+            "BO_ 256 Engine: 1 ECU\n SG_ Value : 0|8@1+ (1,0) [0|255] \"\" ECU\n\
+             BO_ 512 Other: 1 ECU\n SG_ Value : 0|8@1+ (1,0) [0|255] \"\" ECU\n\
+             BO_ 1024 EngineStatus: 1 ECU\n SG_ Value : 0|8@1+ (1,0) [0|255] \"\" ECU\n",
+        )
+        .unwrap();
+        driver.import_dbc(&dbc_path).unwrap();
+        driver
+            .set_channel_dbcs(3, true, vec![dbc_path.clone()])
+            .unwrap();
 
         let filter = FrameFilter {
             channel: Some(3),
@@ -1058,6 +1101,19 @@ mod tests {
             "2026-01-01 11:00:20.000"
         );
 
+        let name_filter = FrameFilter {
+            channel: Some(3),
+            name: "engine".into(),
+            ..FrameFilter::default()
+        };
+        let first_name_page = driver.query_frame_page(&name_filter, 0, 1).unwrap();
+        let second_name_page = driver.query_frame_page(&name_filter, 1, 1).unwrap();
+        assert_eq!(first_name_page.total, 2);
+        assert_eq!(first_name_page.rows[0].frame.can_id, 0x100);
+        assert_eq!(second_name_page.total, 2);
+        assert_eq!(second_name_page.rows[0].frame.can_id, 0x400);
+        assert_eq!(second_name_page.previous_timestamp, Some(0.0));
+
         let time_filter = FrameFilter {
             channel: Some(3),
             time_start: Some(0.05),
@@ -1091,6 +1147,7 @@ mod tests {
         drop(driver);
         std::fs::remove_file(path).ok();
         std::fs::remove_file(second_path).ok();
+        std::fs::remove_file(dbc_path).ok();
         std::fs::remove_dir_all(cache_dir).ok();
     }
 }
