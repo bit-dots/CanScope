@@ -1,6 +1,6 @@
 use canscope_chartdata::SeriesKey;
 
-use crate::{ChartSignalRef, PanelId, PanelKind, PanelRect, SnapState};
+use crate::{ChartSignalRef, LaneMode, PanelId, PanelKind, PanelRect, SnapState, TimeFormat};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Command {
@@ -25,6 +25,72 @@ pub enum Command {
     SetSidebarWidth(f32),
     ToggleSignalVisible(SeriesKey),
     SetChartSignals(Vec<ChartSignalRef>),
+    TogglePause {
+        panel: PanelId,
+        currently_paused: bool,
+        latest_secs: f64,
+    },
+    ZoomX {
+        panel: PanelId,
+        anchor_secs: f64,
+        factor: f64,
+        latest_secs: f64,
+    },
+    PanX {
+        panel: PanelId,
+        delta_frac: f64,
+        latest_secs: f64,
+    },
+    SetFollowLatest {
+        panel: PanelId,
+        span_secs: f64,
+    },
+    SetManualX {
+        panel: PanelId,
+        lo: f64,
+        hi: f64,
+    },
+    ZoomY {
+        panel: PanelId,
+        key: SeriesKey,
+        base_range: (f64, f64),
+        anchor_frac: f64,
+        factor: f64,
+    },
+    PanY {
+        panel: PanelId,
+        key: SeriesKey,
+        base_range: (f64, f64),
+        delta_frac: f64,
+    },
+    ClearYOverride {
+        panel: PanelId,
+        key: Option<SeriesKey>,
+    },
+    SetLaneMode {
+        panel: PanelId,
+        mode: LaneMode,
+    },
+    SetCursor {
+        panel: PanelId,
+        time: Option<f64>,
+    },
+    AddMeasurement {
+        panel: PanelId,
+        time: f64,
+    },
+    MoveMeasurement {
+        panel: PanelId,
+        index: usize,
+        time: f64,
+    },
+    ClearMeasurements {
+        panel: PanelId,
+    },
+    SetTimeFormat {
+        panel: PanelId,
+        format: TimeFormat,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -36,4 +102,5 @@ pub enum Event {
     SidebarChanged,
     SignalVisibilityChanged(SeriesKey),
     ChartSignalsChanged,
+    ChartViewChanged(PanelId),
 }

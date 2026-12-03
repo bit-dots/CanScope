@@ -33,11 +33,13 @@ impl CanScopeApp {
                 .map(|panel| panel.id.0)
                 .max()
                 .unwrap_or(0);
-            state.chart = state
-                .panels
-                .iter()
-                .find(|panel| panel.kind == PanelKind::Chart)
-                .map(|_| ChartWindowState::default());
+            state.chart = layout.chart.or_else(|| {
+                state
+                    .panels
+                    .iter()
+                    .any(|panel| panel.kind == PanelKind::Chart)
+                    .then(ChartWindowState::default)
+            });
         }
         let series_count = bench_config.map_or_else(
             || {
@@ -141,6 +143,7 @@ impl App for CanScopeApp {
             version: UI_LAYOUT_VERSION,
             panels: self.state.panels.clone(),
             sidebar: self.state.ui.clone(),
+            chart: self.state.chart.clone(),
         };
         if !config::save_layout(&layout) {
             tracing::warn!("failed to save UI layout");

@@ -398,13 +398,13 @@ pub enum Command {
     // 已有：OpenPanel/ClosePanel/FocusPanel/SetPanelRect/SetPanelSnap/SetPanelMinimized/
     //       ToggleSidebar/SetSidebarWidth/ToggleSignalVisible/SetChartSignals
     // 说明：OpenPanel(PanelKind::Chart) 语义改为「总是新建」，受面板上限约束（§6.5）。
-    TogglePause { panel: PanelId },
-    ZoomX { panel: PanelId, anchor_secs: f64, factor: f64 },
-    PanX { panel: PanelId, delta_frac: f64 },
+    TogglePause { panel: PanelId, currently_paused: bool, latest_secs: f64 },
+    ZoomX { panel: PanelId, anchor_secs: f64, factor: f64, latest_secs: f64 },
+    PanX { panel: PanelId, delta_frac: f64, latest_secs: f64 },
     SetFollowLatest { panel: PanelId, span_secs: f64 },
     SetManualX { panel: PanelId, lo: f64, hi: f64 },
-    ZoomY { panel: PanelId, key: SeriesKey, anchor_frac: f64, factor: f64 },
-    PanY { panel: PanelId, key: SeriesKey, delta_frac: f64 },
+    ZoomY { panel: PanelId, key: SeriesKey, base_range: (f64, f64), anchor_frac: f64, factor: f64 },
+    PanY { panel: PanelId, key: SeriesKey, base_range: (f64, f64), delta_frac: f64 },
     ClearYOverride { panel: PanelId, key: Option<SeriesKey> },
     SetLaneMode { panel: PanelId, mode: LaneMode },
     SetCursor { panel: PanelId, time: Option<f64> },
@@ -418,6 +418,8 @@ pub enum Command {
 - **本次迁移只有 1 个图表面板**，`panel` 字段固定为当前图表 id；保留该字段以便未来多面板升级无需改命令签名。
 - `apply` 返回 `Event` 并递增 `revision`；视图变更同时递增 `ChartViewState.revision`；
 - 几何/视图转移全部在 `app-core`（纯函数 + 单测）；UI 只发送命令、读取状态。
+- `app-core` 不持有数据 store，也无法独立推导实时窗口和自动 Y 范围。因此 `TogglePause`/`ZoomX`/`PanX` 携带执行时的 `latest_secs`；`TogglePause` 还携带 workspace 运行时的 `currently_paused`（`Manual` 也可能来自用户平移/缩放，不能单独代表暂停）；`ZoomY`/`PanY` 携带当前自动 Y 的 `base_range`（若已有手动覆盖则以覆盖为准）。这些只是命令输入快照，不写入独立状态。
+- 暂停切到 `Manual` 时冻结当前跟随范围；恢复时切回 `FollowLatest`，以手动范围跨度作为新的跟随跨度、padding 归零。
 
 ---
 
