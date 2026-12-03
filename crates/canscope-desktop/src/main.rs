@@ -16,6 +16,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .init();
     let bench = bench::BenchConfig::from_args_and_env()?;
+    let startup_files = app::StartupFiles::from_args(std::env::args_os());
 
     let native_options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -29,7 +30,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     eframe::run_native(
         "CanScope",
         native_options,
-        Box::new(move |cc| Ok(Box::new(app::CanScopeApp::new(cc, bench)))),
+        Box::new(move |cc| Ok(Box::new(app::CanScopeApp::new(cc, bench, startup_files)))),
     )?;
     Ok(())
 }

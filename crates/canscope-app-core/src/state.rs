@@ -1,17 +1,23 @@
 use crate::{
-    ChartViewState, ChartWindowState, Command, Event, PanelId, PanelKind, PanelRect, PanelSize,
-    PanelWindow, SnapState, XView, clamp_range, clamp_span, pan_range, pan_y, zoom_range, zoom_y,
+    AppSettings, ChartViewState, ChartWindowState, Command, Event, PanelId, PanelKind, PanelRect,
+    PanelSize, PanelWindow, SessionSnapshot, SnapState, XView, clamp_range, clamp_span, pan_range,
+    pan_y, zoom_range, zoom_y,
 };
+use std::path::PathBuf;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProjectInfo {
     pub name: String,
+    pub path: Option<PathBuf>,
+    pub dirty: bool,
 }
 
 impl Default for ProjectInfo {
     fn default() -> Self {
         Self {
             name: "未命名工程".to_string(),
+            path: None,
+            dirty: false,
         }
     }
 }
@@ -37,6 +43,8 @@ pub struct AppState {
     pub ui: UiState,
     pub panels: Vec<PanelWindow>,
     pub chart: Option<ChartWindowState>,
+    pub session: SessionSnapshot,
+    pub settings: AppSettings,
     pub next_panel_id: u64,
     pub workspace: PanelRect,
     pub revision: u64,
@@ -45,6 +53,45 @@ pub struct AppState {
 impl AppState {
     pub fn apply(&mut self, command: Command) -> Event {
         match command {
+            Command::SetSessionSnapshot(snapshot) => {
+                let mut snapshot = *snapshot;
+                if self.session.project.dirty {
+                    snapshot.project = self.session.project.clone();
+                }
+                snapshot.filter = self.session.filter.clone();
+                if self.session != snapshot {
+                    self.project.name = snapshot.project.config.name.clone();
+                    self.project.path = snapshot.project.path.clone();
+                    self.project.dirty = snapshot.project.dirty;
+                    self.session = snapshot;
+                    self.revision = self.revision.saturating_add(1);
+                }
+                Event::SessionChanged
+            }
+            Command::SetFrameFilter(filter) => {
+                if self.session.filter != filter {
+                    self.session.filter = filter;
+                    self.session.revision = self.session.revision.saturating_add(1);
+                    self.revision = self.revision.saturating_add(1);
+                }
+                Event::SessionChanged
+            }
+            Command::SetProject(project) => {
+                let project = *project;
+                self.session.project.config = project.clone();
+                self.session.project.dirty = true;
+                self.project.name = project.name;
+                self.project.dirty = true;
+                self.revision = self.revision.saturating_add(1);
+                Event::ProjectChanged
+            }
+            Command::SetAppSettings(settings) => {
+                self.settings = settings;
+                self.revision = self.revision.saturating_add(1);
+                Event::SettingsChanged
+            }
+            Command::Playback(command) => Event::PlaybackCommandRequested(command),
+            Command::Dbc(command) => Event::DbcCommandRequested(command),
             Command::OpenPanel(kind) => {
                 if kind == PanelKind::Chart {
                     if let Some(existing_id) = self
@@ -439,6 +486,27 @@ mod tests {
         assert!(state.ui.sidebar_visible);
         assert_eq!(state.ui.sidebar_width, 240.0);
         assert_eq!(state.revision, 0);
+    }
+
+    #[test]
+    fn session_refresh_preserves_local_filter_and_dirty_project() {
+        let mut state = AppState::default();
+        let project = crate::ProjectConfig {
+            name: "work".into(),
+            ..crate::ProjectConfig::default()
+        };
+        state.apply(Command::SetProject(Box::new(project)));
+        let filter = crate::FrameFilter {
+            can_id: "0x123".into(),
+            ..crate::FrameFilter::default()
+        };
+        state.apply(Command::SetFrameFilter(filter.clone()));
+
+        state.apply(Command::SetSessionSnapshot(Box::default()));
+
+        assert_eq!(state.session.project.config.name, "work");
+        assert!(state.session.project.dirty);
+        assert_eq!(state.session.filter, filter);
     }
 
     #[test]

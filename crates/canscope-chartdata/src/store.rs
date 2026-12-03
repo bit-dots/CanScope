@@ -168,6 +168,14 @@ impl ChartDataStore {
         inner.evict();
     }
 
+    pub fn clear(&self) {
+        let mut inner = self.inner.write();
+        inner.series.clear();
+        inner.pins.clear();
+        inner.out_of_order_count = 0;
+        inner.version = inner.version.saturating_add(1);
+    }
+
     pub fn session_info(&self) -> SessionInfo {
         let inner = self.inner.read();
         let mut raw_bytes: u64 = 0;
@@ -907,6 +915,22 @@ mod tests {
                 value: 20.0,
             })
         );
+    }
+
+    #[test]
+    fn clear_removes_samples_and_invalidates_pins() {
+        let store = ChartDataStore::new(MemoryBudget::with_limit(16 * 1024 * 1024));
+        let key = key("speed");
+        store.register(key.clone(), SeriesMeta::default()).unwrap();
+        store.append(&key, &[(1.0, 10.0)]).unwrap();
+        let pin = store.pin_range(std::slice::from_ref(&key), 0.0, 2.0);
+
+        store.clear();
+
+        assert_eq!(store.session_info().series_count, 0);
+        assert_eq!(store.session_info().total_samples, 0);
+        assert_eq!(store.value_at(&key, 1.0, Direction::Nearest), None);
+        store.release_pin(pin);
     }
 
     #[test]

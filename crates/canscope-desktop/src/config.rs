@@ -9,6 +9,10 @@ pub fn layout_path() -> Option<PathBuf> {
         .map(|dirs| dirs.config_dir().join("ui-layout.json"))
 }
 
+pub fn cache_dir() -> Option<PathBuf> {
+    ProjectDirs::from("com", "canscope", "CanScope").map(|dirs| dirs.cache_dir().to_path_buf())
+}
+
 pub fn load_layout() -> Option<UiLayout> {
     let path = layout_path()?;
     let json = fs::read_to_string(path).ok()?;
