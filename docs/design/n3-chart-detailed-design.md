@@ -301,13 +301,13 @@ pub struct LaneRect {
 pub struct LaneLayout {
     pub plot: (f32, f32, f32, f32),   // x, y, w, h
     pub y_axis: (f32, f32, f32, f32),
-    pub lanes: Vec<LaneRect>,         // 按可见顺序，与 scene.lanes 同序
+    pub lanes: Vec<LaneRect>,         // 按可见顺序，通过 SeriesKey 与 scene.lanes 配对
     pub scroll_offset: f32,           // 分轨滚动
     pub content_height: f32,
     pub max_scroll: f32,
 }
 
-/// 只做几何计算，不感知数值；Y 范围由场景（§5.3）提供，二者按 index 对应。
+/// 只做几何计算，不感知数值；Y 范围由场景（§5.3）提供，二者通过 SeriesKey 配对。
 pub fn compute_lanes(
     area: (f32, f32, f32, f32),       // 含 Y 轴列的视口区域
     visible: &[SeriesKey],
@@ -319,6 +319,7 @@ pub fn compute_lanes(
 - 常量：`Y_AXIS_WIDTH = 56`、`LANE_GAP = 6`、`MIN_LANE_HEIGHT = 48`；分轨溢出时轴列右侧 8px 用作滚动条。
 - `plot_rect` 扣除 Y 轴列宽；
 - 分轨时 `lane_height = max(MIN_LANE_HEIGHT, (plot_h - gaps) / visible_count)`，若总高超过视口则启用 `scroll_offset` 与裁剪。
+- 短 lane（高度 < 72px）使用 3 条 Y 轴刻度，避免最小高度时标签拥挤；更高 lane 使用 5 条。
 
 ### 5.3 场景扩展（`chart/scene.rs`）
 
@@ -347,14 +348,15 @@ pub struct SeriesScene {
 }
 ```
 
-- **几何与数值分离**：像素几何来自 `LaneLayout`（§5.2），Y 范围/曲线来自 `ChartScene`；两者按 `lanes[i]` 同序配对。
+- **几何与数值分离**：像素几何来自 `LaneLayout`（§5.2），Y 范围/曲线来自 `ChartScene`；两者通过 `SeriesKey` 配对，不依赖数组顺序。
 
 ### 5.4 渲染（renderer 基本不变）
 
-- `chart/mod.rs` 将 `LaneLayout.lanes[i]`（像素几何）与 `scene.lanes[i]`（Y 范围/曲线）按序配对；实例生成时把每个点按**所属 lane 的矩形 + 该信号的 Y 范围**归一化为 NDC（`x_ndc`、`y_min_ndc`、`y_max_ndc`）；
+- `chart/mod.rs` 将 `LaneLayout` 与 `ChartScene` 中相同 `SeriesKey` 的 lane 配对；实例生成时把每个点按**所属 lane 的矩形 + 该信号的 Y 范围**归一化为 NDC（`x_ndc`、`y_min_ndc`、`y_max_ndc`）；
 - 因此**单个 draw call** 即可绘制所有 lane 的全部实例，renderer 主路径无需改动（仍为实例化竖条）；
 - **裁剪**：在生成实例时把 `y_fraction` clamp 到 `[0,1]`（即裁剪到 lane 内），避免超出 lane 的竖条越界；这比 per-lane scissor 简单，N3 采用之。若后续需要精确裁剪（如分轨 lane 内叠加多信号越界），再引入 per-lane scissor rect。
 - 轴刻度、lane 分隔线、Y 轴标签、图例、游标、测量：全部 egui `Painter` 绘制（不进入 wgpu 文字）。
+- 点击图例或 lane 标题更新主轴状态；由于交互在当帧场景构建之后处理，主轴刻度与映射下一帧生效（一帧延迟可接受）。
 
 ### 5.5 LOD 预算
 
@@ -590,7 +592,7 @@ pub fn update(
 | N3a | `app-core` 视图状态模型、视图数学纯函数、命令/事件、版本契约、时间格式、单测 | 视图数学与状态机单测通过 |
 | N3b | egui 交互：X/Y 缩放、平移、跟随、暂停/恢复、双击重置、光标读数、吸附、工具栏 | kittest + 手工回归通过 |
 | N3c | 分轨/叠加、每信号独立 Y 轴、lane 布局/虚拟化、场景扩展、Y 轴列 | 分轨基准 A 达标；轴对齐 |
-| N3d | T/ΔT 测量、单面板设备/资源重建、bench 扩展、验收调优 | 用例 G 达标；帧预算内 |
+| N3d | T/ΔT 测量、单面板设备/资源重建、bench 扩展、场景数据复用/减少 LOD 与 raw 缓存克隆、验收调优 | 用例 G 达标；帧预算内 |
 
 合计约 **3~4 周**（与上位计划一致；单人顺序开发）。
 
