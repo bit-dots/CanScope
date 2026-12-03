@@ -13,7 +13,7 @@
 - 本文是原生化落地的实施基线：模块划分、技术选型、UI/图表/数据设计、迁移阶段与验收。
 - 开发者/agent 先读 [native-desktop-architecture.md](native-desktop-architecture.md) 的 §1（需求）、§2（决策）、§4（数据层），再按本文实施。
 - **不要更换技术栈**（egui/eframe + wgpu），除非本文 §15 的退出条件被触发并修订文档。
-- 当前状态（2026-12-03）：N0 Spike 完成；N1 `canscope-chartdata` 完成（tag `egui-n1`）；**N2 应用外壳与图表原型完成并通过验收（tag `egui-n2`）**；N3 详细设计已产出（[n3-chart-detailed-design.md](n3-chart-detailed-design.md)），待评审后进入实现。开发分支 `egui`，本地开发、暂不 push。
+- 当前状态（2026-12-03）：N0 Spike 完成；N1 `canscope-chartdata` 完成（tag `egui-n1`）；N2 应用外壳与图表原型完成（tag `egui-n2`）；**N3 图表交互与分轨完成并通过审核**；N4 详细设计已产出（[n4-panels-detailed-design.md](n4-panels-detailed-design.md)），待评审后进入实现。开发分支 `egui`，本地开发、暂不 push。
 - 基准与结果见 [native-desktop-architecture.md](native-desktop-architecture.md) §7.6；基准代码与运行说明保留在 `spike` 分支（不纳入 main）。
 
 ---
@@ -307,7 +307,7 @@ impl ChartDataStore {
 1. 默认值重置（接受重新配置）；或
 2. legacy 版本新增"导出设置"功能生成 JSON，原生端导入。
 
-**项目文件**：`.canscope` 格式不变（工程、面板布局、图表信号列表）；曲线历史仍为会话数据，不落盘。
+**项目文件**：`.canscope` **保持向后兼容**（工程、面板布局、图表信号列表）；N4 以可选字段扩展（`playlist` 播放列表、`chart_view` 图表显示设置），旧版本忽略；曲线历史仍为会话数据，不落盘。
 
 ---
 
@@ -329,7 +329,7 @@ impl ChartDataStore {
 | N1 | `canscope-chartdata` | 列式存储/LOD/预算/查询 + 单测；查询 ≤ 4ms | 3~4 周 |
 | N2 | 应用外壳 + 图表原型 | eframe 启动、Ribbon/侧栏/状态栏骨架、浮动窗口管理、单个图表窗口（wgpu） | 5~7 周 |
 | N3 | 图表交互完整（单面板） | 交互完整、分轨/独立轴、暂停/测量/吸附/时间格式；多图表窗口与联动不在本次迁移范围（留待未来产品升级） | 3~4 周 |
-| N4 | 迁移其余面板 | 报文表格、回放、资源管理、工程/设置对话框、信号列表 | 8~12 周 |
+| N4 | 迁移其余面板 + 真实数据接入 | 解析/回放/DBC 接入；报文表格、回放、资源/通道、信号树、工程/设置对话框、启动页 | 8~12 周 |
 | N5 | 平台集成与发布 | rfd、拖放、配置、打包、更新、三平台验证 | 3~5 周 |
 | N6 | 稳定与切换 | 功能对照、性能回归、默认发布切换、legacy 保留 | 3~5 周 |
 
@@ -338,6 +338,8 @@ impl ChartDataStore {
 > N2 的实现级设计（crate 结构、外壳、浮动窗口、图表原型、合成数据源、测试与验收）见 [n2-shell-detailed-design.md](n2-shell-detailed-design.md)。
 >
 > N3 的实现级设计（视图状态与交互、分轨/独立 Y 轴、暂停/测量/吸附/时间格式、单面板设备/资源重建、测试与验收）见 [n3-chart-detailed-design.md](n3-chart-detailed-design.md)；多图表窗口与联动不在本次迁移范围（留待未来产品升级），设计草稿保留在其中 §6。
+>
+> N4 的实现级设计（真实数据接入、报文表格、回放、DBC/通道/资源、信号树、工程/设置对话框、启动页、持久化与验收）见 [n4-panels-detailed-design.md](n4-panels-detailed-design.md)。
 
 ### 12.1 迁移顺序与双轨
 
@@ -383,7 +385,11 @@ main（legacy，可发布）
 | `frontend/src/components/windowing/*` | `workspace/`（重写为 egui 浮动窗口） |
 | `frontend/src/components/FrameTable.tsx` | `ui/frame_table.rs`（TableBuilder） |
 | `frontend/src/components/PlaybackPanel.tsx` | `ui/playback.rs` |
-| `frontend/src/components/AddSignalDialog.tsx` / 其他对话框 | `ui/dialogs.rs` |
+| `frontend/src/components/ResourceManager.tsx` | `ui/resource_manager.rs` + `app-core/dbc.rs` |
+| `frontend/src/components/ChannelConfigDialog.tsx` / `DatabaseManagerDialog.tsx` | `ui/dialogs/` + `app-core/dbc.rs` |
+| `frontend/src/components/WelcomeScreen.tsx` | `ui/welcome.rs`（启动页） |
+| `frontend/src/components/SettingsPage.tsx` / `FrameTableSettings.ts` | `ui/dialogs/settings.rs` + `app-core/settings.rs` |
+| `frontend/src/components/AddSignalDialog.tsx` / 其他对话框 | `ui/dialogs/` |
 | `frontend/src/components/SignalChartSettings.ts` | `settings.rs` + 图表设置对话框 |
 | 图表历史聚合/缓存（App.tsx 内） | `canscope-chartdata` + `app-core` |
 
