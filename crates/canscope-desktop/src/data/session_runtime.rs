@@ -27,6 +27,7 @@ pub struct SessionRuntime {
     pending_index: Option<PendingIndex>,
     queued_indices: VecDeque<(std::path::PathBuf, std::path::PathBuf)>,
     last_appended_timestamp: Option<f64>,
+    chartdata_resume_floor: Option<f64>,
     frame_log: FrameLog,
     playback_mode: PlaybackMode,
     loop_scope: LoopScope,
@@ -142,6 +143,7 @@ impl Default for SessionRuntime {
             pending_index: None,
             queued_indices: VecDeque::new(),
             last_appended_timestamp: None,
+            chartdata_resume_floor: None,
             frame_log: FrameLog::default(),
             playback_mode: PlaybackMode::Continuous,
             loop_scope: LoopScope::All,
@@ -390,6 +392,7 @@ impl SessionRuntime {
             self.store.read().clear();
             self.register_selected_signals()?;
             self.last_appended_timestamp = None;
+            self.chartdata_resume_floor = None;
             self.frame_log.clear();
         }
         self.driver.play()?;
@@ -435,7 +438,7 @@ impl SessionRuntime {
         let Some(tick) = self.driver.step_forward()? else {
             return Ok(None);
         };
-        self.append_tick(&tick)?;
+        self.append_step_tick(&tick);
         Ok(Some(tick))
     }
 
@@ -443,7 +446,7 @@ impl SessionRuntime {
         let Some(tick) = self.driver.step_back()? else {
             return Ok(None);
         };
-        self.append_tick(&tick)?;
+        self.append_step_tick(&tick);
         Ok(Some(tick))
     }
 
@@ -453,6 +456,7 @@ impl SessionRuntime {
         self.store.read().clear();
         self.register_selected_signals()?;
         self.last_appended_timestamp = None;
+        self.chartdata_resume_floor = None;
         self.frame_log.clear();
         Ok(())
     }
@@ -469,6 +473,19 @@ impl SessionRuntime {
         Ok(())
     }
 
+    fn append_step_tick(&mut self, tick: &PlaybackTick) {
+        if let Some(last_appended) = self.last_appended_timestamp
+            && let Some(step_timestamp) = tick.decoded.last().map(|sample| sample.timestamp)
+        {
+            if step_timestamp < last_appended {
+                self.chartdata_resume_floor = Some(last_appended);
+            } else if self.chartdata_resume_floor.is_some() {
+                self.chartdata_resume_floor = None;
+            }
+        }
+        self.frame_log.append_batch(&tick.frames, &self.driver);
+    }
+
     fn append_decoded(&mut self, tick: &PlaybackTick) -> Result<(), SessionRuntimeError> {
         if tick.decoded.is_empty() {
             return Ok(());
@@ -478,11 +495,24 @@ impl SessionRuntime {
             .windows(2)
             .rposition(|pair| pair[1].timestamp < pair[0].timestamp)
             .map_or(0, |index| index + 1);
-        let decoded = &tick.decoded[rollback_start..];
-        if rollback_start > 0
-            || self
-                .last_appended_timestamp
-                .is_some_and(|last| decoded[0].timestamp < last)
+        if rollback_start > 0 {
+            self.store.read().clear();
+            self.register_selected_signals()?;
+            self.last_appended_timestamp = None;
+            self.chartdata_resume_floor = None;
+        }
+        let mut decoded = &tick.decoded[rollback_start..];
+        if let Some(resume_floor) = self.chartdata_resume_floor {
+            let first_at_or_after_floor =
+                decoded.partition_point(|sample| sample.timestamp < resume_floor);
+            if first_at_or_after_floor == decoded.len() {
+                return Ok(());
+            }
+            decoded = &decoded[first_at_or_after_floor..];
+            self.chartdata_resume_floor = None;
+        } else if self
+            .last_appended_timestamp
+            .is_some_and(|last| decoded[0].timestamp < last)
         {
             self.store.read().clear();
             self.register_selected_signals()?;
@@ -617,6 +647,111 @@ mod tests {
         let replayed = runtime.tick(Instant::now()).unwrap();
         assert_eq!(replayed.decoded.len(), 1);
         assert_eq!(runtime.store.read().session_info().total_samples, 1);
+        drop(runtime);
+        fs::remove_dir_all(test_dir).unwrap();
+    }
+
+    #[test]
+    fn stepping_back_preserves_chartdata_history() {
+        let test_dir = std::env::temp_dir().join(format!(
+            "canscope_session_runtime_{}_step_back",
+            std::process::id()
+        ));
+        fs::create_dir_all(&test_dir).unwrap();
+        let asc_path = test_dir.join("trace.asc");
+        let dbc_path = test_dir.join("engine.dbc");
+        let cache_dir = test_dir.join("cache");
+        fs::write(
+            &asc_path,
+            "date Wed Dec 31 00:00:00 2025\nbase hex  timestamps absolute\ninternal events logged\nBegin Triggerblock Wed Dec 31 00:00:00 2025\n   0.000000 1  100             Rx   d 1 2A\n   0.010000 1  100             Rx   d 1 2B\n   0.020000 1  100             Rx   d 1 2C\n   0.030000 1  100             Rx   d 1 2D\n   0.040000 1  100             Rx   d 1 2E\nEnd Triggerblock\n",
+        )
+        .unwrap();
+        fs::write(
+            &dbc_path,
+            "BO_ 256 Engine: 1 ECU\n SG_ Speed : 0|8@1+ (1,0) [0|255] \"km/h\" ECU\n",
+        )
+        .unwrap();
+        let key = SeriesKey {
+            bus_id: 0,
+            can_id: 0x100,
+            is_extended: false,
+            signal_name: "Speed".into(),
+        };
+        let mut runtime = SessionRuntime::default();
+        runtime.begin_add_asc(&asc_path, &cache_dir);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !runtime.poll_index_task().unwrap() {
+            assert!(Instant::now() < deadline, "ASC indexing timed out");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        runtime.import_dbc(&dbc_path).unwrap();
+        runtime.bind_dbc(0, true, vec![dbc_path.clone()]).unwrap();
+        runtime
+            .set_signals(vec![ChartSignalRef {
+                key: key.clone(),
+                name: "Speed".into(),
+                unit: "km/h".into(),
+                color: [255, 0, 0, 255],
+            }])
+            .unwrap();
+        runtime.play().unwrap();
+
+        let start = Instant::now();
+        let first = runtime.tick(start).unwrap();
+        let second = runtime.tick(start + Duration::from_millis(25)).unwrap();
+        assert_eq!(first.decoded[0].timestamp, 0.0);
+        assert_eq!(
+            second
+                .decoded
+                .iter()
+                .map(|sample| sample.timestamp)
+                .collect::<Vec<_>>(),
+            [0.01, 0.02]
+        );
+        assert_eq!(runtime.store.read().session_info().total_samples, 3);
+        assert_eq!(runtime.frame_log().len(), 3);
+        runtime.pause();
+
+        let current_step = runtime.step_back().unwrap().unwrap();
+        let stepped_back = runtime.step_back().unwrap().unwrap();
+
+        assert_eq!(current_step.decoded[0].timestamp, 0.02);
+        assert!(stepped_back.decoded[0].timestamp < 0.02);
+        assert_eq!(
+            runtime.latest_timestamp(),
+            Some(stepped_back.decoded[0].timestamp)
+        );
+        assert_eq!(runtime.store.read().session_info().total_samples, 3);
+        assert_eq!(
+            runtime
+                .store
+                .read()
+                .value_at(&key, 0.02, canscope_chartdata::Direction::Nearest)
+                .unwrap()
+                .value,
+            44.0
+        );
+        assert_eq!(runtime.frame_log().len(), 5);
+
+        runtime.play().unwrap();
+        runtime.tick(Instant::now()).unwrap();
+        assert!(runtime.store.read().session_info().total_samples >= 3);
+        assert_eq!(
+            runtime
+                .store
+                .read()
+                .value_at(&key, 0.02, canscope_chartdata::Direction::Nearest)
+                .unwrap()
+                .value,
+            44.0
+        );
+        runtime.pause();
+        let samples_before_step_forward = runtime.store.read().session_info().total_samples;
+        runtime.step_forward().unwrap();
+        assert_eq!(
+            runtime.store.read().session_info().total_samples,
+            samples_before_step_forward
+        );
         drop(runtime);
         fs::remove_dir_all(test_dir).unwrap();
     }
