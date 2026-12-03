@@ -1608,6 +1608,59 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "manual N4b 100k-row egui table scroll benchmark"]
+    fn benchmark_frame_table_scroll_p95_with_100k_rows() {
+        let mut log = FrameLog::default();
+        for index in 0..100_000 {
+            log.append_test_row(frame(index as f64 * 0.01, 0x100));
+        }
+        let session = SessionRuntime::default();
+        let state = Rc::new(RefCell::new(FrameTableState::default()));
+        let app_state = Rc::new(RefCell::new(AppState::default()));
+        app_state.borrow_mut().settings.frame.highlight_changes = false;
+        app_state.borrow_mut().settings.frame.auto_scroll = false;
+        let state_for_ui = Rc::clone(&state);
+        let app_state_for_ui = Rc::clone(&app_state);
+        let mut harness = Harness::builder()
+            .allow_missing_glyphs()
+            .with_accessibility_check(false)
+            .build_ui(|ui| {
+                render(
+                    ui,
+                    &mut state_for_ui.borrow_mut(),
+                    &mut app_state_for_ui.borrow_mut(),
+                    &log,
+                    &session,
+                    0,
+                    None,
+                );
+            });
+
+        harness.hover_at(egui::Pos2::new(400.0, 400.0));
+        harness.step();
+        let mut frame_times_ms = Vec::with_capacity(100);
+        for _ in 0..100 {
+            let started = std::time::Instant::now();
+            harness.event(egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, -56.0),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Unknown,
+                modifiers: egui::Modifiers::NONE,
+            });
+            harness.step();
+            frame_times_ms.push(started.elapsed().as_secs_f64() * 1000.0);
+        }
+        frame_times_ms.sort_by(f64::total_cmp);
+        let p95 = frame_times_ms[(frame_times_ms.len() * 95).div_ceil(100) - 1];
+        println!("N4b 100k-row egui frame table scroll p95: {p95:.3}ms");
+        assert!(
+            p95 < 1000.0 / 55.0,
+            "100k-row frame table scroll p95 {p95:.3}ms exceeds the 55fps budget"
+        );
+    }
+
+    #[test]
     fn clearing_requires_a_second_click_within_the_confirmation_window() {
         let mut log = FrameLog::default();
         log.append_test_row(frame(1.0, 0x100));

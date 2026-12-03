@@ -54,6 +54,10 @@ impl FrameLog {
         self.next_sequence
     }
 
+    fn last_timestamp(&self) -> Option<f64> {
+        self.rows.back().map(|(_, row)| row.frame.timestamp)
+    }
+
     pub fn row(&self, sequence: u64) -> Option<&FrameRow> {
         let index = sequence.checked_sub(self.first_sequence())? as usize;
         self.rows.get(index).map(|(_, row)| row)
@@ -498,8 +502,23 @@ impl SessionRuntime {
     }
 
     fn append_tick(&mut self, tick: &PlaybackTick) -> Result<(), SessionRuntimeError> {
-        self.append_decoded(tick)?;
-        self.frame_log.append_batch(&tick.frames, &self.driver);
+        let chartdata_reset = self.append_decoded(tick)?;
+        let frame_rollback_start = tick
+            .frames
+            .windows(2)
+            .rposition(|pair| pair[1].timestamp < pair[0].timestamp)
+            .map(|index| index + 1);
+        let crossed_previous_tick = tick.frames.first().is_some_and(|frame| {
+            self.frame_log
+                .last_timestamp()
+                .is_some_and(|last| frame.timestamp < last)
+        });
+        if chartdata_reset || frame_rollback_start.is_some() || crossed_previous_tick {
+            self.frame_log.clear();
+        }
+        let frame_start = frame_rollback_start.unwrap_or(0);
+        self.frame_log
+            .append_batch(&tick.frames[frame_start..], &self.driver);
         Ok(())
     }
 
@@ -516,15 +535,16 @@ impl SessionRuntime {
         self.frame_log.append_batch(&tick.frames, &self.driver);
     }
 
-    fn append_decoded(&mut self, tick: &PlaybackTick) -> Result<(), SessionRuntimeError> {
+    fn append_decoded(&mut self, tick: &PlaybackTick) -> Result<bool, SessionRuntimeError> {
         if tick.decoded.is_empty() {
-            return Ok(());
+            return Ok(false);
         }
         let rollback_start = tick
             .decoded
             .windows(2)
             .rposition(|pair| pair[1].timestamp < pair[0].timestamp)
             .map_or(0, |index| index + 1);
+        let mut reset = rollback_start > 0;
         if rollback_start > 0 {
             self.store.read().clear();
             self.register_selected_signals()?;
@@ -536,7 +556,7 @@ impl SessionRuntime {
             let first_at_or_after_floor =
                 decoded.partition_point(|sample| sample.timestamp < resume_floor);
             if first_at_or_after_floor == decoded.len() {
-                return Ok(());
+                return Ok(false);
             }
             decoded = &decoded[first_at_or_after_floor..];
             self.chartdata_resume_floor = None;
@@ -544,6 +564,7 @@ impl SessionRuntime {
             .last_appended_timestamp
             .is_some_and(|last| decoded[0].timestamp < last)
         {
+            reset = true;
             self.store.read().clear();
             self.register_selected_signals()?;
             self.last_appended_timestamp = None;
@@ -558,7 +579,7 @@ impl SessionRuntime {
         let batch = grouped.into_iter().collect::<Vec<_>>();
         self.store.read().append_batch(&batch)?;
         self.last_appended_timestamp = decoded.last().map(|sample| sample.timestamp);
-        Ok(())
+        Ok(reset)
     }
 
     fn register_selected_signals(&self) -> Result<(), SessionRuntimeError> {
@@ -887,6 +908,16 @@ mod tests {
         assert_eq!(wrapped.decoded.first().unwrap().timestamp, 0.01);
         assert_eq!(wrapped.decoded.last().unwrap().timestamp, 0.0);
         assert_eq!(runtime.store.read().session_info().total_samples, 1);
+        assert_eq!(runtime.frame_log().len(), 1);
+        assert_eq!(
+            runtime
+                .frame_log()
+                .row(runtime.frame_log().first_sequence())
+                .unwrap()
+                .frame
+                .timestamp,
+            0.0
+        );
         assert_eq!(
             runtime
                 .store
