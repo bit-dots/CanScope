@@ -13,7 +13,7 @@
 - 本文是原生化落地的实施基线：模块划分、技术选型、UI/图表/数据设计、迁移阶段与验收。
 - 开发者/agent 先读 [native-desktop-architecture.md](native-desktop-architecture.md) 的 §1（需求）、§2（决策）、§4（数据层），再按本文实施。
 - **不要更换技术栈**（egui/eframe + wgpu），除非本文 §15 的退出条件被触发并修订文档。
-- 当前状态（2026-12-02）：N0 Spike 完成；**N1 `canscope-chartdata` 完成并通过验收（tag `egui-n1`）**；N2 详细设计已产出（[n2-shell-detailed-design.md](n2-shell-detailed-design.md)），待评审后进入实现。开发分支 `egui`，本地开发、暂不 push。
+- 当前状态（2026-12-03）：N0 Spike 完成；N1 `canscope-chartdata` 完成（tag `egui-n1`）；**N2 应用外壳与图表原型完成并通过验收（tag `egui-n2`）**；N3 详细设计已产出（[n3-chart-detailed-design.md](n3-chart-detailed-design.md)），待评审后进入实现。开发分支 `egui`，本地开发、暂不 push。
 - 基准与结果见 [native-desktop-architecture.md](native-desktop-architecture.md) §7.6；基准代码与运行说明保留在 `spike` 分支（不纳入 main）。
 
 ---
@@ -25,7 +25,7 @@
 在保留现有 Rust 领域层（parser / dbc / playback / core）的前提下：
 
 1. 用 **egui/eframe** 重写桌面 UI（窗口、Ribbon、侧栏、对话框、表格、图表面板）；
-2. 用 **wgpu** 实现曲线渲染（LOD、分轨、每信号独立 Y 轴、多图表窗口）；
+2. 用 **wgpu** 实现曲线渲染（LOD、分轨/每信号独立 Y 轴、**单**图表窗口；多图表窗口与联动不在本次迁移范围，留待未来产品升级）；
 3. 新增 **`canscope-chartdata`**：列式存储 + 多级 LOD + 内存预算 + 查询；
 4. 保留 Tauri + WebView 版本作为 **legacy 回退基线**，直到功能对照通过。
 
@@ -118,7 +118,7 @@
 - **默认单 OS 主窗口**：保留现有"工作区 + 浮动面板"的交互模型，由 `workspace/` 在 egui 内实现（拖拽、缩放、吸附、最大化、最小化、层级、关闭）。
   - 曲线窗口、报文监控、资源管理等仍为内部浮动面板，共享进程状态与 GPU 资源；
   - 这样避免把现有复杂窗口管理迁移为多 OS 窗口，降低风险。
-- **仅内部浮动面板**（2026-12-01 决策）：多图表窗口都在主窗口内以浮动面板呈现，不启用独立 OS 窗口——窗口数量多时独立窗口难以管理，也是本次 Spike 后放弃 viewport 弹出的原因。
+- **仅内部浮动面板**（2026-12-01 决策）：多图表窗口都在主窗口内以浮动面板呈现，不启用独立 OS 窗口——窗口数量多时独立窗口难以管理，也是本次 Spike 后放弃 viewport 弹出的原因。**注：本次 egui 迁移只做单个图表窗口；多图表窗口与联动留待未来产品升级。**
 - 窗口图标、最小尺寸、标题、macOS 关闭行为在 `NativeOptions` 配置。
 
 ### 4.2 布局
@@ -196,7 +196,7 @@ chart/
   renderer.rs       wgpu 管线与缓冲管理（LOD 竖带 / 原始折线）
   callback.rs       egui_wgpu::CallbackTrait 实现
   interaction.rs    缩放/平移/光标/测量/吸附
-  view.rs           每个图表窗口的视图状态（range、可见信号、Y 范围、联动组）
+  view.rs           每个图表窗口的视图状态（range、可见信号、Y 范围；联动组留待未来升级）
 ```
 
 ### 7.2 渲染路径
@@ -229,6 +229,8 @@ chart/
 - 缩放/平移风格与当前产品一致；所有交互只改视图状态并标记脏。
 
 ### 7.5 多窗口与联动
+
+> **本次 egui 迁移不做多图表窗口与联动**（同一时间仅 1 个图表窗口）；本节保留供未来产品升级参考。
 
 - 图表窗口由 `app-core` 的图表窗口注册表管理；每个窗口持有 `ChartViewState`；
 - 联动组 `LinkGroup { linked_x, linked_cursor, x_range, cursor_time }`：
@@ -279,7 +281,7 @@ impl ChartDataStore {
 
 ## 9. 应用状态（`canscope-app-core`）
 
-- 职责：工程生命周期、回放控制、图表信号注册、图表窗口注册、联动组、设置、缓存告警；
+- 职责：工程生命周期、回放控制、图表信号注册、图表窗口注册、设置、缓存告警（联动组留待未来产品升级）；
 - 命令模式：UI 发送 `Command`，core 更新状态并产生 `Event`/版本号；UI 依据版本重绘；
 - 不依赖 egui；可用单元测试覆盖工程/回放/联动逻辑；
 - 数据流：core → chartdata 追加；UI → chartdata 查询；core 维护视图元数据（窗口、联动）。
@@ -313,9 +315,9 @@ impl ChartDataStore {
 
 - **单元/属性测试**：chartdata（append/query/LOD/eviction/pin/precision）、布局与刻度、场景生成；
 - **UI 测试**：`egui_kittest` 无头快照 + 交互；覆盖 Ribbon、对话框、表格滚动、图表窗口创建；
-- **性能回归**：沿用 Spike 基准思路（代码在 `spike` 分支），新增 `canscope-bench` 测量：100 信号图表 prepare/paint、10 万行表格、双窗口联动、查询延迟；
+- **性能回归**：沿用 Spike 基准思路（代码在 `spike` 分支），新增 `canscope-bench` 测量：100 信号图表 prepare/paint、10 万行表格、查询延迟；
 - **跨平台**：macOS 为主，Windows 与 Linux（wgpu Vulkan/GL）必须各跑一轮；
-- **回归清单**：窗口操作、缩放/平移/暂停/测量、IME/文本编辑、表格、多窗口联动、文件对话框、打包启动。
+- **回归清单**：窗口操作、缩放/平移/暂停/测量、IME/文本编辑、表格、文件对话框、打包启动。
 
 ---
 
@@ -326,7 +328,7 @@ impl ChartDataStore {
 | N0 | Spike（已完成） | egui 选定；§7.6 基准 | 完成 |
 | N1 | `canscope-chartdata` | 列式存储/LOD/预算/查询 + 单测；查询 ≤ 4ms | 3~4 周 |
 | N2 | 应用外壳 + 图表原型 | eframe 启动、Ribbon/侧栏/状态栏骨架、浮动窗口管理、单个图表窗口（wgpu） | 5~7 周 |
-| N3 | 图表完整 + 多窗口联动 | 交互完整、分轨/独立轴、暂停/测量、联动组（内部浮动面板） | 3~4 周 |
+| N3 | 图表交互完整（单面板） | 交互完整、分轨/独立轴、暂停/测量/吸附/时间格式；多图表窗口与联动不在本次迁移范围（留待未来产品升级） | 3~4 周 |
 | N4 | 迁移其余面板 | 报文表格、回放、资源管理、工程/设置对话框、信号列表 | 8~12 周 |
 | N5 | 平台集成与发布 | rfd、拖放、配置、打包、更新、三平台验证 | 3~5 周 |
 | N6 | 稳定与切换 | 功能对照、性能回归、默认发布切换、legacy 保留 | 3~5 周 |
@@ -334,6 +336,8 @@ impl ChartDataStore {
 合计约 **6~12 个月**（小团队，含稳定期）。
 
 > N2 的实现级设计（crate 结构、外壳、浮动窗口、图表原型、合成数据源、测试与验收）见 [n2-shell-detailed-design.md](n2-shell-detailed-design.md)。
+>
+> N3 的实现级设计（视图状态与交互、分轨/独立 Y 轴、暂停/测量/吸附/时间格式、单面板设备/资源重建、测试与验收）见 [n3-chart-detailed-design.md](n3-chart-detailed-design.md)；多图表窗口与联动不在本次迁移范围（留待未来产品升级），设计草稿保留在其中 §6。
 
 ### 12.1 迁移顺序与双轨
 
@@ -388,7 +392,7 @@ main（legacy，可发布）
 ## 13. 验收标准
 
 - 性能：上位文档 §7.1；Spike 数据作为基线；
-- 功能：窗口/面板操作、缩放/平移/跟随/暂停、测量/吸附、枚举/时间格式、表格滚动/筛选、多窗口联动、文件对话框；
+- 功能：窗口/面板操作、缩放/平移/跟随/暂停、测量/吸附、枚举/时间格式、表格滚动/筛选、文件对话框；
 - 文本：中文 IME、文本编辑、CJK 渲染、快捷键无冲突；
 - 内存：数小时会话按预算淘汰，无持续增长/抖动；
 - 平台：macOS/Windows/Linux 启动、渲染、打包；
