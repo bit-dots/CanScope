@@ -165,8 +165,14 @@ impl AppState {
                 if let Some(chart) = &mut self.chart {
                     if chart.visible.contains(&key) {
                         chart.visible.remove(&key);
+                        if chart.view.primary_signal.as_ref() == Some(&key) {
+                            chart.view.primary_signal = chart.visible.iter().next().cloned();
+                        }
                     } else {
                         chart.visible.insert(key.clone());
+                        if chart.view.primary_signal.is_none() {
+                            chart.view.primary_signal = Some(key.clone());
+                        }
                     }
                     chart.view.bump_revision();
                     self.revision = self.revision.saturating_add(1);
@@ -176,6 +182,7 @@ impl AppState {
             Command::SetChartSignals(signals) => {
                 if let Some(chart) = &mut self.chart {
                     chart.visible = signals.iter().map(|signal| signal.key.clone()).collect();
+                    chart.view.primary_signal = signals.first().map(|signal| signal.key.clone());
                     chart.signals = signals;
                     chart.view.bump_revision();
                     self.revision = self.revision.saturating_add(1);
@@ -294,6 +301,22 @@ impl AppState {
                 view.lanes = mode;
                 (changed, changed)
             }),
+            Command::SetPrimarySignal { panel, key } => {
+                let is_chart_panel = self
+                    .panels
+                    .iter()
+                    .any(|window| window.id == panel && window.kind == PanelKind::Chart);
+                if is_chart_panel
+                    && let Some(chart) = self.chart.as_mut()
+                    && chart.visible.contains(&key)
+                    && chart.view.primary_signal.as_ref() != Some(&key)
+                {
+                    chart.view.primary_signal = Some(key);
+                    chart.view.bump_revision();
+                    self.revision = self.revision.saturating_add(1);
+                }
+                Event::ChartViewChanged(panel)
+            }
             Command::SetCursor { panel, time } => self.update_chart_view(panel, |view| {
                 let next = match time {
                     Some(time) if Self::valid_time(time) => Some(time),
@@ -494,8 +517,49 @@ mod tests {
         let chart = state.chart.as_ref().unwrap();
         assert_eq!(chart.signals, vec![key.clone()]);
         assert!(chart.visible.contains(&key.key));
+        assert_eq!(chart.view.primary_signal, Some(key.key.clone()));
         assert_eq!(chart.view.revision, 1);
         assert!(state.revision > revision_before);
+    }
+
+    #[test]
+    fn primary_signal_tracks_visibility_and_selection_commands() {
+        let mut state = AppState::default();
+        state.apply(Command::OpenPanel(PanelKind::Chart));
+        let id = state.panels[0].id;
+        let signals = ["a", "b"].map(|name| crate::ChartSignalRef {
+            key: canscope_chartdata::SeriesKey {
+                bus_id: 0,
+                can_id: 1,
+                is_extended: false,
+                signal_name: name.into(),
+            },
+            name: name.into(),
+            unit: "V".into(),
+            color: [255, 0, 0, 255],
+        });
+        let first = signals[0].key.clone();
+        let second = signals[1].key.clone();
+        state.apply(Command::SetChartSignals(signals.into()));
+        assert_eq!(
+            state.chart.as_ref().unwrap().view.primary_signal,
+            Some(first.clone())
+        );
+
+        state.apply(Command::SetPrimarySignal {
+            panel: id,
+            key: second.clone(),
+        });
+        assert_eq!(
+            state.chart.as_ref().unwrap().view.primary_signal,
+            Some(second.clone())
+        );
+
+        state.apply(Command::ToggleSignalVisible(second));
+        assert_eq!(
+            state.chart.as_ref().unwrap().view.primary_signal,
+            Some(first)
+        );
     }
 
     #[test]

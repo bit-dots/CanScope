@@ -2,12 +2,16 @@ pub mod layout;
 pub mod renderer;
 pub mod scene;
 
-use canscope_app_core::{AppState, ChartViewState, Command, PanelId, TimeFormat, format_time};
-use egui::{Align2, Color32, Pos2, Rect, Sense, Ui};
+use canscope_app_core::{
+    AppState, ChartViewState, Command, LaneMode, PanelId, TimeFormat, format_time,
+};
+use egui::{Align2, Color32, Id, Pos2, Rect, Sense, Ui};
 
 use crate::chart::renderer::{ChartRenderer, LodInstance};
+use crate::chart::scene::ChartScene;
 use crate::data::client::ChartDataClient;
 use crate::theme::{BG_PRIMARY, BORDER, TEXT_PRIMARY, TEXT_SECONDARY};
+use canscope_chartdata::SeriesKey;
 use wgpu::TextureFormat;
 
 pub fn render(
@@ -34,23 +38,20 @@ pub fn render(
     render_toolbar(ui, toolbar_rect, state, panel_id, latest);
 
     let plot_height = (rect.height() - toolbar_height - 24.0).max(80.0);
-    let plot_rect = Rect::from_min_size(
-        rect.min + egui::vec2(48.0, toolbar_height),
-        egui::vec2((rect.width() - 56.0).max(1.0), plot_height),
+    let area = (
+        rect.left(),
+        rect.top() + toolbar_height,
+        rect.width(),
+        plot_height,
     );
-    let y_axis_rect = Rect::from_min_max(
-        egui::pos2(rect.left(), plot_rect.top()),
-        egui::pos2(plot_rect.left(), plot_rect.bottom()),
+    let initial_plot = Rect::from_min_size(
+        egui::pos2(area.0 + layout::Y_AXIS_WIDTH, area.1),
+        egui::vec2((area.2 - layout::Y_AXIS_WIDTH).max(1.0), area.3),
     );
     let plot_response = ui.interact(
-        plot_rect,
+        initial_plot,
         ui.scope_id().with(("chart-plot", panel_id.0)),
         Sense::click_and_drag(),
-    );
-    let y_axis_response = ui.interact(
-        y_axis_rect,
-        ui.scope_id().with(("chart-y-axis", panel_id.0)),
-        Sense::drag(),
     );
 
     let Some((view, visible, signals)) = chart_snapshot(state) else {
@@ -58,12 +59,42 @@ pub fn render(
         ui.advance_cursor_after_rect(rect);
         return;
     };
+
+    let ordered_visible = match view.lanes {
+        LaneMode::Overlay => ordered_visible(&visible, view.primary_signal.as_ref()),
+        LaneMode::Split => visible.clone(),
+    };
+    let scroll_id = lane_scroll_id(ui, panel_id);
+    let saved_scroll = ui
+        .ctx()
+        .data(|data| data.get_temp::<f32>(scroll_id))
+        .unwrap_or_default();
+    let mut lane_layout = layout::compute_lanes(area, &ordered_visible, view.lanes, saved_scroll);
+    let scroll_offset = handle_lane_scrollbar(ui, panel_id, &lane_layout);
+    if scroll_offset != lane_layout.scroll_offset {
+        lane_layout = layout::compute_lanes(area, &ordered_visible, view.lanes, scroll_offset);
+    }
+    ui.ctx()
+        .data_mut(|data| data.insert_temp(scroll_id, lane_layout.scroll_offset));
+    let plot_rect = rect_from_geometry(lane_layout.plot);
+
+    let mut query_keys = match view.lanes {
+        LaneMode::Overlay => visible.clone(),
+        LaneMode::Split => lane_layout
+            .lanes
+            .iter()
+            .map(|lane| lane.key.clone())
+            .collect(),
+    };
+    query_keys.sort();
+
     client.sync_pause_pin(&view, &visible, latest);
     let mut scene = match client.update(
         &view,
         (plot_rect.width(), plot_rect.height()),
-        &visible,
+        &query_keys,
         latest,
+        &lane_layout,
     ) {
         Ok(scene) => scene,
         Err(error) => {
@@ -73,7 +104,7 @@ pub fn render(
         }
     };
 
-    let mapping_revision = view.revision;
+    let y_axes = create_y_axis_interactions(ui, panel_id, &lane_layout, &scene);
     handle_view_input(ViewInputContext {
         ui,
         state,
@@ -81,19 +112,19 @@ pub fn render(
         latest,
         plot: plot_rect,
         plot_response: &plot_response,
-        y_axis_response: &y_axis_response,
+        y_axes: &y_axes,
         scene: &scene,
-        y_key: visible.first(),
     });
 
     if let Some((updated_view, updated_visible, _)) = chart_snapshot(state) {
         client.sync_pause_pin(&updated_view, &updated_visible, latest);
-        if updated_view.revision != mapping_revision {
+        if updated_view.revision != view.revision {
             match client.update(
                 &updated_view,
                 (plot_rect.width(), plot_rect.height()),
-                &updated_visible,
+                &query_keys,
                 latest,
+                &lane_layout,
             ) {
                 Ok(updated_scene) => scene = updated_scene,
                 Err(error) => {
@@ -105,6 +136,7 @@ pub fn render(
         }
     }
 
+    let snap_key = cursor_snap_key(&plot_response, view.lanes, &lane_layout, &scene);
     update_cursor(
         state,
         client,
@@ -112,7 +144,7 @@ pub fn render(
         plot_rect,
         &plot_response,
         scene.x_range,
-        visible.first(),
+        snap_key,
     );
     let view = state
         .chart
@@ -127,68 +159,76 @@ pub fn render(
         egui::Stroke::new(1.0, BORDER),
         egui::StrokeKind::Inside,
     );
-    layout::draw_grid(
-        ui,
-        plot_rect,
-        scene.x_range,
-        scene.y_range,
-        view.time_format,
-    );
+    layout::draw_x_grid(ui, plot_rect, scene.x_range, view.time_format);
     let plot_painter = ui.painter().with_clip_rect(plot_rect);
 
     let mut lod_instances = Vec::new();
-    for series in &scene.series {
-        let bucket_count = series.lod.len().max(1) as f32;
-        let half_width_ndc =
-            (scene.plot_size.0 / bucket_count).min(1.0) / scene.plot_size.0.max(1.0);
-        for lod in &series.lod {
-            let x_fraction = ((lod.x_ms - scene.x_range.0)
-                / (scene.x_range.1 - scene.x_range.0).max(f64::EPSILON))
-            .clamp(0.0, 1.0);
-            let y_min_fraction = ((lod.min - scene.y_range.0)
-                / (scene.y_range.1 - scene.y_range.0).max(f64::EPSILON))
-            .clamp(0.0, 1.0);
-            let y_max_fraction = ((lod.max - scene.y_range.0)
-                / (scene.y_range.1 - scene.y_range.0).max(f64::EPSILON))
-            .clamp(0.0, 1.0);
-            lod_instances.push(LodInstance {
-                x_ndc: x_fraction as f32 * 2.0 - 1.0,
-                y_min_ndc: y_min_fraction as f32 * 2.0 - 1.0,
-                y_max_ndc: y_max_fraction as f32 * 2.0 - 1.0,
-                half_width_ndc,
-                r: series.color[0] as f32 / 255.0,
-                g: series.color[1] as f32 / 255.0,
-                b: series.color[2] as f32 / 255.0,
-                a: series.color[3] as f32 / 255.0,
-            });
-        }
-        for raw in &series.raw {
-            let mut previous: Option<egui::Pos2> = None;
-            for (x_ms, value) in raw {
-                let point = egui::pos2(
-                    layout::map_x(*x_ms, scene.x_range, plot_rect.left(), plot_rect.width()),
-                    layout::map_y(
-                        *value,
-                        scene.y_range,
-                        plot_rect.bottom(),
-                        plot_rect.height(),
-                    ),
-                );
-                if let Some(previous) = previous {
-                    plot_painter.line_segment(
-                        [previous, point],
-                        egui::Stroke::new(
-                            1.0,
-                            Color32::from_rgba_unmultiplied(
-                                series.color[0],
-                                series.color[1],
-                                series.color[2],
-                                series.color[3],
-                            ),
+    for (lane_rect, lane_scene) in lane_layout.lanes.iter().zip(&scene.lanes) {
+        let lane_plot = rect_from_lane(lane_rect);
+        layout::draw_lane_grid(
+            ui,
+            lane_plot,
+            lane_axis_rect(&lane_layout, lane_rect),
+            plot_rect,
+            lane_axis_viewport(&lane_layout),
+            lane_scene.y_range,
+        );
+        let lane_painter = plot_painter.with_clip_rect(lane_plot);
+        for series in &lane_scene.series {
+            let bucket_count = series.lod.len().max(1) as f32;
+            let half_width_ndc =
+                (scene.plot_size.0 / bucket_count).min(1.0) / scene.plot_size.0.max(1.0);
+            for lod in &series.lod {
+                let x_fraction = ((lod.x_ms - scene.x_range.0)
+                    / (scene.x_range.1 - scene.x_range.0).max(f64::EPSILON))
+                .clamp(0.0, 1.0);
+                let y_min_fraction = ((lod.min - series.y_range.0)
+                    / (series.y_range.1 - series.y_range.0).max(f64::EPSILON))
+                .clamp(0.0, 1.0);
+                let y_max_fraction = ((lod.max - series.y_range.0)
+                    / (series.y_range.1 - series.y_range.0).max(f64::EPSILON))
+                .clamp(0.0, 1.0);
+                let lane_top = (lane_rect.y - plot_rect.top()) / plot_rect.height();
+                let lane_height = lane_rect.h / plot_rect.height();
+                lod_instances.push(LodInstance {
+                    x_ndc: x_fraction as f32 * 2.0 - 1.0,
+                    y_min_ndc: lane_y_ndc(lane_top, lane_height, y_min_fraction as f32),
+                    y_max_ndc: lane_y_ndc(lane_top, lane_height, y_max_fraction as f32),
+                    half_width_ndc,
+                    r: series.color[0] as f32 / 255.0,
+                    g: series.color[1] as f32 / 255.0,
+                    b: series.color[2] as f32 / 255.0,
+                    a: series.color[3] as f32 / 255.0,
+                });
+            }
+            for raw in &series.raw {
+                let mut previous: Option<egui::Pos2> = None;
+                for (x_ms, value) in raw {
+                    let point = egui::pos2(
+                        layout::map_x(*x_ms, scene.x_range, plot_rect.left(), plot_rect.width()),
+                        layout::map_y(
+                            *value,
+                            series.y_range,
+                            lane_plot.bottom(),
+                            lane_plot.height(),
                         ),
                     );
+                    if let Some(previous) = previous {
+                        lane_painter.line_segment(
+                            [previous, point],
+                            egui::Stroke::new(
+                                1.0,
+                                Color32::from_rgba_unmultiplied(
+                                    series.color[0],
+                                    series.color[1],
+                                    series.color[2],
+                                    series.color[3],
+                                ),
+                            ),
+                        );
+                    }
+                    previous = Some(point);
                 }
-                previous = Some(point);
             }
         }
     }
@@ -207,20 +247,24 @@ pub fn render(
         ui.painter().add(egui::Shape::Callback(callback));
     }
 
-    let legend_x = plot_rect.right() - 150.0;
-    for (index, signal) in scene.signals.iter().enumerate() {
-        let y = plot_rect.top() + 10.0 + index as f32 * 18.0;
-        plot_painter.text(
-            egui::pos2(legend_x, y),
-            Align2::LEFT_TOP,
-            &signal.name,
-            egui::FontId::proportional(11.0),
-            Color32::from_rgba_unmultiplied(
-                signal.color[0],
-                signal.color[1],
-                signal.color[2],
-                signal.color[3],
-            ),
+    if view.lanes == LaneMode::Overlay {
+        render_signal_legend(
+            ui,
+            plot_rect,
+            state,
+            panel_id,
+            &signals,
+            &visible,
+            view.primary_signal.as_ref(),
+        );
+    } else {
+        render_lane_titles(
+            ui,
+            &lane_layout,
+            state,
+            panel_id,
+            &signals,
+            view.primary_signal.as_ref(),
         );
     }
 
@@ -261,8 +305,8 @@ fn render_toolbar(ui: &mut Ui, rect: Rect, state: &mut AppState, panel_id: Panel
         .unwrap_or_default();
     let button_y = rect.top() + 4.0;
     let pause_rect = Rect::from_min_size(
-        Pos2::new(rect.left() + 104.0, button_y),
-        egui::vec2(54.0, 24.0),
+        Pos2::new(rect.left() + 96.0, button_y),
+        egui::vec2(44.0, 24.0),
     );
     if ui
         .put(
@@ -278,8 +322,8 @@ fn render_toolbar(ui: &mut Ui, rect: Rect, state: &mut AppState, panel_id: Panel
     }
 
     let follow_rect = Rect::from_min_size(
-        Pos2::new(rect.left() + 164.0, button_y),
-        egui::vec2(54.0, 24.0),
+        Pos2::new(rect.left() + 144.0, button_y),
+        egui::vec2(44.0, 24.0),
     );
     if ui.put(follow_rect, egui::Button::new("跟随")).clicked() {
         state.apply(Command::SetFollowLatest {
@@ -289,8 +333,8 @@ fn render_toolbar(ui: &mut Ui, rect: Rect, state: &mut AppState, panel_id: Panel
     }
 
     let format_rect = Rect::from_min_size(
-        Pos2::new(rect.left() + 224.0, button_y),
-        egui::vec2(76.0, 24.0),
+        Pos2::new(rect.left() + 192.0, button_y),
+        egui::vec2(54.0, 24.0),
     );
     if ui
         .put(
@@ -302,6 +346,29 @@ fn render_toolbar(ui: &mut Ui, rect: Rect, state: &mut AppState, panel_id: Panel
         state.apply(Command::SetTimeFormat {
             panel: panel_id,
             format: next_time_format(view.time_format),
+        });
+    }
+
+    let lane_rect = Rect::from_min_size(
+        Pos2::new(rect.left() + 250.0, button_y),
+        egui::vec2(54.0, 24.0),
+    );
+    if ui
+        .put(
+            lane_rect,
+            egui::Button::new(match view.lanes {
+                LaneMode::Overlay => "叠加",
+                LaneMode::Split => "分轨",
+            }),
+        )
+        .clicked()
+    {
+        state.apply(Command::SetLaneMode {
+            panel: panel_id,
+            mode: match view.lanes {
+                LaneMode::Overlay => LaneMode::Split,
+                LaneMode::Split => LaneMode::Overlay,
+            },
         });
     }
 }
@@ -322,6 +389,270 @@ fn next_time_format(format: TimeFormat) -> TimeFormat {
     }
 }
 
+fn ordered_visible(visible: &[SeriesKey], primary: Option<&SeriesKey>) -> Vec<SeriesKey> {
+    let mut keys = visible.to_vec();
+    if let Some(index) = primary.and_then(|key| keys.iter().position(|visible| visible == key)) {
+        keys.swap(0, index);
+    }
+    keys
+}
+
+fn lane_scroll_id(ui: &Ui, panel_id: PanelId) -> Id {
+    ui.scope_id().with(("chart-lane-scroll", panel_id.0))
+}
+
+fn rect_from_geometry((x, y, width, height): (f32, f32, f32, f32)) -> Rect {
+    Rect::from_min_size(Pos2::new(x, y), egui::vec2(width, height))
+}
+
+fn rect_from_lane(lane: &layout::LaneRect) -> Rect {
+    Rect::from_min_size(Pos2::new(lane.x, lane.y), egui::vec2(lane.w, lane.h))
+}
+
+fn lane_axis_rect(layout: &layout::LaneLayout, lane: &layout::LaneRect) -> Rect {
+    let scrollbar_width = if layout.max_scroll > 0.0 { 8.0 } else { 0.0 };
+    Rect::from_min_size(
+        Pos2::new(layout.y_axis.0, lane.y),
+        egui::vec2((layout.y_axis.2 - scrollbar_width).max(0.0), lane.h),
+    )
+}
+
+fn lane_axis_viewport(layout: &layout::LaneLayout) -> Rect {
+    let scrollbar_width = if layout.max_scroll > 0.0 { 8.0 } else { 0.0 };
+    Rect::from_min_size(
+        Pos2::new(layout.y_axis.0, layout.plot.1),
+        egui::vec2((layout.y_axis.2 - scrollbar_width).max(0.0), layout.plot.3),
+    )
+}
+
+fn handle_lane_scrollbar(ui: &Ui, panel_id: PanelId, layout: &layout::LaneLayout) -> f32 {
+    if layout.max_scroll <= 0.0 || layout.plot.3 <= 0.0 {
+        return layout.scroll_offset;
+    }
+
+    let track = Rect::from_min_size(
+        Pos2::new(layout.y_axis.0 + layout.y_axis.2 - 8.0, layout.plot.1),
+        egui::vec2(8.0, layout.plot.3),
+    );
+    let track_response = ui.interact(
+        track,
+        ui.scope_id().with(("chart-lane-scroll-track", panel_id.0)),
+        Sense::hover(),
+    );
+    let thumb_height =
+        (track.height() * track.height() / layout.content_height).clamp(20.0, track.height());
+    let thumb_travel = (track.height() - thumb_height).max(0.0);
+    let thumb_y = track.top()
+        + if layout.max_scroll > 0.0 {
+            layout.scroll_offset / layout.max_scroll * thumb_travel
+        } else {
+            0.0
+        };
+    let thumb = Rect::from_min_size(
+        Pos2::new(track.left(), thumb_y),
+        egui::vec2(track.width(), thumb_height),
+    );
+    let thumb_response = ui.interact(
+        thumb,
+        ui.scope_id().with(("chart-lane-scroll-thumb", panel_id.0)),
+        Sense::click_and_drag(),
+    );
+
+    let mut offset = layout.scroll_offset;
+    let scroll_delta = ui.input(|input| input.smooth_scroll_delta().y);
+    if track_response.hovered() && scroll_delta != 0.0 {
+        offset -= scroll_delta;
+    }
+    if thumb_response.dragged() && thumb_travel > 0.0 {
+        offset += thumb_response.drag_delta().y / thumb_travel * layout.max_scroll;
+    }
+    offset = offset.clamp(0.0, layout.max_scroll);
+    let updated_thumb_y = track.top() + offset / layout.max_scroll * thumb_travel;
+    let updated_thumb = Rect::from_min_size(
+        Pos2::new(track.left(), updated_thumb_y),
+        egui::vec2(track.width(), thumb_height),
+    );
+
+    let painter = ui.painter();
+    painter.rect_filled(track, 4.0, BORDER.gamma_multiply(0.35));
+    painter.rect_filled(
+        updated_thumb,
+        4.0,
+        if thumb_response.hovered() || thumb_response.dragged() {
+            TEXT_PRIMARY
+        } else {
+            TEXT_SECONDARY
+        },
+    );
+    offset
+}
+
+fn render_signal_legend(
+    ui: &Ui,
+    plot: Rect,
+    state: &mut AppState,
+    panel_id: PanelId,
+    signals: &[canscope_app_core::ChartSignalRef],
+    visible: &[SeriesKey],
+    primary: Option<&SeriesKey>,
+) {
+    let painter = ui.painter().with_clip_rect(plot);
+    let x = plot.right() - 136.0;
+    for (index, signal) in signals
+        .iter()
+        .filter(|signal| visible.contains(&signal.key))
+        .enumerate()
+    {
+        let row = Rect::from_min_size(
+            Pos2::new(x, plot.top() + 8.0 + index as f32 * 16.0),
+            egui::vec2(128.0, 16.0),
+        )
+        .intersect(plot);
+        let response = ui.interact(
+            row,
+            ui.scope_id()
+                .with(("chart-primary-signal", panel_id.0, &signal.key)),
+            Sense::click(),
+        );
+        let is_primary = primary == Some(&signal.key);
+        painter.text(
+            row.left_top(),
+            Align2::LEFT_TOP,
+            format!("{} {}", if is_primary { "●" } else { "○" }, signal.name),
+            egui::FontId::proportional(11.0),
+            Color32::from_rgba_unmultiplied(
+                signal.color[0],
+                signal.color[1],
+                signal.color[2],
+                signal.color[3],
+            ),
+        );
+        if response.clicked() {
+            state.apply(Command::SetPrimarySignal {
+                panel: panel_id,
+                key: signal.key.clone(),
+            });
+        }
+    }
+}
+
+fn render_lane_titles(
+    ui: &Ui,
+    lane_layout: &layout::LaneLayout,
+    state: &mut AppState,
+    panel_id: PanelId,
+    signals: &[canscope_app_core::ChartSignalRef],
+    primary: Option<&SeriesKey>,
+) {
+    for lane in &lane_layout.lanes {
+        let Some(signal) = signals.iter().find(|signal| signal.key == lane.key) else {
+            continue;
+        };
+        let title_rect = Rect::from_min_size(
+            Pos2::new(lane.x + 6.0, lane.y + 3.0),
+            egui::vec2((lane.w - 12.0).clamp(0.0, 180.0), 16.0),
+        )
+        .intersect(rect_from_geometry(lane_layout.plot));
+        let response = ui.interact(
+            title_rect,
+            ui.scope_id()
+                .with(("chart-lane-title", panel_id.0, &lane.key)),
+            Sense::click(),
+        );
+        ui.painter()
+            .with_clip_rect(rect_from_lane(lane).intersect(rect_from_geometry(lane_layout.plot)))
+            .text(
+                title_rect.left_top(),
+                Align2::LEFT_TOP,
+                &signal.name,
+                egui::FontId::proportional(11.0),
+                if primary == Some(&lane.key) {
+                    TEXT_PRIMARY
+                } else {
+                    Color32::from_rgba_unmultiplied(
+                        signal.color[0],
+                        signal.color[1],
+                        signal.color[2],
+                        signal.color[3],
+                    )
+                },
+            );
+        if response.clicked() {
+            state.apply(Command::SetPrimarySignal {
+                panel: panel_id,
+                key: lane.key.clone(),
+            });
+        }
+    }
+}
+
+fn create_y_axis_interactions(
+    ui: &Ui,
+    panel_id: PanelId,
+    lane_layout: &layout::LaneLayout,
+    scene: &ChartScene,
+) -> Vec<YAxisInteraction> {
+    lane_layout
+        .lanes
+        .iter()
+        .filter_map(|lane| {
+            let lane_scene = scene
+                .lanes
+                .iter()
+                .find(|scene_lane| scene_lane.key == lane.key)?;
+            let response = ui.interact(
+                lane_axis_rect(lane_layout, lane).intersect(lane_axis_viewport(lane_layout)),
+                ui.scope_id().with(("chart-y-axis", panel_id.0, &lane.key)),
+                Sense::drag(),
+            );
+            Some(YAxisInteraction {
+                response,
+                key: lane.key.clone(),
+                base_range: lane_scene.y_range,
+                lane_top: lane.y,
+                lane_height: lane.h,
+            })
+        })
+        .collect()
+}
+
+fn cursor_snap_key<'a>(
+    response: &egui::Response,
+    mode: LaneMode,
+    lane_layout: &layout::LaneLayout,
+    scene: &'a ChartScene,
+) -> Option<&'a SeriesKey> {
+    if mode == LaneMode::Split
+        && let Some(pointer) = response.hover_pos()
+    {
+        return lane_layout
+            .lanes
+            .iter()
+            .find(|lane| pointer.y >= lane.y && pointer.y <= lane.y + lane.h)
+            .and_then(|lane| {
+                scene
+                    .lanes
+                    .iter()
+                    .find(|scene_lane| scene_lane.key == lane.key)
+                    .map(|scene_lane| &scene_lane.key)
+            });
+    }
+    scene.lanes.first().map(|lane| &lane.key)
+}
+
+fn lane_y_ndc(lane_top: f32, lane_height: f32, value_fraction: f32) -> f32 {
+    let pixel_fraction = lane_top + (1.0 - value_fraction.clamp(0.0, 1.0)) * lane_height;
+    1.0 - pixel_fraction * 2.0
+}
+
+struct YAxisInteraction {
+    response: egui::Response,
+    key: SeriesKey,
+    base_range: (f64, f64),
+    lane_top: f32,
+    lane_height: f32,
+}
+
 struct ViewInputContext<'a> {
     ui: &'a Ui,
     state: &'a mut AppState,
@@ -329,9 +660,8 @@ struct ViewInputContext<'a> {
     latest: f64,
     plot: Rect,
     plot_response: &'a egui::Response,
-    y_axis_response: &'a egui::Response,
-    scene: &'a crate::chart::scene::ChartScene,
-    y_key: Option<&'a canscope_chartdata::SeriesKey>,
+    y_axes: &'a [YAxisInteraction],
+    scene: &'a ChartScene,
 }
 
 fn handle_view_input(context: ViewInputContext<'_>) {
@@ -342,9 +672,8 @@ fn handle_view_input(context: ViewInputContext<'_>) {
         latest,
         plot,
         plot_response,
-        y_axis_response,
+        y_axes,
         scene,
-        y_key,
     } = context;
     if plot_response.double_clicked() {
         state.apply(Command::SetFollowLatest {
@@ -397,28 +726,29 @@ fn handle_view_input(context: ViewInputContext<'_>) {
         });
     }
 
-    let Some(key) = y_key else {
-        return;
-    };
-    if y_axis_response.hovered() && scroll_delta.y != 0.0 {
-        if let Some(pointer) = y_axis_response.hover_pos() {
-            let anchor_frac = (plot.bottom() - pointer.y) as f64 / plot.height() as f64;
+    for axis in y_axes {
+        if axis.response.hovered()
+            && scroll_delta.y != 0.0
+            && let Some(pointer) = axis.response.hover_pos()
+        {
+            let anchor_frac =
+                (axis.lane_top + axis.lane_height - pointer.y) as f64 / axis.lane_height as f64;
             state.apply(Command::ZoomY {
                 panel: panel_id,
-                key: key.clone(),
-                base_range: scene.y_range,
+                key: axis.key.clone(),
+                base_range: axis.base_range,
                 anchor_frac,
                 factor: f64::from((-scroll_delta.y * 0.0015).exp()),
             });
         }
-    }
-    if y_axis_response.dragged_by(egui::PointerButton::Primary) {
-        state.apply(Command::PanY {
-            panel: panel_id,
-            key: key.clone(),
-            base_range: scene.y_range,
-            delta_frac: f64::from(-y_axis_response.drag_delta().y / plot.height()),
-        });
+        if axis.response.dragged_by(egui::PointerButton::Primary) {
+            state.apply(Command::PanY {
+                panel: panel_id,
+                key: axis.key.clone(),
+                base_range: axis.base_range,
+                delta_frac: f64::from(-axis.response.drag_delta().y / axis.lane_height),
+            });
+        }
     }
 }
 
@@ -556,11 +886,8 @@ mod tests {
     fn input_scene() -> crate::chart::scene::ChartScene {
         crate::chart::scene::ChartScene {
             x_range: (60_000.0, 120_000.0),
-            y_range: (0.0, 10.0),
-            auto_y_range: (0.0, 10.0),
             plot_size: (200.0, 100.0),
-            series: Vec::new(),
-            signals: Vec::new(),
+            lanes: Vec::new(),
             revision: 1,
             layout_revision: 0,
         }
@@ -580,6 +907,17 @@ mod tests {
             Sense::click_and_drag(),
         );
         let y_response = ui.interact(y_axis, ui.scope_id().with("test-y-axis"), Sense::drag());
+        let y_axes = y_key
+            .map(|key| {
+                vec![YAxisInteraction {
+                    response: y_response,
+                    key: key.clone(),
+                    base_range: (0.0, 10.0),
+                    lane_top: 0.0,
+                    lane_height: 100.0,
+                }]
+            })
+            .unwrap_or_default();
         handle_view_input(ViewInputContext {
             ui,
             state,
@@ -587,9 +925,8 @@ mod tests {
             latest: 120.0,
             plot,
             plot_response: &plot_response,
-            y_axis_response: &y_response,
+            y_axes: &y_axes,
             scene: &input_scene(),
-            y_key,
         });
     }
 
@@ -856,5 +1193,34 @@ mod tests {
             state.chart.as_ref().unwrap().view.time_format,
             TimeFormat::RelativeMmSs
         );
+    }
+
+    #[test]
+    fn lane_mode_button_toggles_overlay_and_split() {
+        let (mut state, panel_id) = chart_state();
+        let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(400.0, 32.0));
+        let mut harness = Harness::builder()
+            .allow_missing_glyphs()
+            .build_ui(|ui| render_toolbar(ui, rect, &mut state, panel_id, 120.0));
+
+        harness.get_by_label("叠加").click();
+        harness.run();
+        drop(harness);
+        assert_eq!(state.chart.as_ref().unwrap().view.lanes, LaneMode::Split);
+
+        let mut harness = Harness::builder()
+            .allow_missing_glyphs()
+            .build_ui(|ui| render_toolbar(ui, rect, &mut state, panel_id, 120.0));
+        harness.get_by_label("分轨").click();
+        harness.run();
+        drop(harness);
+        assert_eq!(state.chart.as_ref().unwrap().view.lanes, LaneMode::Overlay);
+    }
+
+    #[test]
+    fn lod_y_coordinates_are_mapped_into_their_lane() {
+        assert_eq!(lane_y_ndc(0.25, 0.5, 1.0), 0.5);
+        assert_eq!(lane_y_ndc(0.25, 0.5, 0.0), -0.5);
+        assert_eq!(lane_y_ndc(0.25, 0.5, -2.0), -0.5);
     }
 }
