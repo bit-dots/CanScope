@@ -35,6 +35,8 @@ pub struct ChartViewState {
     pub x: XView,
     pub lanes: LaneMode,
     pub y: YOverride,
+    #[serde(default)]
+    pub primary_signal: Option<SeriesKey>,
     pub time_format: super::TimeFormat,
     #[serde(skip)]
     pub paused: bool,
@@ -52,6 +54,7 @@ impl Default for ChartViewState {
             x: XView::default(),
             lanes: LaneMode::Overlay,
             y: YOverride::default(),
+            primary_signal: None,
             time_format: super::TimeFormat::default(),
             paused: false,
             cursor: None,
@@ -294,12 +297,27 @@ mod tests {
         view.cursor = Some(12.0);
         view.measurements.push(3.0);
         view.revision = 9;
+        view.primary_signal = Some(SeriesKey {
+            bus_id: 0,
+            can_id: 1,
+            is_extended: false,
+            signal_name: "test".into(),
+        });
         let json = serde_json::to_string(&view).unwrap();
         let restored: ChartViewState = serde_json::from_str(&json).unwrap();
         assert!(!restored.paused);
         assert_eq!(restored.cursor, None);
         assert!(restored.measurements.is_empty());
         assert_eq!(restored.revision, 0);
+        assert_eq!(restored.primary_signal, view.primary_signal);
         assert_eq!(restored.x, view.x);
+
+        let mut legacy_json = serde_json::to_value(view).unwrap();
+        legacy_json
+            .as_object_mut()
+            .unwrap()
+            .remove("primary_signal");
+        let legacy: ChartViewState = serde_json::from_value(legacy_json).unwrap();
+        assert_eq!(legacy.primary_signal, None);
     }
 }

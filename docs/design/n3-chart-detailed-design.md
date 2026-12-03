@@ -96,6 +96,8 @@ pub struct ChartViewState {
     pub x: XView,
     pub lanes: LaneMode,
     pub y: YOverride,          // 每信号手动 Y 范围；空 = 自动
+    #[serde(default)]
+    pub primary_signal: Option<SeriesKey>, // 叠加模式主轴；空时回退到首个可见信号
     pub time_format: TimeFormat,
     #[serde(skip)]             // 暂停态只在当前会话有效
     pub paused: bool,          // 暂停与否的唯一状态源
@@ -140,6 +142,7 @@ impl Default for ChartViewState {
             x: XView::FollowLatest { span_secs: 60.0, padding_secs: 0.0 },
             lanes: LaneMode::Overlay,
             y: YOverride::default(),
+            primary_signal: None,
             time_format: TimeFormat::default(),
             cursor: None,
             measurements: Vec::new(),
@@ -151,7 +154,8 @@ impl Default for ChartViewState {
 
 - `XView::Manual` 同时承担「用户平移/缩放后的手动范围」与「暂停冻结」；`ChartViewState.paused` 是暂停状态的唯一真值源，workspace 只持有与之同步的 pin token。
 - `YOverride` 按信号存手动范围；缺省信号使用自动范围（由当前窗口数据计算）。分轨模式下同一结构按 lane 内信号生效。
-- `revision` 是**视图版本**：任何影响像素映射的变更（X 范围、Y 覆盖、分轨模式、可见集合）都 +1；仅影响标签的变更（时间格式）不 +1（不触发 GPU 重传）。
+- `primary_signal` 记录叠加模式的主轴信号；隐藏该信号时回退到首个可见信号。叠加图例与分轨 lane 标题均可选择主轴信号。
+- `revision` 是**视图版本**：任何影响像素映射的变更（X 范围、Y 覆盖、分轨模式、可见集合、主轴信号）都 +1；仅影响标签的变更（时间格式）不 +1（不触发 GPU 重传）。
 - **与 N2 的字段迁移**：N2 `ChartWindowState` 上的 `follow_span_secs`、`y_range` 折叠进 `view`（`XView::FollowLatest.span_secs`、`YOverride`）。
 
 ### 3.2 视图数学（纯函数，可单测）
@@ -281,7 +285,8 @@ pub fn pan_y(range: (f64, f64), delta_frac: f64) -> (f64, f64);
 ### 5.1 两种布局
 
 - **叠加（Overlay）**：单 lane。所有可见信号叠在同一绘图区，各自使用**独立 Y 比例尺**（归一化到 lane 高度）；Y 轴列只展示「主/选中」信号的轴（旧文档 D1 策略）。
-- **分轨（Split）**：每条可见信号一条独立 lane，各自独立 Y 比例尺与裁剪；Y 轴列每 lane 一列；lane 超出视口时滚动，**只计算/绘制与视口相交的 lane**。
+- **分轨（Split）**：每条可见信号一条独立 lane，各自独立 Y 比例尺与裁剪；Y 轴列每 lane 一列；lane 超出视口时可滚轮/拖动滚动条，**只查询、计算与绘制和视口相交的 lane**。
+- 叠加图例或分轨 lane 标题的点击会设置 `primary_signal`；叠加时只有该信号的 Y 轴刻度显示，分轨时每个 lane 均显示自己的刻度。
 
 ### 5.2 lane 布局（纯函数，`chart/layout.rs`）
 
@@ -298,18 +303,20 @@ pub struct LaneLayout {
     pub y_axis: (f32, f32, f32, f32),
     pub lanes: Vec<LaneRect>,         // 按可见顺序，与 scene.lanes 同序
     pub scroll_offset: f32,           // 分轨滚动
+    pub content_height: f32,
+    pub max_scroll: f32,
 }
 
 /// 只做几何计算，不感知数值；Y 范围由场景（§5.3）提供，二者按 index 对应。
 pub fn compute_lanes(
-    plot: (f32, f32, f32, f32),
+    area: (f32, f32, f32, f32),       // 含 Y 轴列的视口区域
     visible: &[SeriesKey],
     mode: LaneMode,
     scroll_offset: f32,
 ) -> LaneLayout;
 ```
 
-- 常量：`Y_AXIS_WIDTH = 56`、`LANE_GAP = 6`、`MIN_LANE_HEIGHT = 48`；
+- 常量：`Y_AXIS_WIDTH = 56`、`LANE_GAP = 6`、`MIN_LANE_HEIGHT = 48`；分轨溢出时轴列右侧 8px 用作滚动条。
 - `plot_rect` 扣除 Y 轴列宽；
 - 分轨时 `lane_height = max(MIN_LANE_HEIGHT, (plot_h - gaps) / visible_count)`，若总高超过视口则启用 `scroll_offset` 与裁剪。
 
@@ -320,12 +327,12 @@ pub struct ChartScene {
     pub x_range: (f64, f64),        // 绝对毫秒（沿用现状）
     pub plot_size: (f32, f32),
     pub lanes: Vec<LaneScene>,      // 数值分组；与 LaneLayout.lanes 同序
-    pub signals: Vec<ChartSignalRef>, // 主/选中（叠加轴列用）
     pub revision: u64,
     pub layout_revision: u64,
 }
 
 pub struct LaneScene {
+    pub key: SeriesKey,
     pub y_range: (f64, f64),        // lane 的 Y 范围（Split=信号范围；Overlay=主/自动）
     pub series: Vec<SeriesScene>,   // 每信号：自己的 y_range（叠加模式各自独立）
 }
@@ -333,6 +340,7 @@ pub struct LaneScene {
 pub struct SeriesScene {
     pub key: SeriesKey,
     pub color: [u8; 4],
+    pub auto_y_range: (f64, f64),
     pub y_range: (f64, f64),
     pub lod: Vec<LodPoint>,
     pub raw: Vec<Vec<(f64, f64)>>,
@@ -411,6 +419,7 @@ pub enum Command {
     PanY { panel: PanelId, key: SeriesKey, base_range: (f64, f64), delta_frac: f64 },
     ClearYOverride { panel: PanelId, key: Option<SeriesKey> },
     SetLaneMode { panel: PanelId, mode: LaneMode },
+    SetPrimarySignal { panel: PanelId, key: SeriesKey },
     SetCursor { panel: PanelId, time: Option<f64> },
     AddMeasurement { panel: PanelId, time: f64 },
     MoveMeasurement { panel: PanelId, index: usize, time: f64 },
@@ -465,9 +474,10 @@ pub fn format_axis_tick(seconds: f64, format: TimeFormat, ...) -> String; // "ni
 pub fn update(
     &mut self,
     view: &ChartViewState,          // 来自 app-core
-    latest: f64,
     plot_size: (f32, f32),
-    visible: &[SeriesKey],
+    visible: &[SeriesKey],          // Split 时仅包含与视口相交的 lane
+    latest: f64,
+    layout: &LaneLayout,
 ) -> Result<Arc<ChartScene>, QueryError>;
 ```
 
@@ -478,6 +488,7 @@ pub fn update(
 ### 10.2 场景生成
 
 - 依据 `LaneMode` 组织 lane **数据**（§5.3）：Overlay 单 lane、每信号独立 Y；Split 每信号一 lane；像素几何由 `chart/mod` 调 `compute_lanes`（§5.2）生成后按 index 配对；
+- Split 查询只传入当前 `LaneLayout.lanes` 的 key；暂停 pin 仍覆盖全部可见信号，避免滚动后已缓存数据被淘汰；
 - 自动 Y：按窗口结果计算每信号 min/max（手动覆盖优先）；
 - 归一化为 `LaneScene/SeriesScene`，写入复用缓冲；
 - 设置 `revision`（内容变化）与 `layout_revision`（像素变化）。
@@ -492,7 +503,7 @@ pub fn update(
 ## 11. 持久化
 
 - `ui-layout.json` schema 升级到 **v2**（`UI_LAYOUT_VERSION = 2`）：
-  - 图表面板持久化（单面板）：`signals`、`visible`、`view.x`（仅 `FollowLatest` 的 span/padding 或 `Manual` 范围）、`lanes`、`y`（手动覆盖）、`time_format`；
+  - 图表面板持久化（单面板）：`signals`、`visible`、`view.x`（仅 `FollowLatest` 的 span/padding 或 `Manual` 范围）、`lanes`、`y`（手动覆盖）、`primary_signal`、`time_format`；
   - **不持久化**：暂停状态、pin、测量游标、光标、曲线数据（会话数据）。
 - v1 → v2：加载 v1 时用默认 `ChartViewState` 迁移（接受重置，沿用 D5 决策）；
 - 原子写与加载失败回退沿用 N2 `config.rs`。

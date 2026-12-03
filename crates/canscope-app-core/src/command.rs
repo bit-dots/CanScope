@@ -70,6 +70,10 @@ pub enum Command {
         panel: PanelId,
         mode: LaneMode,
     },
+    SetPrimarySignal {
+        panel: PanelId,
+        key: SeriesKey,
+    },
     SetCursor {
         panel: PanelId,
         time: Option<f64>,
