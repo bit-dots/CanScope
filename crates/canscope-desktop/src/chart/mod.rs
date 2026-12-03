@@ -74,17 +74,17 @@ pub fn render(
     };
 
     let mapping_revision = view.revision;
-    handle_view_input(
+    handle_view_input(ViewInputContext {
         ui,
         state,
         panel_id,
         latest,
-        plot_rect,
-        &plot_response,
-        &y_axis_response,
-        &scene,
-        visible.first(),
-    );
+        plot: plot_rect,
+        plot_response: &plot_response,
+        y_axis_response: &y_axis_response,
+        scene: &scene,
+        y_key: visible.first(),
+    });
 
     if let Some((updated_view, updated_visible, _)) = chart_snapshot(state) {
         client.sync_pause_pin(&updated_view, &updated_visible, latest);
@@ -322,17 +322,30 @@ fn next_time_format(format: TimeFormat) -> TimeFormat {
     }
 }
 
-fn handle_view_input(
-    ui: &Ui,
-    state: &mut AppState,
+struct ViewInputContext<'a> {
+    ui: &'a Ui,
+    state: &'a mut AppState,
     panel_id: PanelId,
     latest: f64,
     plot: Rect,
-    plot_response: &egui::Response,
-    y_axis_response: &egui::Response,
-    scene: &crate::chart::scene::ChartScene,
-    y_key: Option<&canscope_chartdata::SeriesKey>,
-) {
+    plot_response: &'a egui::Response,
+    y_axis_response: &'a egui::Response,
+    scene: &'a crate::chart::scene::ChartScene,
+    y_key: Option<&'a canscope_chartdata::SeriesKey>,
+}
+
+fn handle_view_input(context: ViewInputContext<'_>) {
+    let ViewInputContext {
+        ui,
+        state,
+        panel_id,
+        latest,
+        plot,
+        plot_response,
+        y_axis_response,
+        scene,
+        y_key,
+    } = context;
     if plot_response.double_clicked() {
         state.apply(Command::SetFollowLatest {
             panel: panel_id,
@@ -419,11 +432,13 @@ fn update_cursor(
     snap_key: Option<&canscope_chartdata::SeriesKey>,
 ) {
     let time = if response.hovered() {
-        response.hover_pos().and_then(|pointer| {
+        response.hover_pos().map(|pointer| {
             let range_secs = (x_range_ms.0 / 1000.0, x_range_ms.1 / 1000.0);
             let fraction = ((pointer.x - plot.left()) / plot.width()).clamp(0.0, 1.0) as f64;
             let time = range_secs.0 + (range_secs.1 - range_secs.0) * fraction;
-            snap_key.and_then(|key| client.read_at(key, time).map(|sample| sample.timestamp))
+            snap_key
+                .and_then(|key| client.read_at(key, time).map(|sample| sample.timestamp))
+                .unwrap_or(time)
         })
     } else {
         None
@@ -496,7 +511,7 @@ fn paint_cursor(
     let text_height = lines.len() as f32 * 16.0;
     let background = Rect::from_min_size(
         plot.left_top() + egui::vec2(8.0, 8.0),
-        egui::vec2(210.0, text_height + 8.0),
+        egui::vec2((plot.width() - 16.0).clamp(0.0, 210.0), text_height + 8.0),
     );
     painter.rect_filled(background, 3.0, Color32::from_black_alpha(190));
     painter.text(
@@ -523,7 +538,10 @@ fn paint_query_error(ui: &mut Ui, rect: Rect, plot_rect: Rect) {
 mod tests {
     use super::*;
     use canscope_app_core::{PanelKind, XView};
+    use canscope_chartdata::{ChartDataStore, MemoryBudget, Precision, SeriesKey, SeriesMeta};
     use egui_kittest::{Harness, kittest::Queryable};
+    use parking_lot::RwLock;
+    use std::sync::Arc;
 
     fn chart_state() -> (AppState, PanelId) {
         let mut state = AppState::default();
@@ -548,7 +566,12 @@ mod tests {
         }
     }
 
-    fn show_view_input(ui: &Ui, state: &mut AppState, panel_id: PanelId) {
+    fn show_view_input(
+        ui: &Ui,
+        state: &mut AppState,
+        panel_id: PanelId,
+        y_key: Option<&SeriesKey>,
+    ) {
         let plot = Rect::from_min_size(Pos2::ZERO, egui::vec2(200.0, 100.0));
         let y_axis = Rect::from_min_size(Pos2::new(200.0, 0.0), egui::vec2(48.0, 100.0));
         let plot_response = ui.interact(
@@ -557,17 +580,70 @@ mod tests {
             Sense::click_and_drag(),
         );
         let y_response = ui.interact(y_axis, ui.scope_id().with("test-y-axis"), Sense::drag());
-        handle_view_input(
+        handle_view_input(ViewInputContext {
             ui,
             state,
             panel_id,
-            120.0,
+            latest: 120.0,
             plot,
-            &plot_response,
-            &y_response,
-            &input_scene(),
-            None,
+            plot_response: &plot_response,
+            y_axis_response: &y_response,
+            scene: &input_scene(),
+            y_key,
+        });
+    }
+
+    fn show_cursor_input(
+        ui: &Ui,
+        state: &mut AppState,
+        client: &ChartDataClient,
+        panel_id: PanelId,
+        snap_key: Option<&SeriesKey>,
+    ) {
+        let plot = Rect::from_min_size(Pos2::ZERO, egui::vec2(200.0, 100.0));
+        let response = ui.interact(
+            plot,
+            ui.scope_id().with("test-cursor-plot"),
+            Sense::click_and_drag(),
         );
+        update_cursor(
+            state,
+            client,
+            panel_id,
+            plot,
+            &response,
+            (60_000.0, 120_000.0),
+            snap_key,
+        );
+    }
+
+    fn chart_client_with_sample() -> (ChartDataClient, SeriesKey) {
+        let store = Arc::new(RwLock::new(ChartDataStore::new(MemoryBudget::with_limit(
+            1024 * 1024,
+        ))));
+        let key = SeriesKey {
+            bus_id: 0,
+            can_id: 1,
+            is_extended: false,
+            signal_name: "test".into(),
+        };
+        store
+            .write()
+            .register(
+                key.clone(),
+                SeriesMeta {
+                    unit: "V".into(),
+                    physical_min: None,
+                    physical_max: None,
+                    precision: Precision::F32,
+                },
+            )
+            .unwrap();
+        store
+            .write()
+            .append_batch(&[(key.clone(), vec![(91.0, 2.0f32)])])
+            .unwrap();
+        (ChartDataClient::new(store, Vec::new(), None), key)
     }
 
     #[test]
@@ -575,7 +651,7 @@ mod tests {
         let (mut state, panel_id) = chart_state();
         let mut harness = Harness::builder()
             .allow_missing_glyphs()
-            .build_ui(|ui| show_view_input(ui, &mut state, panel_id));
+            .build_ui(|ui| show_view_input(ui, &mut state, panel_id, None));
 
         harness.hover_at(Pos2::new(100.0, 50.0));
         harness.run();
@@ -599,7 +675,7 @@ mod tests {
         let (mut state, panel_id) = chart_state();
         let mut harness = Harness::builder()
             .allow_missing_glyphs()
-            .build_ui(|ui| show_view_input(ui, &mut state, panel_id));
+            .build_ui(|ui| show_view_input(ui, &mut state, panel_id, None));
         let start = Pos2::new(100.0, 50.0);
         let end = Pos2::new(80.0, 50.0);
 
@@ -616,6 +692,113 @@ mod tests {
         let view = &state.chart.as_ref().unwrap().view;
         assert!(matches!(view.x, XView::Manual { .. }));
         assert!(view.x_range(120.0).0 > 60.0);
+    }
+
+    #[test]
+    fn y_axis_wheel_zoom_creates_an_override() {
+        let (mut state, panel_id) = chart_state();
+        let key = SeriesKey {
+            bus_id: 0,
+            can_id: 1,
+            is_extended: false,
+            signal_name: "test".into(),
+        };
+        let mut harness = Harness::builder()
+            .allow_missing_glyphs()
+            .build_ui(|ui| show_view_input(ui, &mut state, panel_id, Some(&key)));
+
+        harness.hover_at(Pos2::new(220.0, 50.0));
+        harness.run();
+        harness.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, 60.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+            modifiers: egui::Modifiers::NONE,
+        });
+        harness.run();
+        drop(harness);
+
+        let range = state
+            .chart
+            .as_ref()
+            .unwrap()
+            .view
+            .y
+            .0
+            .get(&key)
+            .copied()
+            .unwrap();
+        assert!(range.1 - range.0 < 10.0);
+    }
+
+    #[test]
+    fn y_axis_drag_moves_the_override_with_pointer_direction() {
+        let (mut state, panel_id) = chart_state();
+        let key = SeriesKey {
+            bus_id: 0,
+            can_id: 1,
+            is_extended: false,
+            signal_name: "test".into(),
+        };
+        let mut harness = Harness::builder()
+            .allow_missing_glyphs()
+            .build_ui(|ui| show_view_input(ui, &mut state, panel_id, Some(&key)));
+        let start = Pos2::new(220.0, 50.0);
+        let end = Pos2::new(220.0, 70.0);
+
+        harness.hover_at(start);
+        harness.run();
+        harness.drag_at(start);
+        harness.run();
+        harness.hover_at(end);
+        harness.run();
+        harness.drop_at(end);
+        harness.run();
+        drop(harness);
+
+        let range = state
+            .chart
+            .as_ref()
+            .unwrap()
+            .view
+            .y
+            .0
+            .get(&key)
+            .copied()
+            .unwrap();
+        assert!(range.0 > 0.0 && range.1 > 10.0);
+    }
+
+    #[test]
+    fn cursor_hover_snaps_to_nearest_sample_time() {
+        let (mut state, panel_id) = chart_state();
+        let (client, key) = chart_client_with_sample();
+        state.chart.as_mut().unwrap().visible.insert(key.clone());
+        let mut harness = Harness::builder()
+            .allow_missing_glyphs()
+            .build_ui(|ui| show_cursor_input(ui, &mut state, &client, panel_id, Some(&key)));
+
+        harness.hover_at(Pos2::new(100.0, 50.0));
+        harness.run();
+        drop(harness);
+
+        assert_eq!(state.chart.as_ref().unwrap().view.cursor, Some(91.0));
+    }
+
+    #[test]
+    fn cursor_hover_keeps_time_without_visible_signal() {
+        let (mut state, panel_id) = chart_state();
+        let (client, _) = chart_client_with_sample();
+        let mut harness = Harness::builder()
+            .allow_missing_glyphs()
+            .build_ui(|ui| show_cursor_input(ui, &mut state, &client, panel_id, None));
+
+        harness.hover_at(Pos2::new(100.0, 50.0));
+        harness.run();
+        drop(harness);
+
+        assert_eq!(state.chart.as_ref().unwrap().view.cursor, Some(90.0));
     }
 
     #[test]
