@@ -67,6 +67,9 @@ impl CanScopeApp {
         theme::apply_theme(&cc.egui_ctx);
         cc.egui_ctx.set_fonts(fonts::load_font_definitions());
         let mut state = AppState::default();
+        if let Some(settings) = config::load_settings() {
+            state.settings = settings;
+        }
         if let Some(layout) = config::load_layout() {
             state.ui = layout.sidebar;
             state.panels = layout.panels;
@@ -283,6 +286,10 @@ impl App for CanScopeApp {
             latest,
             self.target_format,
         ));
+        if self.frame_table_state.clear_requested {
+            self.session.clear_frame_log();
+            self.frame_table_state.clear_requested = false;
+        }
         self.dispatch_events(events);
         if let Some(bench) = &mut self.bench {
             bench.record_frame(frame_started.elapsed());
@@ -302,6 +309,9 @@ impl App for CanScopeApp {
         };
         if !config::save_layout(&layout) {
             tracing::warn!("failed to save UI layout");
+        }
+        if !config::save_settings(&self.state.settings) {
+            tracing::warn!("failed to save application settings");
         }
     }
 }

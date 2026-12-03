@@ -235,40 +235,40 @@ pub trait FrameRows {
 - 常量沿用 legacy：`ROW_HEIGHT = 28`、`PAGE_SIZE = 512`、`OVERSCAN ≈ 20`；固定行高使虚拟化简单。
 - **PlaybackLog**：播放/步进时追加的最近帧（默认上限如 200k 行，超出丢弃最旧），保持 `frameOffset`/淘汰计数不变量；自动滚动到末尾（用户滚离底部则停止跟随）。
 - **SourceQuery**：激活过滤/搜索时通过 SQLite 分页；计数与分页读取可分开调用，避免仅取一页时构造并丢弃结果行。读取可见页时合并页首前项时间查询（同一源文件内）；`OFFSET` 大偏移的线性代价作为已知风险（§14）。后端页大小通常 ≤512（带 `playback_time` 时放宽到 4096）。`FrameFilter.channel` 表示逻辑通道；查询每个文件时，必须按该文件的 channel mapping 转为源 `bus_id` 集合后过滤，不能直接比较源通道号与逻辑通道号。
-- `row()` 维护 1~2 页缓存；可见行绘制只读当前页缓存，滚动翻页先登记页请求，下一次 UI 更新在行绘制前读取并更新缓存；total 与页缓存分离，翻页不丢失总数。
-- 展开帧信号子行：在 `row()` 层把一帧展开为「帧行 + 若干信号子行」，行高不同时需按展开集合计算视图总行数；选中锚点跨页/跨展开时保持稳定 id。
+- `row()` 维护 1~2 页缓存；可见行绘制只读当前页缓存，滚动翻页先登记页请求，下一次 UI 更新在行绘制前读取并更新缓存；total 与页缓存分离，翻页不丢失总数。当前分页查询仍在 UI 线程执行，首次名称过滤的计数扫描可能阻塞；后台查询尚未实现。
+- 展开帧信号子行：在视图行映射中把一帧展开为「帧行 + 若干信号子行」，统一固定行高；选择与滚动索引按帧视图行映射，不按扁平行号保存。
 
 ### 6.2 虚拟化、列与显示
 
-- `egui_extras::TableBuilder` + `body.rows(...)`，只格式化可见行；行高 28。
-- 列：时间、通道、ID、名称、类型（CAN/FD/BRS）、方向（RX/TX）、DLC、数据(Hex)、信号值；列宽可拖拽、可见性可配置（`AppSettings.frame_columns`），持久化到 `settings.json`（替代 localStorage）。
+- `egui::ScrollArea::show_rows`，只格式化可见帧/信号行；行高 28。使用横向滚动承载可调宽度列与最多 64 个数据字节。
+- 列：时间、通道、ID、名称、类型（CAN/FD/BRS）、方向（RX/TX）、DLC、数据(Hex)、信号值；列宽可拖拽、可见性可配置，二者持久化到 `settings.json`。
 - **不支持列排序**（legacy 也没有；只加载分页窗口，排序必须由后端索引/查询支持，列为 N4 之后可选增强）。
 - 等宽字体（JetBrains Mono）、tabular numerals；时间列三种格式：
   - `absolute`：文件 `startTime + timestampOrigin + playStartOffset + (ts - startOffset)`，输出完整日期时间；无起始时间则 `HH:MM:SS.mmm`；
   - `relative-to-start`：`ts - timeOrigin`；
   - `relative-to-prev`：后端 `relative_time` 或相邻帧差。
-- 选择：单选 / Ctrl 追加 / Shift 连选；属性面板（信号值树 + Hex/ASCII 字节视图，字节可高亮）。
+- 选择：单选 / Ctrl（macOS 为 Cmd）追加 / Shift 连选；属性窗口显示信号值树与 Hex/ASCII 字节视图。
 - **表格「暂停」= 冻结当前显示快照**（复制视图状态），**不是**回放引擎暂停；与回放面板的暂停/停止是两回事。
-- 变化字节高亮：维护 `prev_data: HashMap<(bus,id), [u8;64]>`，新追加帧与同 ID 上一帧逐字节比较，差异字节闪烁（egui 自绘背景/动画），仅非暂停且追加时触发。
+- 变化字节高亮：维护 `prev_data: HashMap<(bus,id), [u8;64]>`，新追加帧与同 ID 上一帧逐字节比较，差异字节短暂闪烁（egui 自绘背景/动画）；暂停快照不继续更新高亮状态。
 
 ### 6.3 过滤 / 搜索
 
 - `FrameFilter`（app-core）：时间、通道、CAN ID（hex/dec）、帧类型、方向、DLC、数据 hex、名称；`matches_frame_filter` 由 legacy `matches_frame_table_filter` 平移并单测。
 - **双路径**（必须对齐规则）：
-  - 前端「trace/暂停」态：对**已加载帧**同步过滤；
-  - 非 trace 态：过滤变化 **200ms 防抖** 后重置滚动/选择，走 `SourceQuery` 第 0 页。当前 SourceQuery 入口已防抖；本地 PlaybackLog 路径和快照暂停语义仍需补齐。
+  - 表格暂停态：冻结 `FrameLog` 快照并对快照同步过滤；
+  - 非暂停态：过滤变化 **200ms 防抖** 后走 `SourceQuery` 第 0 页；清除过滤回到 `PlaybackLog`。
 - 匹配规则：时间/通道/ID/数据/名称大小写不敏感；类型/方向/DLC 精确；数据去空格比较；CAN ID 同时支持 `0x` 十六进制与十进制前缀。
 - **搜索范围是已加载帧**（legacy）；若原生要「全文件搜索」，需新增后端查询接口，不能假设 legacy 行为。
 - SourceQuery 的通道过滤使用源通道空间，必须先依据当前文件的 channel mapping 将逻辑通道展开成源通道集合。
 - 通道标签统一为 `CAN N`（legacy 前端按 busType 显示 LIN/FR/ETH、后端只认 `can N`，存在不一致，N4 以 `CAN N` 为准）。
-- 工具栏：查找（内联搜索、大小写/全字开关、上下结果导航）、暂停、时间格式、列设置、清空（2 秒内二次确认）。
+- 工具栏：查找（已加载帧范围、大小写/全字开关、上下结果导航）、表格暂停、自动跟随、变化高亮、时间格式、CAN ID 前缀、列设置、清空（2 秒内二次确认）。
 - 过滤激活 → `RowSource::SourceQuery`；清除 → 回到 `PlaybackLog`。
 
 ### 6.4 右键菜单 / 属性
 
 - 复制行 / CAN ID / Hex / Binary / 信号值（egui 剪贴板）。
 - 「添加到曲线」（加入图表信号集合）、「按此 CAN ID 过滤」（写 `FrameFilter.can_id`）、「查看报文属性」。
-- 信号值子列：DBC 加载后按帧解码展示；详情面板展示信号值树与 Hex。
+- 信号值列按帧解码；可展开信号子行。属性窗口展示信号值树与 Hex/ASCII。
 
 ### 6.5 空状态
 
@@ -394,7 +394,7 @@ pub struct ProjectConfig {
 ## 10. 设置（`app-core::settings`）
 
 - `config_dir/settings.json`（单文件，替代 legacy 多个 localStorage 键）：
-  - **帧表**：`visible_columns`（含顺序）、`time_format`、`can_id_format`（no-prefix/0x）、`auto_scroll`、`monitor_refresh_rate`（1–30Hz）、`highlight_changes`；
+  - **帧表**：`visible_columns`（含顺序）、`column_widths`、`time_format`、`can_id_format`（no-prefix/0x）、`auto_scroll`、`monitor_refresh_rate`（1–30Hz）、`highlight_changes`；
   - **图表显示**：`time_format`（relative-seconds/relative-days/absolute）、`view_mode`（overlay/stacked）、`grid_enabled`、`sample_markers`、`snap_to_samples`、`y_auto_fit`、`y_axis_viewport_width`——**随工程保存**（`.canscope` 可选 `chart_view`，D-N4-6 已定），`settings.json` 仅存新工程默认值；分轨=`stacked` 映射到 N3 `LaneMode`；
   - **缓存/测量**：自动内存上限（可用内存 90%）或自定义 MB；满额策略 `evict-oldest | clear-all | stop-measurement`；
   - **运行日志**：最大显示行数、时间格式、等级多选、写文件开关/路径；

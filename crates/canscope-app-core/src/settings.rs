@@ -19,6 +19,7 @@ pub enum FrameColumn {
 #[serde(default, rename_all = "camelCase")]
 pub struct FrameSettings {
     pub visible_columns: Vec<FrameColumn>,
+    pub column_widths: Vec<f32>,
     pub time_format: crate::FrameTimeFormat,
     pub can_id_format: String,
     pub auto_scroll: bool,
@@ -40,6 +41,7 @@ impl Default for FrameSettings {
                 FrameColumn::Data,
                 FrameColumn::Signals,
             ],
+            column_widths: vec![132.0, 76.0, 92.0, 132.0, 72.0, 72.0, 48.0, 210.0, 160.0],
             time_format: crate::FrameTimeFormat::default(),
             can_id_format: "0x".into(),
             auto_scroll: true,
@@ -115,6 +117,7 @@ mod tests {
     fn missing_settings_fields_use_defaults() {
         let settings = AppSettings::from_json("{}").unwrap();
         assert_eq!(settings.frame.monitor_refresh_rate, 10);
+        assert_eq!(settings.frame.column_widths.len(), 9);
         assert_eq!(
             settings.frame.time_format,
             crate::FrameTimeFormat::RelativeToStart
@@ -131,5 +134,19 @@ mod tests {
             settings.frame.time_format,
             crate::FrameTimeFormat::RelativeToPrev
         );
+    }
+
+    #[test]
+    fn frame_column_settings_round_trip() {
+        let mut settings = AppSettings::default();
+        settings.frame.visible_columns = vec![FrameColumn::CanId, FrameColumn::Data];
+        settings.frame.column_widths[2] = 144.0;
+        let json = settings.to_json().unwrap();
+        let restored = AppSettings::from_json(&json).unwrap();
+        assert_eq!(
+            restored.frame.visible_columns,
+            settings.frame.visible_columns
+        );
+        assert_eq!(restored.frame.column_widths[2], 144.0);
     }
 }
