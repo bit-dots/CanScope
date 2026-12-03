@@ -316,6 +316,7 @@ mod tests {
         metrics.record_prepare(Duration::from_micros(500));
         metrics.record_paint(Duration::from_micros(250));
         metrics.record_query(Duration::from_micros(500));
+        metrics.record_gpu_resource_changes(false, false, true);
         metrics.record_interactive_x_range_change();
 
         let report = metrics.report(1, config);
@@ -326,6 +327,7 @@ mod tests {
         assert_eq!(report["query"]["count"], 1);
         assert_eq!(report["query"]["total_ms"], 0.5);
         assert_eq!(report["gpu_resources"]["pipeline_builds"], 0);
+        assert_eq!(report["gpu_resources"]["instance_buffer_writes"], 1);
         assert_eq!(report["interactive_x_range_changes"], 1);
         assert_eq!(report["exit_code"], 0);
     }
