@@ -113,6 +113,7 @@ canscope-desktop
 ### 3.2 线程与状态
 
 - **UI 线程 owning 全部应用状态**；不做跨线程共享 `AppState`。
+- **命令桥接**：UI 通过 `AppState::apply` 产生的 `PlaybackCommandRequested` / `DbcCommandRequested` 事件，由 desktop 的单一 dispatcher 转发到 `SessionRuntime`/`PlaybackDriver`；命令成功后再同步 session snapshot。工程变更也必须更新 driver 的 `SessionState.project`，不能只改 `AppState`。
 - **索引/加载放后台**：`AscReader::open_with_cache_and_progress` 在 worker 线程执行，经 `mpsc` 回传进度（替换 legacy `frame-index-progress` 事件）；完成后再构建 `PlaylistEngine`。
 - **回放不另起线程**：`PlaybackEngine` 基于 wall clock，UI 每帧 `PlaybackDriver::tick(now)` 调用 `next_batch_timed`，按帧率追赶（§5）。解码与 `chartdata` 写入默认在 UI 线程，N4 基准若超预算再下沉到 worker。
 - 请求重绘：播放中每帧 `ctx.request_repaint()`；空闲时按需。
@@ -152,6 +153,7 @@ pub trait FrameSource: Send {
 ```
 
 - `AscSource` 包装 `AscReader`，构造时传入 `cache_dir`（`directories` 的 cache 目录）与进度回调。
+- `AscReader` 将支持的 ASC `date` 头标准化为 ISO-8601 `StreamMetadata.start_time`（含 `T` 分隔符）；回放驱动据此提取时分秒作为 `time_origin`。
 - 播放列表由 `PlaylistEngine<AscReader>` 持有；`FrameSource` 用于报文表的显式查询（`playlist` 的每个启用条目各一个）。
 - 通道映射：`logical_bus_id(source_bus, mapping)`（复用 legacy 语义：仅显式映射的源通道重编号，不过滤报文）。
 
@@ -232,7 +234,7 @@ pub trait FrameRows {
 
 - 常量沿用 legacy：`ROW_HEIGHT = 28`、`PAGE_SIZE = 512`、`OVERSCAN ≈ 20`；固定行高使虚拟化简单。
 - **PlaybackLog**：播放/步进时追加的最近帧（默认上限如 200k 行，超出丢弃最旧），保持 `frameOffset`/淘汰计数不变量；自动滚动到末尾（用户滚离底部则停止跟随）。
-- **SourceQuery**：激活过滤/搜索时 `AscReader::query_page(offset, PAGE_SIZE, &filter)` 分页；`OFFSET` 大偏移的线性代价作为已知风险（§14）。后端页大小通常 ≤512（带 `playback_time` 时放宽到 4096）。
+- **SourceQuery**：激活过滤/搜索时 `AscReader::query_page(offset, PAGE_SIZE, &filter)` 分页；`OFFSET` 大偏移的线性代价作为已知风险（§14）。后端页大小通常 ≤512（带 `playback_time` 时放宽到 4096）。`FrameFilter.channel` 表示逻辑通道；查询每个文件时，必须按该文件的 channel mapping 转为源 `bus_id` 集合后过滤，不能直接比较源通道号与逻辑通道号。
 - `row()` 维护 1~2 页缓存；`TableBuilder` 顺序请求可见行，翻页时每帧最多取页一次。
 - 展开帧信号子行：在 `row()` 层把一帧展开为「帧行 + 若干信号子行」，行高不同时需按展开集合计算视图总行数；选中锚点跨页/跨展开时保持稳定 id。
 
@@ -242,7 +244,7 @@ pub trait FrameRows {
 - 列：时间、通道、ID、名称、类型（CAN/FD/BRS）、方向（RX/TX）、DLC、数据(Hex)、信号值；列宽可拖拽、可见性可配置（`AppSettings.frame_columns`），持久化到 `settings.json`（替代 localStorage）。
 - **不支持列排序**（legacy 也没有；只加载分页窗口，排序必须由后端索引/查询支持，列为 N4 之后可选增强）。
 - 等宽字体（JetBrains Mono）、tabular numerals；时间列三种格式：
-  - `absolute`：文件 `startTime + timestampOrigin + playStartOffset + (ts - startOffset)`，无起始时间则 `HH:MM:SS.mmm`；
+  - `absolute`：文件 `startTime + timestampOrigin + playStartOffset + (ts - startOffset)`，输出完整日期时间；无起始时间则 `HH:MM:SS.mmm`；
   - `relative-to-start`：`ts - timeOrigin`；
   - `relative-to-prev`：后端 `relative_time` 或相邻帧差。
 - 选择：单选 / Ctrl 追加 / Shift 连选；属性面板（信号值树 + Hex/ASCII 字节视图，字节可高亮）。
@@ -257,6 +259,7 @@ pub trait FrameRows {
   - 非 trace 态：过滤变化 **200ms 防抖** 后重置滚动/选择，走 `SourceQuery` 第 0 页。
 - 匹配规则：时间/通道/ID/数据/名称大小写不敏感；类型/方向/DLC 精确；数据去空格比较；CAN ID 同时支持 `0x` 十六进制与十进制前缀。
 - **搜索范围是已加载帧**（legacy）；若原生要「全文件搜索」，需新增后端查询接口，不能假设 legacy 行为。
+- SourceQuery 的通道过滤使用源通道空间，必须先依据当前文件的 channel mapping 将逻辑通道展开成源通道集合。
 - 通道标签统一为 `CAN N`（legacy 前端按 busType 显示 LIN/FR/ETH、后端只认 `can N`，存在不一致，N4 以 `CAN N` 为准）。
 - 工具栏：查找（内联搜索、大小写/全字开关、上下结果导航）、暂停、时间格式、列设置、清空（2 秒内二次确认）。
 - 过滤激活 → `RowSource::SourceQuery`；清除 → 回到 `PlaybackLog`。
@@ -286,6 +289,7 @@ pub trait FrameRows {
 
 - 播放/暂停/停止、步进前后（播放中禁用步进）、倍速下拉（0.1/0.25/0.5/0.75/1/1.5/2/4/8/16/32）、循环勾选、播放模式（continuous/single）与循环范围（all/single）。
 - 与 Ribbon 快捷按钮共享同一 app-core 命令；快捷键 Space 播放/暂停、Esc 停止，**仅在面板/窗口焦点内生效，输入控件聚焦时不拦截**。
+- 命令模型需覆盖 `SetPlaybackMode`、`SetLoopScope`、播放列表增删/排序/区间 offset 与通道映射；UI 命令必须经 §3.2 的 dispatcher 实际应用到 driver，不能只发出无人消费的 Event。
 - 回放设置（模式/循环范围）应用后调用引擎 setter；配置类操作要求 Stopped。
 - 播放面板设置另含「随工程保存播放列表」开关（默认开，见 D-N4-1）。
 
@@ -398,6 +402,7 @@ pub struct ProjectConfig {
 - **缓存策略落地**：
   - 图表：`chartdata.set_budget(bytes)` 控制原始/LOD 上限（N1 淘汰）；
   - 报文表：`FrameLog` 行数/字节上限；`clear-all` 时清空 `FrameLog` 与 chartdata；`stop-measurement` 暂停回放并保留现有缓存（与 legacy 一致）。
+- N4a 的 `SessionRuntime` 暂以 512MB 固定内存预算启动；N4d 必须把 `CacheSettings.memory_limit_mb/full_policy` 接到 `MemoryBudget`、`FrameLog` 和测量动作。
 - 加载失败回退默认；D5：不迁移 WebView 设置（可选提供 legacy 导出 JSON 导入）。
 - 设置页（`ui/dialogs/settings.rs`）分「测量/缓存」「日志」「显示」几节编辑，即时或「应用」保存。
 
@@ -408,6 +413,7 @@ pub struct ProjectConfig {
 - 内容：品牌区、新建工程、打开工程、最近工程列表（点击/移除，显示「刚刚/N 分钟前/N 小时前/N 天前」或本地日期）、设置入口、错误提示。
 - 快捷键提示按平台显示 `⌘`（macOS）或 `Ctrl`（其他）。
 - 行为（D-N4-3 已定）：默认启动显示；若通过命令行参数或拖放给定文件/工程则直接加载；提供「启动时恢复上次工程」设置（默认关）。
+- N4a 命令行 trace 路径目前为 demo 行为（绑定所有已载入 DBC 到 bus 0、全选其信号并自动播放）；N4b 改为加载后等待用户播放，并由用户按逻辑通道选择信号。
 - 与主界面切换：`AppShell` 增加 `Screen::{Welcome, Workspace}` 状态；工程打开后进入 Workspace，关闭工程回到 Welcome。
 
 ---
@@ -489,9 +495,9 @@ pub struct ProjectConfig {
 | 工作包 | 内容 | 验收 |
 |---|---|---|
 | N4a | `app-core` 会话/数据源/回放驱动/DBC 注册表/工程/设置模型；替换合成源（保留 bench 开关）；单测 | app-core 单测通过；可加载 ASC 并解码写 chartdata |
-| N4b | 回放面板（播放列表/控制/时间轴）+ 报文表（虚拟滚动/列/过滤/搜索/高亮）+ Ribbon 回放接线；执行回放 tick 基准 | 10 万行滚动达标；回放语义符合 PRD；记录稀疏/全量选信号下的 tick p95，并依据帧预算决定是否优化 |
-| N4c | DBC/通道资源管理 + 信号树 + 添加到曲线 + 图表数据回填策略 | 通道/DBC 配置生效；曲线随回放绘制 |
-| N4d | 工程/设置对话框 + 启动页 + rfd/拖放 + 持久化/最近工程 + bench/验收调优 | 工程往返、启动页、设置、性能达标 |
+| N4b | 回放面板（播放列表/控制/时间轴）+ 报文表（虚拟滚动/列/过滤/搜索/高亮）+ Ribbon 回放接线；SourceQuery 通道映射、命令桥接、真实回放 tick 基准 | 10 万行滚动达标；回放语义符合 PRD；加载后等待用户播放；记录稀疏/全量选信号下的 tick p95，并依据帧预算决定是否优化；绝对时间显示完整日期 |
+| N4c | DBC/通道资源管理 + 信号树 + 添加到曲线 + 图表数据回填策略 | AddSignalDialog 仅展示已启用且绑定的 DBC 信号；DBC 移除命令生效；通道配置生效、曲线随回放绘制 |
+| N4d | 工程/设置对话框 + 启动页 + rfd/拖放 + 持久化/最近工程 + bench/验收调优 | 工程往返、启动页、设置与缓存策略生效、性能达标；按基准结果评估 snapshot 惰性生成/按 revision 同步 |
 
 > **N4a 实施状态：已完成。** 普通桌面启动支持通过命令行加载 ASC/CSV 与 DBC，索引在后台执行，回放解码样本写入 chartdata；合成数据仅用于 `--bench`。当前启动路径将 DBC 绑定到逻辑通道 0，工程打开/保存及回放控制 UI 留待 N4b–N4d。
 
@@ -511,6 +517,7 @@ pub struct ProjectConfig {
 | R6 | 图表信号历史回填 | 先标注「自加入起有数据」（方案 A）；必要时再做回填 |
 | R7 | 报文表三套索引（绝对/视图/扁平行）与淘汰 offset 不变量 | 建立 `FrameTableView` 单一映射，UI 只读；单测覆盖页边界/展开/淘汰 |
 | R8 | 过滤规则前后端不一致（通道标签、大小写、0x/十进制） | 匹配逻辑收敛到 `app-core::frames`，UI 与查询共用同一函数；通道统一 `CAN N` |
+| R9 | 每帧生成 session snapshot 会克隆整个 ProjectConfig | N4d 基准量化工程规模与 snapshot 成本；若占用明显，再按 revision 惰性生成或同步变化字段 |
 | D-N4-1 | 工程是否持久化播放列表 | **已定**：默认持久化（可选 `playlist` 字段）；播放面板设置提供「随工程保存播放列表」开关（默认开），关闭后仅会话内有效 |
 | D-N4-2 | 解码/回填范围 | **已定**：只将图表信号集合写入 chartdata；现阶段 `decode_frame` 仍会先解码匹配报文内的全部信号，N4b 基准测量后再决定是否按需解码/缓存；N4 不做自动回填，信号加入后曲线从加入时刻开始，UI 标注；后续可选「从会话起点重建」 |
 | D-N4-3 | 启动页显示策略 | **已定**：默认显示启动页；提供「启动时恢复上次工程」设置（默认关）；命令行/拖放直接加载 |

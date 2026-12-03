@@ -264,7 +264,7 @@ mod tests {
         let cache_dir = test_dir.join("cache");
         fs::write(
             &asc_path,
-            "date Wed Dec 31 00:00:00 2025\nbase hex  timestamps absolute\ninternal events logged\nBegin Triggerblock Wed Dec 31 00:00:00 2025\n   0.000000 1  100             Rx   d 1 2A\nEnd Triggerblock\n",
+            "date Wed Dec 31 13:15:30 2025\nbase hex  timestamps absolute\ninternal events logged\nBegin Triggerblock Wed Dec 31 13:15:30 2025\n   0.000000 1  100             Rx   d 1 2A\nEnd Triggerblock\n",
         )
         .unwrap();
         fs::write(
@@ -297,6 +297,7 @@ mod tests {
         runtime.import_dbc(&dbc_path).unwrap();
         runtime.bind_dbc(0, true, vec![dbc_path.clone()]).unwrap();
         runtime.set_signals(vec![signal]).unwrap();
+        assert_eq!(runtime.snapshot().source_meta.time_origin, 47_730.0);
         runtime.play().unwrap();
 
         let tick = runtime.tick(Instant::now()).unwrap();
