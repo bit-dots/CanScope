@@ -174,7 +174,7 @@ pub fn zoom_y(range: (f64, f64), anchor_frac: f64, factor: f64) -> (f64, f64) {
 pub fn pan_y(range: (f64, f64), delta_frac: f64) -> (f64, f64) {
     let (lo, hi) = valid_y_range(range);
     let delta = if delta_frac.is_finite() {
-        delta_frac * (hi - lo)
+        -delta_frac * (hi - lo)
     } else {
         0.0
     };
@@ -283,6 +283,7 @@ mod tests {
     #[test]
     fn y_operations_handle_reversed_and_degenerate_ranges() {
         assert_eq!(zoom_y((10.0, 0.0), 0.5, 0.5), (2.5, 7.5));
+        assert_eq!(pan_y((0.0, 10.0), -0.5), (5.0, 15.0));
         let (lo, hi) = pan_y((3.0, 3.0), 1.0);
         assert!(lo.is_finite() && hi.is_finite() && lo < hi);
     }

@@ -18,6 +18,14 @@ pub fn render(
     latest: f64,
     target_format: TextureFormat,
 ) {
+    if !state
+        .panels
+        .iter()
+        .any(|panel| panel.kind == PanelKind::Chart)
+    {
+        chart_client.release_pin();
+    }
+
     let central = root.available_rect_before_wrap();
     let workspace_rect = PanelRect::new(
         central.min.x,

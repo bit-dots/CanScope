@@ -18,6 +18,7 @@ pub struct SeriesScene {
 pub struct ChartScene {
     pub x_range: (f64, f64),
     pub y_range: (f64, f64),
+    pub auto_y_range: (f64, f64),
     pub plot_size: (f32, f32),
     pub series: Vec<SeriesScene>,
     pub signals: Vec<ChartSignalRef>,

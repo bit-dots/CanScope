@@ -120,7 +120,13 @@ impl App for CanScopeApp {
         ensure_chart_signals(&mut self.state, &self.synthetic.signals);
         let latest = self.synthetic.latest_timestamp();
         ui::ribbon::render(root, &mut self.state);
-        ui::statusbar::render(root, latest, &self.chart_client);
+        let time_format = self
+            .state
+            .chart
+            .as_ref()
+            .map(|chart| chart.view.time_format)
+            .unwrap_or_default();
+        ui::statusbar::render(root, latest, time_format, &self.chart_client);
         ui::sidebar::render(root, &mut self.state, &self.synthetic);
         ui::workspace::render(
             root,

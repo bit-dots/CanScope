@@ -1,9 +1,11 @@
 use egui::Ui;
 
+use canscope_app_core::{TimeFormat, format_time};
+
 use crate::data::client::ChartDataClient;
 use crate::theme::SUCCESS;
 
-pub fn render(root: &mut Ui, latest: f64, client: &ChartDataClient) {
+pub fn render(root: &mut Ui, latest: f64, time_format: TimeFormat, client: &ChartDataClient) {
     let info = client.session_info();
     egui::Panel::bottom("statusbar")
         .exact_size(28.0)
@@ -18,7 +20,7 @@ pub fn render(root: &mut Ui, latest: f64, client: &ChartDataClient) {
                     ui.separator();
                     ui.label(format!("数据点 {}", info.total_samples));
                     ui.separator();
-                    ui.label(format!("{latest:.1}s"));
+                    ui.label(format_time(latest, time_format, None));
                 });
             });
         });
