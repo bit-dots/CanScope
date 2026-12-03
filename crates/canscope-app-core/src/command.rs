@@ -1,9 +1,43 @@
 use canscope_chartdata::SeriesKey;
+use std::path::PathBuf;
 
-use crate::{ChartSignalRef, LaneMode, PanelId, PanelKind, PanelRect, SnapState, TimeFormat};
+use crate::{
+    AppSettings, ChartSignalRef, DbcConflictPolicy, FrameFilter, LaneMode, PanelId, PanelKind,
+    PanelRect, ProjectConfig, SessionSnapshot, SnapState, TimeFormat,
+};
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum PlaybackCommand {
+    Play,
+    Pause,
+    Stop,
+    Seek { timestamp: f64 },
+    StepForward,
+    StepBack,
+    SetSpeed(f64),
+    SetLoop(bool),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum DbcCommand {
+    Import(PathBuf),
+    Remove(PathBuf),
+    SetChannelBindings {
+        bus_id: u8,
+        enabled: bool,
+        paths: Vec<PathBuf>,
+    },
+    SetConflictPolicy(DbcConflictPolicy),
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Command {
+    SetSessionSnapshot(Box<SessionSnapshot>),
+    SetFrameFilter(FrameFilter),
+    SetProject(Box<ProjectConfig>),
+    SetAppSettings(AppSettings),
+    Playback(PlaybackCommand),
+    Dbc(DbcCommand),
     OpenPanel(PanelKind),
     ClosePanel(PanelId),
     FocusPanel(PanelId),
@@ -98,6 +132,11 @@ pub enum Command {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
+    SessionChanged,
+    ProjectChanged,
+    SettingsChanged,
+    PlaybackCommandRequested(PlaybackCommand),
+    DbcCommandRequested(DbcCommand),
     PanelOpened(PanelId),
     PanelClosed(PanelId),
     PanelFocused(PanelId),

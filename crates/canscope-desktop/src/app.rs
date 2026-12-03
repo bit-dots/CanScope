@@ -4,23 +4,58 @@ use canscope_app_core::{
 use eframe::{App, CreationContext, Frame};
 use std::sync::Arc;
 use std::time::Instant;
+use std::{collections::VecDeque, ffi::OsString, path::PathBuf, time::Duration};
 use wgpu::TextureFormat;
 
 use crate::bench::{BenchConfig, BenchRun};
 use crate::data::client::ChartDataClient;
+use crate::data::session_runtime::SessionRuntime;
 use crate::data::synthetic::SyntheticRuntime;
 use crate::{config, fonts, theme, ui};
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StartupFiles {
+    traces: Vec<PathBuf>,
+    dbcs: Vec<PathBuf>,
+}
+
+impl StartupFiles {
+    pub fn from_args(args: impl IntoIterator<Item = OsString>) -> Self {
+        let mut files = Self::default();
+        for arg in args.into_iter().skip(1) {
+            let path = PathBuf::from(arg);
+            match path
+                .extension()
+                .and_then(|extension| extension.to_str())
+                .map(str::to_ascii_lowercase)
+                .as_deref()
+            {
+                Some("asc" | "csv") => files.traces.push(path),
+                Some("dbc") => files.dbcs.push(path),
+                _ => {}
+            }
+        }
+        files
+    }
+}
+
 pub struct CanScopeApp {
     state: AppState,
-    synthetic: SyntheticRuntime,
+    synthetic: Option<SyntheticRuntime>,
+    session: SessionRuntime,
     chart_client: ChartDataClient,
     target_format: TextureFormat,
     bench: Option<BenchRun>,
+    startup_traces: VecDeque<PathBuf>,
+    startup_playback_pending: bool,
 }
 
 impl CanScopeApp {
-    pub fn new(cc: &CreationContext<'_>, bench_config: Option<BenchConfig>) -> Self {
+    pub fn new(
+        cc: &CreationContext<'_>,
+        bench_config: Option<BenchConfig>,
+        startup_files: StartupFiles,
+    ) -> Self {
         theme::apply_theme(&cc.egui_ctx);
         cc.egui_ctx.set_fonts(fonts::load_font_definitions());
         let mut state = AppState::default();
@@ -41,25 +76,6 @@ impl CanScopeApp {
                     .then(ChartWindowState::default)
             });
         }
-        let series_count = bench_config.map_or_else(
-            || {
-                std::env::var("CANSCOPE_BENCH_SERIES")
-                    .ok()
-                    .and_then(|value| value.parse().ok())
-                    .unwrap_or(8)
-                    .clamp(1, 100)
-            },
-            |config| config.series_count,
-        );
-        let rate = bench_config.map_or_else(
-            || {
-                std::env::var("CANSCOPE_BENCH_RATE")
-                    .ok()
-                    .and_then(|value| value.parse().ok())
-                    .unwrap_or(100.0)
-            },
-            |config| config.rate_hz,
-        );
         let bench = bench_config.map(BenchRun::new);
         if bench.is_some()
             && !state
@@ -69,27 +85,75 @@ impl CanScopeApp {
         {
             state.apply(Command::OpenPanel(PanelKind::Chart));
         }
-        if bench.is_some() {
-            if let Some(panel) = state
+        if bench.is_some()
+            && let Some(panel) = state
                 .panels
                 .iter_mut()
                 .find(|panel| panel.kind == PanelKind::Chart)
-            {
-                panel.visible = true;
-                panel.minimized = false;
-            }
+        {
+            panel.visible = true;
+            panel.minimized = false;
         }
         let metrics = bench.as_ref().map(|run| Arc::clone(&run.metrics));
-        let history_seconds = if bench.is_some() { 60.0 } else { 0.0 };
-        let synthetic = SyntheticRuntime::start_with_context(
-            series_count,
-            rate,
-            history_seconds,
-            cc.egui_ctx.clone(),
+        let startup_files = if bench.is_some() {
+            StartupFiles::default()
+        } else {
+            startup_files
+        };
+        let synthetic = bench_config.map(|config| {
+            SyntheticRuntime::start_with_context(
+                config.series_count,
+                config.rate_hz,
+                60.0,
+                cc.egui_ctx.clone(),
+            )
+        });
+        let mut session = SessionRuntime::default();
+        let mut startup_traces: VecDeque<_> = startup_files.traces.into();
+        let mut startup_playback_pending = !startup_traces.is_empty();
+        let startup_dbc_paths = startup_files.dbcs;
+        let mut loaded_dbc_paths = Vec::new();
+        for dbc_path in &startup_dbc_paths {
+            match session.import_dbc(dbc_path) {
+                Ok(()) => loaded_dbc_paths.push(dbc_path.clone()),
+                Err(error) => {
+                    tracing::error!(path = %dbc_path.display(), error = %error, "failed to load startup DBC");
+                }
+            }
+        }
+        if !loaded_dbc_paths.is_empty()
+            && let Err(error) = session.bind_dbc(0, true, loaded_dbc_paths)
+        {
+            tracing::error!(error = %error, "failed to bind startup DBC resources");
+        }
+        if startup_playback_pending {
+            if let Some(cache_dir) = config::cache_dir() {
+                if let Some(path) = startup_traces.pop_front() {
+                    session.begin_add_asc(path, cache_dir);
+                    if !state
+                        .panels
+                        .iter()
+                        .any(|panel| panel.kind == PanelKind::Chart)
+                    {
+                        state.apply(Command::OpenPanel(PanelKind::Chart));
+                    }
+                }
+            } else {
+                tracing::error!("failed to resolve application cache directory");
+                startup_traces.clear();
+                startup_playback_pending = false;
+            }
+        }
+        let signals = synthetic.as_ref().map_or_else(
+            || session.signals().to_vec(),
+            |runtime| runtime.signals.clone(),
         );
-        ensure_chart_signals(&mut state, &synthetic.signals);
-        let chart_client =
-            ChartDataClient::new(synthetic.store.clone(), synthetic.signals.clone(), metrics);
+        ensure_chart_signals(&mut state, &signals);
+        let store = synthetic.as_ref().map_or_else(
+            || Arc::clone(&session.store),
+            |runtime| Arc::clone(&runtime.store),
+        );
+        let chart_client = ChartDataClient::new(store, signals, metrics);
         let target_format = cc
             .wgpu_render_state
             .as_ref()
@@ -98,9 +162,12 @@ impl CanScopeApp {
         Self {
             state,
             synthetic,
+            session,
             chart_client,
             target_format,
             bench,
+            startup_traces,
+            startup_playback_pending,
         }
     }
 }
@@ -117,8 +184,61 @@ impl App for CanScopeApp {
             return;
         }
         let frame_started = Instant::now();
-        ensure_chart_signals(&mut self.state, &self.synthetic.signals);
-        let latest = self.synthetic.latest_timestamp();
+        match self.session.poll_index_task() {
+            Ok(true) => {
+                if let Some(path) = self.startup_traces.pop_front() {
+                    if let Some(cache_dir) = config::cache_dir() {
+                        self.session.begin_add_asc(path, cache_dir);
+                    } else {
+                        tracing::error!("failed to resolve application cache directory");
+                        self.startup_traces.clear();
+                        self.startup_playback_pending = false;
+                    }
+                } else if self.startup_playback_pending {
+                    let signals = self.session.dbc_signals(0);
+                    if let Err(error) = self.session.select_signals(signals) {
+                        tracing::error!(error = %error, "failed to register startup chart signals");
+                    }
+                    if let Err(error) = self.session.play() {
+                        tracing::error!(error = %error, "failed to start startup playback");
+                    }
+                    self.startup_playback_pending = false;
+                }
+            }
+            Ok(false) => {}
+            Err(error) => {
+                tracing::error!(error = %error, "startup ASC indexing failed");
+                self.startup_traces.clear();
+                self.startup_playback_pending = false;
+            }
+        }
+        if matches!(
+            self.session.snapshot().load,
+            canscope_app_core::LoadState::Indexing { .. }
+        ) {
+            root.ctx().request_repaint_after(Duration::from_millis(50));
+        }
+        if self.session.snapshot().playback.state == canscope_app_core::PlaybackStatus::Playing {
+            if let Err(error) = self.session.tick(Instant::now()) {
+                tracing::error!(error = %error, "session playback tick failed");
+            }
+            root.ctx().request_repaint();
+        }
+        let signals = self.synthetic.as_ref().map_or_else(
+            || self.session.signals().to_vec(),
+            |runtime| runtime.signals.clone(),
+        );
+        self.state.apply(Command::SetSessionSnapshot(Box::new(
+            self.session.snapshot(),
+        )));
+        ensure_chart_signals(&mut self.state, &signals);
+        self.chart_client.set_signals(signals.clone());
+        let latest = self
+            .synthetic
+            .as_ref()
+            .map(SyntheticRuntime::latest_timestamp)
+            .or_else(|| self.session.latest_timestamp())
+            .unwrap_or(0.0);
         self.target_format = frame
             .wgpu_render_state()
             .map_or(self.target_format, |render_state| {
@@ -141,7 +261,7 @@ impl App for CanScopeApp {
             .map(|chart| chart.view.time_format)
             .unwrap_or_default();
         ui::statusbar::render(root, latest, time_format, &self.chart_client);
-        ui::sidebar::render(root, &mut self.state, &self.synthetic);
+        ui::sidebar::render(root, &mut self.state, &signals);
         ui::workspace::render(
             root,
             &mut self.state,
@@ -172,10 +292,11 @@ impl App for CanScopeApp {
 }
 
 fn ensure_chart_signals(state: &mut AppState, signals: &[canscope_app_core::ChartSignalRef]) {
-    if state
-        .panels
-        .iter()
-        .any(|panel| panel.kind == PanelKind::Chart)
+    if !signals.is_empty()
+        && state
+            .panels
+            .iter()
+            .any(|panel| panel.kind == PanelKind::Chart)
         && state
             .chart
             .as_ref()
@@ -212,6 +333,19 @@ fn apply_bench_x_range_change(state: &mut AppState, latest_secs: f64, delta_frac
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn startup_files_routes_trace_and_dbc_paths() {
+        let files = StartupFiles::from_args([
+            OsString::from("canscope"),
+            OsString::from("--bench"),
+            OsString::from("trace.ASC"),
+            OsString::from("signals.dbc"),
+            OsString::from("notes.txt"),
+        ]);
+        assert_eq!(files.traces, vec![PathBuf::from("trace.ASC")]);
+        assert_eq!(files.dbcs, vec![PathBuf::from("signals.dbc")]);
+    }
 
     #[test]
     fn benchmark_x_range_change_applies_a_manual_pan() {

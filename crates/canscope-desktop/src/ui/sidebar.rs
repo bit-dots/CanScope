@@ -1,9 +1,7 @@
-use crate::data::synthetic::SyntheticRuntime;
-use canscope_app_core::AppState;
-use canscope_app_core::Command;
+use canscope_app_core::{AppState, ChartSignalRef, Command};
 use egui::Ui;
 
-pub fn render(root: &mut Ui, state: &mut AppState, synthetic: &SyntheticRuntime) {
+pub fn render(root: &mut Ui, state: &mut AppState, signals: &[ChartSignalRef]) {
     if !state.ui.sidebar_visible {
         return;
     }
@@ -14,7 +12,7 @@ pub fn render(root: &mut Ui, state: &mut AppState, synthetic: &SyntheticRuntime)
             ui.horizontal(|ui| {
                 ui.heading("信号");
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(synthetic.signals.len().to_string());
+                    ui.label(signals.len().to_string());
                     if ui.small_button("收起").clicked() {
                         state.apply(Command::ToggleSidebar);
                     }
@@ -22,7 +20,7 @@ pub fn render(root: &mut Ui, state: &mut AppState, synthetic: &SyntheticRuntime)
             });
             ui.separator();
             egui::ScrollArea::vertical().show(ui, |ui| {
-                for signal in &synthetic.signals {
+                for signal in signals {
                     let visible = state
                         .chart
                         .as_ref()

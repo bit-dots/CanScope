@@ -76,6 +76,16 @@ impl ChartDataClient {
         }
     }
 
+    pub fn set_signals(&mut self, signals: Vec<ChartSignalRef>) {
+        if self.signals != signals {
+            self.signals = signals;
+            self.query_key = None;
+            self.query_series.clear();
+            self.scene = None;
+            self.scene_key = None;
+        }
+    }
+
     pub fn update(
         &mut self,
         view: &ChartViewState,

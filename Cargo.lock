@@ -791,6 +791,10 @@ name = "canscope-app-core"
 version = "0.1.0"
 dependencies = [
  "canscope-chartdata",
+ "canscope-core",
+ "canscope-dbc",
+ "canscope-parser",
+ "canscope-playback",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -841,6 +845,7 @@ dependencies = [
  "egui_kittest",
  "parking_lot",
  "serde_json",
+ "thiserror 2.0.21",
  "tracing",
  "tracing-subscriber",
  "wgpu",

@@ -6,6 +6,10 @@ description = "CanScope application state and commands"
 
 [dependencies]
 canscope-chartdata.workspace = true
+canscope-core.workspace = true
+canscope-dbc.workspace = true
+canscope-parser.workspace = true
+canscope-playback.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

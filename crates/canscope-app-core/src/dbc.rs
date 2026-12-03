@@ -1,0 +1,324 @@
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+use crate::ChartSignalRef;
+use canscope_core::CanFrame;
+use canscope_dbc::{Dbc, DbcError, DecodedSignal, parse_dbc};
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DbcConflictPolicy {
+    #[default]
+    LastWins,
+    FirstWins,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DbcResource {
+    pub path: PathBuf,
+    pub name: String,
+    #[serde(default)]
+    pub loaded: bool,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChannelBinding {
+    pub bus_id: u8,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub dbc_paths: Vec<PathBuf>,
+}
+
+impl ChannelBinding {
+    pub fn new(bus_id: u8) -> Self {
+        Self {
+            bus_id,
+            enabled: true,
+            dbc_paths: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Error)]
+pub enum DbcRegistryError {
+    #[error(transparent)]
+    Parse(#[from] DbcError),
+    #[error("logical channel {0} is outside the supported range 0..16")]
+    InvalidChannel(u8),
+    #[error("DBC resource is not loaded: {0}")]
+    ResourceNotLoaded(PathBuf),
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct DbcRegistry {
+    pub resources: Vec<DbcResource>,
+    pub channels: Vec<ChannelBinding>,
+    pub conflict: DbcConflictPolicy,
+    resources_by_path: HashMap<PathBuf, Dbc>,
+    merged: HashMap<u8, Dbc>,
+    pub revision: u64,
+}
+
+impl DbcRegistry {
+    pub fn import(&mut self, path: impl AsRef<Path>) -> Result<&DbcResource, DbcRegistryError> {
+        let path = canonical_or_original(path.as_ref());
+        if self.resources_by_path.contains_key(&path) {
+            return Ok(self
+                .resources
+                .iter()
+                .find(|resource| resource.path == path)
+                .expect("loaded DBC resources have a resource entry"));
+        }
+
+        let dbc = parse_dbc(&path)?;
+        let name = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| path.display().to_string());
+        self.resources.push(DbcResource {
+            path: path.clone(),
+            name,
+            loaded: true,
+            error: None,
+        });
+        self.resources_by_path.insert(path, dbc);
+        self.rebuild()?;
+        self.revision = self.revision.saturating_add(1);
+        Ok(self.resources.last().expect("resource was just added"))
+    }
+
+    pub fn remove(&mut self, path: impl AsRef<Path>) {
+        let path = canonical_or_original(path.as_ref());
+        self.resources.retain(|resource| resource.path != path);
+        self.resources_by_path.remove(&path);
+        for channel in &mut self.channels {
+            channel.dbc_paths.retain(|bound_path| bound_path != &path);
+        }
+        self.rebuild()
+            .expect("remaining registered DBC resources are loaded");
+        self.revision = self.revision.saturating_add(1);
+    }
+
+    pub fn set_channel_bindings(
+        &mut self,
+        bus_id: u8,
+        enabled: bool,
+        paths: Vec<PathBuf>,
+    ) -> Result<(), DbcRegistryError> {
+        validate_channel(bus_id)?;
+        for path in &paths {
+            let path = canonical_or_original(path);
+            if !self.resources_by_path.contains_key(&path) {
+                return Err(DbcRegistryError::ResourceNotLoaded(path));
+            }
+        }
+        let paths = paths
+            .into_iter()
+            .map(|path| canonical_or_original(&path))
+            .collect();
+        if let Some(channel) = self
+            .channels
+            .iter_mut()
+            .find(|channel| channel.bus_id == bus_id)
+        {
+            channel.enabled = enabled;
+            channel.dbc_paths = paths;
+        } else {
+            self.channels.push(ChannelBinding {
+                bus_id,
+                enabled,
+                dbc_paths: paths,
+            });
+            self.channels.sort_by_key(|channel| channel.bus_id);
+        }
+        self.rebuild()?;
+        self.revision = self.revision.saturating_add(1);
+        Ok(())
+    }
+
+    pub fn set_conflict_policy(
+        &mut self,
+        policy: DbcConflictPolicy,
+    ) -> Result<(), DbcRegistryError> {
+        if self.conflict != policy {
+            self.conflict = policy;
+            self.rebuild()?;
+            self.revision = self.revision.saturating_add(1);
+        }
+        Ok(())
+    }
+
+    pub fn decode_frame(
+        &self,
+        logical_bus_id: u8,
+        frame: &CanFrame,
+    ) -> Result<Option<Vec<DecodedSignal>>, DbcError> {
+        let Some(channel) = self
+            .channels
+            .iter()
+            .find(|channel| channel.bus_id == logical_bus_id && channel.enabled)
+        else {
+            return Ok(None);
+        };
+        if channel.dbc_paths.is_empty() {
+            return Ok(None);
+        }
+        self.merged
+            .get(&logical_bus_id)
+            .map(|dbc| dbc.decode_frame(frame))
+            .transpose()
+    }
+
+    pub fn merged_dbcs(&self) -> HashMap<u8, Dbc> {
+        self.merged.clone()
+    }
+
+    pub fn chart_signals(&self, bus_id: u8) -> Vec<ChartSignalRef> {
+        let mut signals = Vec::new();
+        let mut seen = std::collections::BTreeSet::new();
+        for resource in &self.resources {
+            let Some(dbc) = self.resources_by_path.get(&resource.path) else {
+                continue;
+            };
+            for message in &dbc.messages {
+                for signal in &message.signals {
+                    let key = canscope_chartdata::SeriesKey {
+                        bus_id,
+                        can_id: message.can_id,
+                        is_extended: message.is_extended,
+                        signal_name: signal.name.clone().into_boxed_str(),
+                    };
+                    if seen.insert(key.clone()) {
+                        signals.push(ChartSignalRef {
+                            key,
+                            name: signal.name.clone(),
+                            unit: signal.unit.clone(),
+                            color: dbc_signal_color(signals.len()),
+                        });
+                    }
+                }
+            }
+        }
+        signals
+    }
+
+    pub fn has_loaded_resource(&self, path: impl AsRef<Path>) -> bool {
+        self.resources_by_path
+            .contains_key(&canonical_or_original(path.as_ref()))
+    }
+
+    fn rebuild(&mut self) -> Result<(), DbcRegistryError> {
+        let mut merged = HashMap::new();
+        for channel in self.channels.iter().filter(|channel| channel.enabled) {
+            validate_channel(channel.bus_id)?;
+            let mut channel_dbc: Option<Dbc> = None;
+            for path in &channel.dbc_paths {
+                let dbc = self
+                    .resources_by_path
+                    .get(path)
+                    .ok_or_else(|| DbcRegistryError::ResourceNotLoaded(path.clone()))?;
+                if let Some(merged) = &mut channel_dbc {
+                    merged.merge_messages(dbc, self.conflict == DbcConflictPolicy::LastWins);
+                } else {
+                    channel_dbc = Some(dbc.clone());
+                }
+            }
+            if let Some(dbc) = channel_dbc {
+                merged.insert(channel.bus_id, dbc);
+            }
+        }
+        self.merged = merged;
+        Ok(())
+    }
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn validate_channel(bus_id: u8) -> Result<(), DbcRegistryError> {
+    if bus_id < 16 {
+        Ok(())
+    } else {
+        Err(DbcRegistryError::InvalidChannel(bus_id))
+    }
+}
+
+fn canonical_or_original(path: &Path) -> PathBuf {
+    path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
+}
+
+fn dbc_signal_color(index: usize) -> [u8; 4] {
+    const COLORS: [[u8; 4]; 8] = [
+        [72, 160, 220, 255],
+        [238, 142, 70, 255],
+        [126, 190, 105, 255],
+        [206, 112, 149, 255],
+        [161, 133, 220, 255],
+        [221, 193, 81, 255],
+        [83, 190, 178, 255],
+        [225, 105, 89, 255],
+    ];
+    COLORS[index % COLORS.len()]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use canscope_core::CanFrame;
+    use std::fs;
+
+    fn temp_dbc(name: &str, content: &str) -> PathBuf {
+        let path = std::env::temp_dir().join(format!(
+            "canscope_app_core_{}_{}_{}.dbc",
+            std::process::id(),
+            name,
+            std::thread::current().name().unwrap_or("test")
+        ));
+        fs::write(&path, content).unwrap();
+        path
+    }
+
+    #[test]
+    fn only_enabled_bound_channel_decodes() {
+        let path = temp_dbc(
+            "registry",
+            "BO_ 256 Engine: 1 ECU\n SG_ Speed : 0|8@1+ (1,0) [0|255] \"km/h\" ECU\n",
+        );
+        let mut registry = DbcRegistry::default();
+        registry.import(&path).unwrap();
+        registry
+            .set_channel_bindings(0, true, vec![path.clone()])
+            .unwrap();
+        let mut data = [0; 64];
+        data[0] = 42;
+        let frame = CanFrame {
+            timestamp: 0.0,
+            bus_id: 0,
+            can_id: 256,
+            is_extended: false,
+            is_remote: false,
+            is_fd: false,
+            is_brs: false,
+            is_error: false,
+            is_tx: false,
+            dlc: 1,
+            data,
+        };
+
+        assert_eq!(
+            registry.decode_frame(0, &frame).unwrap().unwrap()[0].physical_value,
+            42.0
+        );
+        registry.remove(&path);
+        assert!(registry.decode_frame(0, &frame).unwrap().is_none());
+        fs::remove_file(path).ok();
+    }
+}
