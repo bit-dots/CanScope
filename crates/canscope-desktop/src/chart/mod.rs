@@ -55,7 +55,7 @@ pub fn render(
             return;
         }
     };
-    let x_range = (scene.base_ts * 1000.0, scene.x_range.1);
+    let x_range = scene.x_range;
     let y_range = scene.y_range;
 
     ui.painter().rect_filled(plot_rect, 2.0, BG_PRIMARY);
@@ -123,6 +123,7 @@ pub fn render(
             ChartRenderer::new(
                 lod_instances,
                 scene.revision,
+                scene.layout_revision,
                 target_format,
                 client.bench_metrics(),
             ),

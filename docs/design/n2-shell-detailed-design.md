@@ -330,19 +330,19 @@ pub struct ChartWindowState {
 
 ```rust
 pub struct ChartScene {
-    pub base_ts: f64,
     pub x_range: (f64, f64),
     pub y_range: (f64, f64),
     pub plot_size: (f32, f32),
     pub series: Vec<SeriesScene>,   // 颜色、LOD 桶/原始点
     pub revision: u64,              // 数据/视图版本，用于避免重复上传
+    pub layout_revision: u64,       // 绘图区宽度变化时更新实例宽度，无需重新查询
 }
 ```
 
 - 渲染器（`chart/renderer.rs`）：
   - 从 eframe `RenderState` 取唯一 `Device/Queue`；
   - 管线：instanced quad（每桶一个竖条 min→max），per-instance color/thickness；`target_format` 由 RenderState 提供；
-  - 每图表面板独立实例缓冲（N2 只有 1 个），缓冲按需扩容，**仅在 scene.revision 变化时 write_buffer**；
+  - 每图表面板独立实例缓冲（N2 只有 1 个），缓冲按需扩容，仅在 `scene.revision` 或 `scene.layout_revision` 变化时 write_buffer；
   - overlay 单 lane：x 映射到 `[0, width]` 的 NDC，y 映射共享 Y 范围；
   - `egui_wgpu::CallbackTrait`：`prepare` 上传（如需要），`paint` 设置 viewport + draw；
   - 轴/刻度/图例/时间标签：egui `Painter` 绘制（不进入 wgpu 文字）；
@@ -350,7 +350,7 @@ pub struct ChartScene {
 - 正确性约束：
   - 渲染器不改变画布/布局尺寸；绘图区 rect 由 egui 布局提供；
   - 最大化/还原、面板拖拽缩放后，下一帧必须绘制到新 rect（单引擎、无陈旧状态）；
-  - 不做每帧全量上传；纯 resize 只重建 viewport/投影，不重查数据（除非 LOD 需变化）。
+  - 不做每帧全量上传；纯 resize 更新 viewport，宽度变化时仅重传实例宽度、不重查数据（除非 LOD 需变化）。
 
 ### 7.4 图表面板 UI
 

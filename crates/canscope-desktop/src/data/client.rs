@@ -23,6 +23,7 @@ pub struct ChartDataClient {
     query_key: Option<QueryKey>,
     scene: Option<Arc<ChartScene>>,
     next_revision: u64,
+    layout_revision: u64,
     metrics: Option<Arc<BenchMetrics>>,
 }
 
@@ -39,6 +40,7 @@ impl ChartDataClient {
             query_key: None,
             scene: None,
             next_revision: 0,
+            layout_revision: 0,
             metrics,
         }
     }
@@ -57,6 +59,13 @@ impl ChartDataClient {
                 && key.max_points == max_points
                 && key.visible_keys == visible_keys
         });
+        let width_changed = self
+            .scene
+            .as_ref()
+            .is_some_and(|scene| scene.plot_size.0 != plot_size.0);
+        if width_changed {
+            self.layout_revision = self.layout_revision.saturating_add(1);
+        }
 
         if cache_matches {
             let size_changed = self
@@ -67,6 +76,7 @@ impl ChartDataClient {
                 let scene = self.scene.as_mut().expect("query cache has a scene");
                 let scene = Arc::make_mut(scene);
                 scene.plot_size = plot_size;
+                scene.layout_revision = self.layout_revision;
             }
             return Ok(Arc::clone(
                 self.scene.as_ref().expect("query cache has a scene"),
@@ -154,13 +164,13 @@ impl ChartDataClient {
 
         self.next_revision = self.next_revision.saturating_add(1);
         let scene = Arc::new(ChartScene {
-            base_ts: t0,
             x_range: (t0 * 1000.0, t1 * 1000.0),
             y_range: (y_min, y_max),
             plot_size,
             series: series_scenes,
             signals,
             revision: self.next_revision,
+            layout_revision: self.layout_revision,
         });
         self.query_key = Some(QueryKey {
             data_version,
@@ -243,6 +253,7 @@ mod tests {
 
         assert_eq!(resized.plot_size, (201.0, 240.0));
         assert_eq!(resized.revision, first_revision);
+        assert!(resized.layout_revision > first.layout_revision);
         let config = BenchConfig {
             series_count: 1,
             rate_hz: 100.0,
@@ -250,6 +261,16 @@ mod tests {
             frame_limit: 300,
         };
         assert_eq!(metrics.report(2, config)["query"]["count"], 1);
+    }
+
+    #[test]
+    fn height_only_resize_does_not_change_gpu_layout_revision() {
+        let (mut client, key) = client();
+        let first = client.update((200.0, 200.0), &[key.clone()], 1.0).unwrap();
+        let resized = client.update((200.0, 240.0), &[key], 1.0).unwrap();
+
+        assert_eq!(resized.revision, first.revision);
+        assert_eq!(resized.layout_revision, first.layout_revision);
     }
 
     #[test]
