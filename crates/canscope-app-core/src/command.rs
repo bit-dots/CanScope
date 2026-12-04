@@ -159,6 +159,7 @@ pub enum Event {
     SessionChanged,
     ProjectChanged,
     SettingsChanged,
+    FrameFilterChanged(FrameFilter),
     PlaybackCommandRequested(PlaybackCommand),
     DbcCommandRequested(DbcCommand),
     PanelOpened(PanelId),

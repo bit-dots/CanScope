@@ -88,6 +88,13 @@ pub fn render(
     let dbc_resources = session.dbc_resources();
     let channel_bindings = session.channel_bindings();
     let dbc_conflict = session.dbc_conflict_policy();
+    if !state
+        .panels
+        .iter()
+        .any(|panel| panel.kind == PanelKind::Resource && panel.visible)
+    {
+        resource_panel_state.discard_draft(&channel_bindings, dbc_conflict);
+    }
     let playlist_entries = session.playlist_entries();
     let start_time = state.session.source_meta.start_time.clone();
     let source_query_revision = session.source_query_revision();

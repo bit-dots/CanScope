@@ -1,5 +1,6 @@
 use std::collections::BTreeSet;
 
+use crate::data::client::ChartDataClient;
 use canscope_app_core::{AppState, ChartSignalRef, Command, DbcSignalGroup, Event, PanelKind};
 use egui::Ui;
 
@@ -8,6 +9,7 @@ pub struct SidebarState {
     add_signal_dialog: bool,
     search: String,
     selected: BTreeSet<canscope_chartdata::SeriesKey>,
+    range_anchor: Option<canscope_chartdata::SeriesKey>,
 }
 
 pub fn render(
@@ -16,6 +18,8 @@ pub fn render(
     sidebar_state: &mut SidebarState,
     signals: &[ChartSignalRef],
     available_signal_groups: &[DbcSignalGroup],
+    chart_client: &ChartDataClient,
+    latest: f64,
 ) -> Vec<Event> {
     let mut events = Vec::new();
     if !state.ui.sidebar_visible {
@@ -35,7 +39,26 @@ pub fn render(
                 });
             });
             ui.separator();
-            egui::ScrollArea::vertical().show_rows(ui, 24.0, signals.len(), |ui, rows| {
+            if !signals.is_empty() && ui.button("清空信号").clicked() {
+                events.push(state.apply(Command::SetChartSignals(Vec::new())));
+            }
+            let mut next_signals = None;
+            egui::ScrollArea::vertical().show_rows(ui, 44.0, signals.len(), |ui, rows| {
+                let row_start = rows.start;
+                let keys: Vec<_> = rows
+                    .clone()
+                    .filter_map(|index| signals.get(index).map(|signal| signal.key.clone()))
+                    .collect();
+                let range = state
+                    .chart
+                    .as_ref()
+                    .map_or((0.0, latest), |chart| chart.view.x_range(latest));
+                let value_time = state
+                    .chart
+                    .as_ref()
+                    .and_then(|chart| chart.view.cursor)
+                    .unwrap_or(latest);
+                let summaries = chart_client.signal_summaries(&keys, range.0, range.1, value_time);
                 for index in rows {
                     let signal = &signals[index];
                     let visible = state
@@ -43,15 +66,89 @@ pub fn render(
                         .as_ref()
                         .is_some_and(|chart| chart.visible.contains(&signal.key));
                     let mut checked = visible;
-                    if ui.checkbox(&mut checked, &signal.name).changed() {
-                        state.apply(Command::ToggleSignalVisible(signal.key.clone()));
-                    }
+                    ui.horizontal(|ui| {
+                        ui.colored_label(
+                            egui::Color32::from_rgba_unmultiplied(
+                                signal.color[0],
+                                signal.color[1],
+                                signal.color[2],
+                                signal.color[3],
+                            ),
+                            "●",
+                        );
+                        let response = ui.checkbox(&mut checked, &signal.name);
+                        if response.changed() {
+                            state.apply(Command::ToggleSignalVisible(signal.key.clone()));
+                        }
+                        if ui.add_enabled(index > 0, egui::Button::new("上")).clicked() {
+                            let mut reordered = signals.to_vec();
+                            reordered.swap(index, index - 1);
+                            next_signals = Some(reordered);
+                        }
+                        if ui
+                            .add_enabled(index + 1 < signals.len(), egui::Button::new("下"))
+                            .clicked()
+                        {
+                            let mut reordered = signals.to_vec();
+                            reordered.swap(index, index + 1);
+                            next_signals = Some(reordered);
+                        }
+                        if ui.small_button("移除").clicked() {
+                            let mut remaining = signals.to_vec();
+                            remaining.remove(index);
+                            next_signals = Some(remaining);
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        ui.small(format!(
+                            "CAN {} · 0x{:X}",
+                            signal.key.bus_id + 1,
+                            signal.key.can_id
+                        ));
+                        if let Ok(summaries) = &summaries {
+                            if let Some(summary) = summaries.get(index - row_start) {
+                                let value_label = summary
+                                    .value
+                                    .map_or_else(|| "—".to_owned(), |value| format!("{value}"));
+                                let value_kind = if state
+                                    .chart
+                                    .as_ref()
+                                    .is_some_and(|chart| chart.view.cursor.is_some())
+                                {
+                                    "游标"
+                                } else {
+                                    "当前"
+                                };
+                                let bounds_label = match (summary.min, summary.max) {
+                                    (Some(min), Some(max)) => {
+                                        format!("视窗 min {min} · max {max}")
+                                    }
+                                    _ => "视窗 min — · max —".to_owned(),
+                                };
+                                ui.small(format!(
+                                    "{value_kind} {value_label} {} · {bounds_label}",
+                                    signal.unit
+                                ));
+                                ui.small("自加入起采集");
+                            }
+                        }
+                    });
+                }
+                if let Err(error) = summaries {
+                    ui.colored_label(
+                        egui::Color32::LIGHT_RED,
+                        format!("信号数据查询失败：{error:?}"),
+                    );
                 }
             });
+            if let Some(signals) = next_signals {
+                events.push(state.apply(Command::SetChartSignals(signals)));
+            }
             if ui.button("添加信号…").clicked() {
                 sidebar_state.add_signal_dialog = true;
                 sidebar_state.search.clear();
                 sidebar_state.selected.clear();
+                sidebar_state.range_anchor = None;
             }
 
             let handle_rect = egui::Rect::from_min_size(
@@ -100,6 +197,15 @@ fn render_add_signal_dialog(
         .flat_map(|chart| chart.signals.iter().map(|signal| signal.key.clone()))
         .collect();
     let rows = visible_choice_rows(groups, &dialog.search);
+    let selectable_keys: Vec<_> = rows
+        .iter()
+        .filter_map(|row| match row {
+            SignalChoiceRow::Signal(group_index, signal_index) => {
+                Some(groups[*group_index].signals[*signal_index].key.clone())
+            }
+            _ => None,
+        })
+        .collect();
     let mut is_open = dialog.add_signal_dialog;
     let mut close_dialog = false;
     egui::Window::new("添加曲线信号")
@@ -109,6 +215,7 @@ fn render_add_signal_dialog(
         .show(root.ctx(), |ui| {
             ui.label("仅显示已启用并绑定到逻辑通道的 DBC 信号。");
             ui.label("新加入信号从加入时起采集，不会自动回填历史数据。");
+            ui.label("可用 Ctrl/Cmd 多选或 Shift 连选。");
             ui.add(
                 egui::TextEdit::singleline(&mut dialog.search)
                     .hint_text("搜索通道、报文 ID 或信号名称"),
@@ -154,10 +261,33 @@ fn render_add_signal_dialog(
                                 egui::Checkbox::new(&mut checked, label),
                             );
                             if response.changed() {
-                                if checked {
+                                let shift = ui.input(|input| input.modifiers.shift);
+                                if shift && checked {
+                                    let current = selectable_keys
+                                        .iter()
+                                        .position(|key| key == &signal.key)
+                                        .unwrap_or(0);
+                                    let anchor = dialog
+                                        .range_anchor
+                                        .as_ref()
+                                        .and_then(|anchor| {
+                                            selectable_keys.iter().position(|key| key == anchor)
+                                        })
+                                        .unwrap_or(current);
+                                    for key in
+                                        &selectable_keys[anchor.min(current)..=anchor.max(current)]
+                                    {
+                                        if !existing.contains(key) {
+                                            dialog.selected.insert(key.clone());
+                                        }
+                                    }
+                                } else if checked {
                                     dialog.selected.insert(signal.key.clone());
                                 } else {
                                     dialog.selected.remove(&signal.key);
+                                }
+                                if !shift {
+                                    dialog.range_anchor = Some(signal.key.clone());
                                 }
                             }
                         }
@@ -168,7 +298,7 @@ fn render_add_signal_dialog(
             ui.horizontal(|ui| {
                 ui.label(format!("已选 {} 项", dialog.selected.len()));
                 if ui
-                    .add_enabled(!dialog.selected.is_empty(), egui::Button::new("添加"))
+                    .add_enabled(!dialog.selected.is_empty(), egui::Button::new("应用"))
                     .clicked()
                 {
                     events.extend(add_staged_signals(
@@ -179,12 +309,28 @@ fn render_add_signal_dialog(
                             .collect::<Vec<_>>(),
                         &dialog.selected,
                     ));
+                    dialog.selected.clear();
+                    dialog.range_anchor = None;
+                }
+                if ui.button("确定").clicked() {
+                    if !dialog.selected.is_empty() {
+                        events.extend(add_staged_signals(
+                            state,
+                            &groups
+                                .iter()
+                                .flat_map(|group| group.signals.iter().cloned())
+                                .collect::<Vec<_>>(),
+                            &dialog.selected,
+                        ));
+                    }
                     close_dialog = true;
                     dialog.selected.clear();
+                    dialog.range_anchor = None;
                 }
                 if ui.button("取消").clicked() {
                     close_dialog = true;
                     dialog.selected.clear();
+                    dialog.range_anchor = None;
                 }
             });
         });
