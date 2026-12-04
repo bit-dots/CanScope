@@ -248,7 +248,7 @@ pub trait FrameRows {
   - `relative-to-start`：`ts - timeOrigin`；
   - `relative-to-prev`：后端 `relative_time` 或相邻帧差。
 - 选择：单选 / Ctrl（macOS 为 Cmd）追加 / Shift 连选；属性窗口显示信号值树与 Hex/ASCII 字节视图。
-- **表格「暂停」= 冻结当前显示快照**（复制视图状态），**不是**回放引擎暂停；与回放面板的暂停/停止是两回事。
+- **表格「暂停」= 冻结当前显示快照**，**不是**回放引擎暂停；与回放面板的暂停/停止是两回事。FrameLog 按 400 行分块并以 `Arc` 共享快照；暂停只复制分块引用，后续追加不会修改快照持有的分块，环形淘汰也不会提前释放快照行。
 - 变化字节高亮：维护 `prev_data: HashMap<(bus,id), [u8;64]>`，新追加帧与同 ID 上一帧逐字节比较，差异字节短暂闪烁（egui 自绘背景/动画）；暂停快照不继续更新高亮状态。
 
 ### 6.3 过滤 / 搜索
@@ -471,7 +471,7 @@ pub struct ProjectConfig {
 - 初始本地测量（被忽略的手动测试 `benchmark_tick_p95_with_one_and_fifty_selected_signals`）：2,000 帧 ASC、每帧 50 个 DBC 信号、100Hz；仅选 1 个 / 全选 50 个时 tick p95 为 **0.228 / 1.298ms**，`ChartDataClient` 场景构建 p95 为 **0.063 / 2.707ms**。两项 CPU 测量均低于 10ms 输入帧预算，暂不做按需解码优化。场景构建不含 egui/WGPU 渲染，完整图表帧 p95 仍待测。
 - N4b SourceQuery 本地测量（手动 `benchmark_source_query_and_tick_p95`，后台化前）：100,000 帧 ASC，50 个 DBC 信号，逻辑通道与数据 Hex 过滤，分页 512 行；分离 count/read、合并页首相邻时间读取，并缓存每个源最近一次 filter count 后，SourceQuery p95（仅选 1 / 选 50 信号）为 **46.265 / 46.501ms**。相较前次 **231.650 / 231.809ms** 有明显改善，但单页读取仍扫描数据 Hex 候选帧。后台化后的端到端查询延迟尚未重新测量；此指标不再是 UI 阻塞时间。同期 tick p95 为 **0.220 / 1.296ms**、场景构建 p95 为 **0.056 / 2.731ms**。
 - N4b 虚拟表滚动手动基准（`benchmark_frame_table_scroll_p95_with_100k_rows`）：100,000 条已加载帧，egui harness 每次只运行一个滚轮输入帧，滚动渲染 p95 为 **8.925ms**，低于 55fps 的 **18.182ms** 单帧预算。此 headless 基准覆盖 egui 布局/可见行绘制，不含真实窗口的 WGPU 提交与显示器呈现时间。
-- 暂停快照手动基准（`benchmark_frame_log_pause_snapshot_clone_at_capacity`）：FrameLog 达到 200,000 行，含常见消息名与起始时间字符串；release 模式克隆 p95 为 **11.517ms**。固定行存储约 **29.0MiB**，不含字符串堆分配；低于 55fps 单帧预算，当前保留深拷贝实现，不为低频暂停操作引入共享行存储复杂度。
+- 暂停快照手动基准（`benchmark_frame_log_pause_snapshot_clone_at_capacity`）：FrameLog 达到 200,000 行，含常见消息名与起始时间字符串；改为 Arc 共享 400 行分块后，release 模式浅克隆 p95 为 **0.001ms**（此前深拷贝 p95 为 **11.517ms**）。追加和环形淘汰期间，已冻结快照持有的分块保持不变。
 - 刷新节流：回放数据泵可沿用 legacy 的 `monitor_refresh_rate`（1–30Hz）合并刷新报文表，避免每帧重建可见行。
 
 ### 14.3 功能验收
@@ -510,7 +510,7 @@ pub struct ProjectConfig {
 
 > **N4c 实施状态：进行中。** 已增加资源面板与异步 DBC 多文件导入、去重/移除确认和错误提示；通道绑定迁入资源面板，支持最多 16 个逻辑通道、最小编号新增、绑定限制删除、绑定顺序、冲突策略以及草稿应用/取消/关闭时丢弃。信号选择为按通道/DBC/报文/信号分层的可搜索、多选虚拟列表，已选信号置灰；候选目录只包含启用且已绑定资源的有效信号，并按 DBC revision 缓存。图表信号列表支持颜色、通道/ID、显隐、顺序、移除/清空和基于可见行 chartdata 查询的当前/游标值与视窗 min-max；新增信号仅从加入时起采集，不回填历史。运行中禁止资源配置变更，DBC/通道改动同步至内存工程配置。仍需执行桌面端手工验收；工程文件的资源/通道持久化归入 N4d。
 
-> **N4 后续核对（2026-12-04）：** 已修复循环回绕在同一 tick 或相邻 tick 跨越时只清 chartdata、不清 FrameLog 的问题：两者现在同步重建，帧日志只保留回绕后的周期；步进回退仍保留已有曲线与帧日志历史。100k 行帧表滚动与 200k 行暂停快照克隆的 headless/release 手动基准均低于各自单帧预算。待办/偏差：`FrameTableState.filter` 尚未同步到工程状态（N4d）；DBC 资源/通道当前仅作用于会话，工程持久化待 N4d；`monitor_refresh_rate` 尚未接入帧表刷新节流（N4d；`time_format` 与 `can_id_format` 已接入帧表显示）；单文件时间轴仍为 DragValue，播放列表拖拽排序未实现；Ribbon 播放快捷按钮尚未接线。
+> **N4 后续核对（2026-12-04）：** 已修复循环回绕在同一 tick 或相邻 tick 跨越时只清 chartdata、不清 FrameLog 的问题：两者现在同步重建，帧日志只保留回绕后的周期；步进回退仍保留已有曲线与帧日志历史。100k 行帧表滚动与 200k 行暂停快照浅克隆（Arc 分块共享）的 headless/release 手动基准均低于各自单帧预算。待办/偏差：`FrameTableState.filter` 尚未同步到工程状态（N4d）；DBC 资源/通道当前仅作用于会话，工程持久化待 N4d；`monitor_refresh_rate` 尚未接入帧表刷新节流（N4d；`time_format` 与 `can_id_format` 已接入帧表显示）；单文件时间轴仍为 DragValue，播放列表拖拽排序未实现；Ribbon 播放快捷按钮尚未接线。
 
 合计约 **8~12 周**（与上位计划一致）。
 

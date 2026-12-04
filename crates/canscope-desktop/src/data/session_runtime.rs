@@ -19,6 +19,7 @@ use parking_lot::RwLock;
 use thiserror::Error;
 
 const FRAME_LOG_LIMIT: usize = 200_000;
+const FRAME_LOG_CHUNK_CAPACITY: usize = 400;
 
 pub struct SessionRuntime {
     pub store: Arc<RwLock<ChartDataStore>>,
@@ -35,18 +36,25 @@ pub struct SessionRuntime {
 
 #[derive(Clone, Default)]
 pub struct FrameLog {
-    rows: std::collections::VecDeque<(u64, FrameRow)>,
+    chunks: VecDeque<Arc<FrameLogChunk>>,
+    first_offset: usize,
+    len: usize,
     next_sequence: u64,
+}
+
+struct FrameLogChunk {
+    rows: Vec<(u64, FrameRow)>,
 }
 
 impl FrameLog {
     pub fn len(&self) -> usize {
-        self.rows.len()
+        self.len
     }
 
     pub fn first_sequence(&self) -> u64 {
-        self.rows
+        self.chunks
             .front()
+            .and_then(|chunk| chunk.rows.get(self.first_offset))
             .map_or(self.next_sequence, |(sequence, _)| *sequence)
     }
 
@@ -55,27 +63,40 @@ impl FrameLog {
     }
 
     fn last_timestamp(&self) -> Option<f64> {
-        self.rows.back().map(|(_, row)| row.frame.timestamp)
+        self.chunks
+            .back()
+            .and_then(|chunk| chunk.rows.last())
+            .map(|(_, row)| row.frame.timestamp)
     }
 
     pub fn row(&self, sequence: u64) -> Option<&FrameRow> {
-        let index = sequence.checked_sub(self.first_sequence())? as usize;
-        self.rows.get(index).map(|(_, row)| row)
+        let offset = sequence.checked_sub(self.first_sequence())?;
+        if offset >= self.len as u64 {
+            return None;
+        }
+
+        let mut left = 0;
+        let mut right = self.chunks.len();
+        while left < right {
+            let middle = left + (right - left) / 2;
+            let chunk_start = self.chunks.get(middle)?.rows.first()?.0;
+            if chunk_start <= sequence {
+                left = middle + 1;
+            } else {
+                right = middle;
+            }
+        }
+        let chunk = self.chunks.get(left.checked_sub(1)?)?;
+        let chunk_offset = sequence.checked_sub(chunk.rows.first()?.0)? as usize;
+        chunk.rows.get(chunk_offset).map(|(_, row)| row)
     }
 
     #[cfg(test)]
     pub fn append_test_row(&mut self, row: FrameRow) {
-        if self.rows.len() == FRAME_LOG_LIMIT {
-            self.rows.pop_front();
-        }
-        self.rows.push_back((self.next_sequence, row));
-        self.next_sequence = self.next_sequence.saturating_add(1);
+        self.append_row(row);
     }
 
     fn append(&mut self, frame: &PlaybackFrame, driver: &PlaybackDriver) {
-        if self.rows.len() == FRAME_LOG_LIMIT {
-            self.rows.pop_front();
-        }
         let can_frame = CanFrame {
             timestamp: frame.timestamp,
             bus_id: frame.bus_id,
@@ -90,16 +111,12 @@ impl FrameLog {
             data: *frame.data,
         };
         let (time_origin, start_time) = driver.frame_time_context(frame);
-        self.rows.push_back((
-            self.next_sequence,
-            FrameRow {
-                frame: can_frame,
-                message_name: frame.message_name.clone(),
-                time_origin,
-                start_time,
-            },
-        ));
-        self.next_sequence = self.next_sequence.saturating_add(1);
+        self.append_row(FrameRow {
+            frame: can_frame,
+            message_name: frame.message_name.clone(),
+            time_origin,
+            start_time,
+        });
     }
 
     fn append_batch(&mut self, frames: &[PlaybackFrame], driver: &PlaybackDriver) {
@@ -109,7 +126,44 @@ impl FrameLog {
     }
 
     fn clear(&mut self) {
-        self.rows.clear();
+        self.chunks.clear();
+        self.first_offset = 0;
+        self.len = 0;
+    }
+
+    fn append_row(&mut self, row: FrameRow) {
+        if self.len == FRAME_LOG_LIMIT {
+            self.evict_oldest();
+        }
+
+        let sequence = self.next_sequence;
+        if let Some(chunk) = self
+            .chunks
+            .back_mut()
+            .and_then(Arc::get_mut)
+            .filter(|chunk| chunk.rows.len() < FRAME_LOG_CHUNK_CAPACITY)
+        {
+            chunk.rows.push((sequence, row));
+        } else {
+            self.chunks.push_back(Arc::new(FrameLogChunk {
+                rows: vec![(sequence, row)],
+            }));
+        }
+        self.len += 1;
+        self.next_sequence = self.next_sequence.saturating_add(1);
+    }
+
+    fn evict_oldest(&mut self) {
+        self.first_offset += 1;
+        self.len -= 1;
+        if self
+            .chunks
+            .front()
+            .is_some_and(|chunk| self.first_offset == chunk.rows.len())
+        {
+            self.chunks.pop_front();
+            self.first_offset = 0;
+        }
     }
 
     #[cfg(test)]
@@ -634,6 +688,49 @@ mod tests {
     };
     use std::fs;
     use std::time::Duration;
+
+    fn frame_log_row(timestamp: f64) -> FrameRow {
+        FrameRow {
+            frame: CanFrame {
+                timestamp,
+                bus_id: 0,
+                can_id: 0x100,
+                is_extended: false,
+                is_remote: false,
+                is_fd: false,
+                is_brs: false,
+                is_error: false,
+                is_tx: false,
+                dlc: 0,
+                data: [0; 64],
+            },
+            message_name: None,
+            time_origin: 0.0,
+            start_time: None,
+        }
+    }
+
+    #[test]
+    fn frame_log_clone_shares_immutable_chunks_and_survives_eviction() {
+        let mut log = FrameLog::default();
+        for index in 0..FRAME_LOG_CHUNK_CAPACITY {
+            log.append_test_row(frame_log_row(index as f64));
+        }
+        let snapshot = log.clone();
+
+        assert!(Arc::ptr_eq(&log.chunks[0], &snapshot.chunks[0]));
+        log.evict_oldest();
+        log.append_test_row(frame_log_row(FRAME_LOG_CHUNK_CAPACITY as f64));
+
+        assert_eq!(log.len(), FRAME_LOG_CHUNK_CAPACITY);
+        assert_eq!(log.first_sequence(), 1);
+        assert_eq!(log.row(0), None);
+        assert_eq!(log.row(1).unwrap().frame.timestamp, 1.0);
+        assert_eq!(snapshot.len(), FRAME_LOG_CHUNK_CAPACITY);
+        assert_eq!(snapshot.first_sequence(), 0);
+        assert_eq!(snapshot.row(0).unwrap().frame.timestamp, 0.0);
+        assert_eq!(snapshot.row(FRAME_LOG_CHUNK_CAPACITY as u64), None);
+    }
 
     #[test]
     fn duplicate_paths_are_not_queued_while_indexing() {
