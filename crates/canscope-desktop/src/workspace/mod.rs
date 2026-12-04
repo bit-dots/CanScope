@@ -2,12 +2,14 @@ pub mod geometry;
 
 use crate::data::client::ChartDataClient;
 use crate::data::session_runtime::SessionRuntime;
-use crate::theme::{BG_SECONDARY, BG_TERTIARY, BORDER, TEXT_PRIMARY};
+use crate::theme::{BG_SECONDARY, BG_TERTIARY, BORDER, TEXT_PRIMARY, sans_font};
+use crate::ui::components;
 use crate::ui::frame_table::FrameTableState;
 use crate::ui::playback::PlaybackPanelState;
 use crate::ui::resource::ResourcePanelState;
 use canscope_app_core::{AppState, Event, PanelKind, PanelRect};
 use egui::{Align2, Area, Id, Pos2, Sense, Ui};
+use egui_lucide::Lucide;
 
 use geometry::{
     DragDelta, ResizeDirection, SnapTarget, apply_snap, drag_to, resize, restore_from_max,
@@ -155,7 +157,7 @@ pub fn render(
                             title_bar.rect.left_center() + egui::vec2(8.0, 0.0),
                             Align2::LEFT_CENTER,
                             title,
-                            egui::FontId::proportional(13.0),
+                            sans_font(13.0, 500),
                             TEXT_PRIMARY,
                         );
 
@@ -165,13 +167,7 @@ pub fn render(
                             egui::vec2(22.0, 22.0),
                         );
                         let close_response = ui.interact(close_rect, close_id, Sense::click());
-                        ui.painter().text(
-                            close_rect.center(),
-                            Align2::CENTER_CENTER,
-                            "×",
-                            egui::FontId::proportional(16.0),
-                            TEXT_PRIMARY,
-                        );
+                        ui.put(close_rect, components::icon(Lucide::X, 16.0));
                         if close_response.clicked() {
                             state.apply(canscope_app_core::Command::ClosePanel(panel_id));
                         }
@@ -183,13 +179,7 @@ pub fn render(
                         );
                         let minimize_response =
                             ui.interact(minimize_rect, minimize_id, Sense::click());
-                        ui.painter().text(
-                            minimize_rect.center(),
-                            Align2::CENTER_CENTER,
-                            "—",
-                            egui::FontId::proportional(13.0),
-                            TEXT_PRIMARY,
-                        );
+                        ui.put(minimize_rect, components::icon(Lucide::Minus, 16.0));
                         if minimize_response.clicked() {
                             state.apply(canscope_app_core::Command::SetPanelMinimized {
                                 id: panel_id,

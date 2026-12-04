@@ -274,10 +274,10 @@ pub fn render(
         }
         let mut speed = playback.speed;
         egui::ComboBox::from_label("倍速")
-            .selected_text(format!("{speed:.2}×"))
+            .selected_text(format!("{speed:.2} 倍"))
             .show_ui(ui, |ui| {
                 for option in [0.25, 0.5, 0.75, 1.0, 1.5, 2.0, 4.0, 8.0, 16.0, 32.0] {
-                    ui.selectable_value(&mut speed, option, format!("{option:.2}×"));
+                    ui.selectable_value(&mut speed, option, format!("{option:.2} 倍"));
                 }
             });
         if speed != playback.speed {
@@ -550,7 +550,7 @@ pub fn render(
     root.separator();
     let position = playback
         .current_time
-        .map_or_else(|| "—".to_string(), |time| format!("{time:.3}s"));
+        .map_or_else(|| "未知".to_string(), |time| format!("{time:.3}s"));
     let duration = state
         .session
         .source_meta

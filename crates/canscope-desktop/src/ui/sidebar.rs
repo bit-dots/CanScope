@@ -105,15 +105,6 @@ pub fn render(
                         .is_some_and(|chart| chart.visible.contains(&signal.key));
                     let mut checked = visible;
                     ui.horizontal(|ui| {
-                        ui.colored_label(
-                            egui::Color32::from_rgba_unmultiplied(
-                                signal.color[0],
-                                signal.color[1],
-                                signal.color[2],
-                                signal.color[3],
-                            ),
-                            "●",
-                        );
                         let response = ui.checkbox(&mut checked, &signal.name);
                         if response.changed() {
                             state.apply(Command::ToggleSignalVisible(signal.key.clone()));
@@ -147,7 +138,7 @@ pub fn render(
                             if let Some(summary) = summaries.get(index - row_start) {
                                 let value_label = summary
                                     .value
-                                    .map_or_else(|| "—".to_owned(), |value| format!("{value}"));
+                                    .map_or_else(|| "无".to_owned(), |value| format!("{value}"));
                                 let value_kind = if state
                                     .chart
                                     .as_ref()
@@ -161,7 +152,7 @@ pub fn render(
                                     (Some(min), Some(max)) => {
                                         format!("视窗 min {min} · max {max}")
                                     }
-                                    _ => "视窗 min — · max —".to_owned(),
+                                    _ => "视窗范围无".to_owned(),
                                 };
                                 ui.small(format!(
                                     "{value_kind} {value_label} {} · {bounds_label}",

@@ -14,6 +14,8 @@ rfd = "0.18"
 eframe = { version = "0.37", default-features = false, features = ["wgpu", "default_fonts", "clipboard", "accesskit"] }
 egui = "0.37"
 egui-wgpu = "0.37"
+egui_extras = { version = "0.37", features = ["svg"] }
+egui-lucide = "0.2.0"
 parking_lot = "0.12"
 wgpu = "30"
 bytemuck = { version = "1", features = ["derive"] }

@@ -261,7 +261,7 @@ pub fn render(
                             }
                             if channel.dbc_paths.is_empty()
                                 && ui
-                                    .add_enabled(can_edit, egui::Button::new("×"))
+                                    .add_enabled(can_edit, egui::Button::new("删除"))
                                     .on_hover_text("删除通道")
                                     .clicked()
                             {
