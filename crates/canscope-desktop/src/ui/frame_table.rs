@@ -1668,6 +1668,104 @@ mod tests {
     use std::rc::Rc;
 
     #[test]
+    #[ignore = "manual SourceQuery worker end-to-end latency benchmark"]
+    fn benchmark_source_query_worker_end_to_end_latency() {
+        let directory =
+            std::env::temp_dir().join(format!("canscope_source_query_e2e_{}", std::process::id()));
+        let cache_dir = directory.join("cache");
+        std::fs::create_dir_all(&directory).unwrap();
+        let asc_path = directory.join("trace.asc");
+        let mut asc = String::from(
+            "date Wed Dec 31 13:15:30 2025\nbase hex timestamps absolute\nBegin Triggerblock Wed Dec 31 13:15:30 2025\n",
+        );
+        for index in 0..100_000 {
+            asc.push_str(&format!(
+                "{:.6} 1 100 Rx d 8 00 00 00 00 00 00 00 00\n",
+                index as f64 / 1000.0
+            ));
+        }
+        asc.push_str("End Triggerblock\n");
+        std::fs::write(&asc_path, asc).unwrap();
+
+        let mut session = SessionRuntime::default();
+        session.begin_add_asc(&asc_path, &cache_dir);
+        let indexing_deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while !session.poll_index_task().unwrap() {
+            assert!(
+                std::time::Instant::now() < indexing_deadline,
+                "ASC indexing timed out"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        let filter = FrameFilter {
+            can_id: "0x100".into(),
+            data_hex: "00".into(),
+            ..FrameFilter::default()
+        };
+        let mut table = FrameTableState::default();
+        table.prepare_source_query(session.source_query_revision(), &filter);
+        let table = Rc::new(RefCell::new(table));
+        let table_for_ui = Rc::clone(&table);
+        let mut harness = Harness::builder()
+            .allow_missing_glyphs()
+            .with_accessibility_check(false)
+            .build_ui(|ui| {
+                table_for_ui
+                    .borrow_mut()
+                    .load_requested_source_page(ui, &session, &filter);
+            });
+
+        let mut latencies_ms = Vec::with_capacity(30);
+        for sample in 0..30 {
+            let offset = match sample % 3 {
+                0 => 0,
+                1 => 50_000,
+                _ => 99_000,
+            };
+            if sample > 0 {
+                table.borrow_mut().request_source_page(offset);
+            }
+            let started = std::time::Instant::now();
+            harness.run();
+            let deadline = started + Duration::from_secs(5);
+            loop {
+                let state = table.borrow();
+                if state
+                    .source_page
+                    .as_ref()
+                    .is_some_and(|page| page.offset == offset)
+                    && state.requested_source_page.is_none()
+                {
+                    break;
+                }
+                drop(state);
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "SourceQuery response timed out for offset {offset}"
+                );
+                std::thread::sleep(Duration::from_millis(50));
+                harness.run();
+            }
+            let page = table.borrow().source_page.clone().unwrap();
+            assert_eq!(page.total, 100_000);
+            assert_eq!(page.rows.len(), 512);
+            latencies_ms.push(started.elapsed().as_secs_f64() * 1000.0);
+        }
+
+        latencies_ms.sort_by(f64::total_cmp);
+        let p50 = latencies_ms[(latencies_ms.len() * 50).div_ceil(100) - 1];
+        let p95 = latencies_ms[(latencies_ms.len() * 95).div_ceil(100) - 1];
+        println!(
+            "SourceQuery UI end-to-end (100k ASC rows, page 512, 30 requests, 50ms response poll): p50={p50:.3}ms, p95={p95:.3}ms"
+        );
+        drop(harness);
+        drop(table);
+        drop(session);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
     fn display_snapshot_obeys_refresh_rate_and_pause_state() {
         let mut log = FrameLog::default();
         log.append_test_row(frame(1.0, 0x100));
