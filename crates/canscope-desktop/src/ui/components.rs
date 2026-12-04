@@ -199,6 +199,42 @@ pub fn icon_button_with_color(
     icon_button_image(ui, icon_with_color(icon, size, color), size, tooltip, true)
 }
 
+pub fn icon_button_ghost_with_color(
+    ui: &mut Ui,
+    icon: Lucide,
+    size: f32,
+    color: egui::Color32,
+    tooltip: &str,
+    hover_fill: egui::Color32,
+    hover_stroke: egui::Stroke,
+) -> Response {
+    ui.scope(|ui| {
+        let visuals = &mut ui.visuals_mut().widgets;
+        visuals.inactive.bg_fill = egui::Color32::TRANSPARENT;
+        visuals.inactive.weak_bg_fill = egui::Color32::TRANSPARENT;
+        visuals.inactive.bg_stroke = egui::Stroke::NONE;
+        visuals.hovered.bg_fill = hover_fill;
+        visuals.hovered.weak_bg_fill = hover_fill;
+        visuals.hovered.bg_stroke = hover_stroke;
+        visuals.active.bg_fill = hover_fill;
+        visuals.active.weak_bg_fill = hover_fill;
+        visuals.active.bg_stroke = hover_stroke;
+
+        let response =
+            icon_button_image(ui, icon_with_color(icon, size, color), size, tooltip, true);
+        if response.has_focus() {
+            ui.painter().rect_stroke(
+                response.rect.expand(2.0),
+                CornerRadius::same(4),
+                egui::Stroke::new(2.0, FOCUS_RING),
+                egui::StrokeKind::Inside,
+            );
+        }
+        response
+    })
+    .inner
+}
+
 fn icon_button_image(
     ui: &mut Ui,
     icon: LucideIcon,
@@ -772,6 +808,41 @@ mod tests {
         let icon = icon(Lucide::X, 16.0);
         assert_eq!(icon.icon_id(), Lucide::X);
         assert!(icon.svg().contains("stroke-width=\"2\""));
+    }
+
+    #[test]
+    fn ghost_icon_button_has_no_background_when_idle() {
+        let button_rect = std::cell::Cell::new(None);
+        let mut harness = Harness::builder()
+            .allow_missing_glyphs()
+            .with_accessibility_check(false)
+            .build_ui(|ui| {
+                button_rect.set(Some(
+                    icon_button_ghost_with_color(
+                        ui,
+                        Lucide::X,
+                        15.0,
+                        egui::Color32::TRANSPARENT,
+                        "移除",
+                        ERROR.gamma_multiply(0.12),
+                        egui::Stroke::NONE,
+                    )
+                    .rect,
+                ));
+            });
+        harness.remove_cursor();
+        harness.run();
+        let button_rect = button_rect.get().expect("icon button should render");
+
+        assert!(harness.output().shapes.iter().any(|clipped| {
+            matches!(
+                &clipped.shape,
+                egui::epaint::Shape::Rect(rect)
+                    if rect.rect == button_rect
+                        && rect.corner_radius == CornerRadius::same(4)
+                        && rect.fill == egui::Color32::TRANSPARENT
+            )
+        }));
     }
 
     #[test]
