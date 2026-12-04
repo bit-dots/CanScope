@@ -49,7 +49,7 @@ struct SourceQueryWorker {
 }
 
 impl SourceQueryWorker {
-    fn new() -> std::io::Result<Self> {
+    fn new(ctx: egui::Context) -> std::io::Result<Self> {
         let (request_sender, request_receiver) =
             std::sync::mpsc::sync_channel::<SourcePageRequest>(1);
         let (response_sender, response_receiver) =
@@ -74,6 +74,7 @@ impl SourceQueryWorker {
                                 if response_sender.send(response).is_err() {
                                     break;
                                 }
+                                ctx.request_repaint();
                                 continue;
                             }
                         }
@@ -99,6 +100,7 @@ impl SourceQueryWorker {
                     {
                         break;
                     }
+                    ctx.request_repaint();
                 }
             })?;
         Ok(Self {
@@ -293,7 +295,7 @@ impl FrameTableState {
         filter: &FrameFilter,
     ) {
         if self.source_query_worker.is_none() {
-            match SourceQueryWorker::new() {
+            match SourceQueryWorker::new(ui.ctx().clone()) {
                 Ok(worker) => self.source_query_worker = Some(worker),
                 Err(error) => {
                     tracing::error!(%error, "failed to start frame source query worker");
@@ -360,10 +362,6 @@ impl FrameTableState {
                     self.source_error = Some("源查询工作线程已停止".into());
                 }
             }
-        }
-
-        if self.requested_source_page.is_some() && self.source_error.is_none() {
-            ui.ctx().request_repaint_after(Duration::from_millis(50));
         }
     }
 
@@ -1744,7 +1742,7 @@ mod tests {
                     std::time::Instant::now() < deadline,
                     "SourceQuery response timed out for offset {offset}"
                 );
-                std::thread::sleep(Duration::from_millis(50));
+                std::thread::sleep(Duration::from_millis(1));
                 harness.run();
             }
             let page = table.borrow().source_page.clone().unwrap();
@@ -1757,7 +1755,7 @@ mod tests {
         let p50 = latencies_ms[(latencies_ms.len() * 50).div_ceil(100) - 1];
         let p95 = latencies_ms[(latencies_ms.len() * 95).div_ceil(100) - 1];
         println!(
-            "SourceQuery UI end-to-end (100k ASC rows, page 512, 30 requests, 50ms response poll): p50={p50:.3}ms, p95={p95:.3}ms"
+            "SourceQuery UI end-to-end (100k ASC rows, page 512, 30 requests, worker repaint, 1ms harness wait): p50={p50:.3}ms, p95={p95:.3}ms"
         );
         drop(harness);
         drop(table);
