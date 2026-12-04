@@ -2,7 +2,7 @@ rect [[8.0 8.0] - [1272.0 792.0]], fill #1B_1B_1B_FF, texture Managed(0), stroke
 rect [[8.0 8.0] - [1272.0 792.0]], fill #18_1A_1B_FF, texture Managed(0), stroke #00_00_00_00, radius CornerRadius { nw: 0, ne: 0, sw: 0, se: 0 }
 rect [[56.0 29.5] - [81.0 54.5]], fill #FF_FF_FF_FF, texture Managed(11), stroke #00_00_00_00, radius CornerRadius { nw: 0, ne: 0, sw: 0, se: 0 }
 text "CanScope" at [91.0 33.0], size [96.0 18.0], colors [#E2_E5_E3_FF]
-rect [[1239.0 28.0] - [1272.0 56.0]], fill #32_32_32_FF, texture Managed(0), stroke #00_00_00_00, radius CornerRadius { nw: 4, ne: 4, sw: 4, se: 4 }
+rect [[1239.0 28.0] - [1272.0 56.0]], fill #00_00_00_00, texture Managed(0), stroke #00_00_00_00, radius CornerRadius { nw: 4, ne: 4, sw: 4, se: 4 }
 rect [[1247.0 34.0] - [1264.0 51.0]], fill #FF_FF_FF_FF, texture Managed(2), stroke #00_00_00_00, radius CornerRadius { nw: 0, ne: 0, sw: 0, se: 0 }
 text "CAN 总线回放与分析" at [210.0 293.5], size [88.0 14.0], colors [#A1_A8_A5_FF]
 text "启动" at [210.0 325.5], size [44.0 38.0], colors [#E2_E5_E3_FF]
@@ -26,7 +26,7 @@ text "Engine" at [711.5 407.0], size [54.0 17.0], colors [#E2_E5_E3_FF]
 text "2026-12-04 10:00" at [711.5 436.5], size [128.0 13.0], colors [#A1_A8_A5_FF]
 text "/tmp/engine.canscope" at [849.5 437.0], size [140.0 12.0], colors [#71_76_74_B3]
 rect [[1103.0 428.0] - [1119.0 444.0]], fill #FF_FF_FF_FF, texture Managed(8), stroke #00_00_00_00, radius CornerRadius { nw: 0, ne: 0, sw: 0, se: 0 }
-rect [[1124.0 422.0] - [1155.0 450.0]], fill #32_32_32_FF, texture Managed(0), stroke #00_00_00_00, radius CornerRadius { nw: 4, ne: 4, sw: 4, se: 4 }
+rect [[1124.0 422.0] - [1155.0 450.0]], fill #00_00_00_00, texture Managed(0), stroke #00_00_00_00, radius CornerRadius { nw: 4, ne: 4, sw: 4, se: 4 }
 rect [[1132.0 429.0] - [1147.0 444.0]], fill #FF_FF_FF_FF, texture Managed(10), stroke #00_00_00_00, radius CornerRadius { nw: 0, ne: 0, sw: 0, se: 0 }
 rect [[601.8 704.0] - [678.2 724.0]], fill #00_00_00_00, texture Managed(0), stroke #00_00_00_00, radius CornerRadius { nw: 0, ne: 0, sw: 0, se: 0 }
 text "启动时恢复上次工程" at [619.8 706.5], size [58.5 15.0], colors [#D7_D7_D7_FF]

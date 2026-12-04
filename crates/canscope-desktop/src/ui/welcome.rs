@@ -116,12 +116,14 @@ fn render_header(
             .color(theme::TEXT_PRIMARY),
     );
     header.with_layout(Layout::right_to_left(Align::Center), |ui| {
-        if components::icon_button_with_color(
+        if components::icon_button_ghost_with_color(
             ui,
             Lucide::Settings,
             17.0,
             theme::TEXT_SECONDARY,
             "全局设置",
+            theme::BG_SECONDARY,
+            Stroke::new(1.0, theme::BORDER),
         )
         .clicked()
         {
@@ -632,12 +634,14 @@ fn render_recent_item(ui: &mut Ui, entry: &RecentProjectEntry, actions: &mut Vec
             .layout(Layout::left_to_right(Align::Center)),
     );
     let remove_color = theme::TEXT_SECONDARY.gamma_multiply(if pointer_over { 0.7 } else { 0.0 });
-    if components::icon_button_with_color(
+    if components::icon_button_ghost_with_color(
         &mut remove_ui,
         Lucide::X,
         15.0,
         remove_color,
         &format!("从最近工程中移除 {}", entry.name),
+        theme::ERROR.gamma_multiply(0.12),
+        Stroke::NONE,
     )
     .clicked()
     {
