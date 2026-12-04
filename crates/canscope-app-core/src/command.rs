@@ -158,6 +158,8 @@ pub enum Command {
 pub enum Event {
     SessionChanged,
     ProjectChanged,
+    SaveProjectRequested,
+    SaveProjectAsRequested,
     SettingsChanged,
     FrameFilterChanged(FrameFilter),
     PlaybackCommandRequested(PlaybackCommand),

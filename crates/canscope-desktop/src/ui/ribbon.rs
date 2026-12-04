@@ -8,6 +8,24 @@ pub fn render(root: &mut Ui, state: &mut AppState) -> Vec<Event> {
         .show(root, |ui| {
             ui.horizontal_centered(|ui| {
                 ui.vertical(|ui| {
+                    ui.label(RichText::new("文件").size(11.0).strong());
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add(egui::Button::new("保存").min_size([56.0, 30.0].into()))
+                            .clicked()
+                        {
+                            events.push(Event::SaveProjectRequested);
+                        }
+                        if ui
+                            .add(egui::Button::new("另存为").min_size([64.0, 30.0].into()))
+                            .clicked()
+                        {
+                            events.push(Event::SaveProjectAsRequested);
+                        }
+                    });
+                });
+                ui.separator();
+                ui.vertical(|ui| {
                     ui.label(RichText::new("连接 / 测量").size(11.0).strong());
                     ui.horizontal(|ui| {
                         ui.add_enabled(
@@ -107,5 +125,28 @@ mod tests {
 
         assert_eq!(state.panels.len(), 1);
         assert_eq!(state.panels[0].kind, PanelKind::Resource);
+    }
+
+    #[test]
+    fn project_save_buttons_emit_save_events() {
+        let mut state = AppState::default();
+        let events = std::cell::RefCell::new(Vec::new());
+        let mut harness = Harness::builder().allow_missing_glyphs().build_ui(|ui| {
+            events.borrow_mut().extend(render(ui, &mut state));
+        });
+
+        harness.get_by_label("保存").click();
+        harness.run();
+        drop(harness);
+        assert!(events.borrow().contains(&Event::SaveProjectRequested));
+
+        events.borrow_mut().clear();
+        let mut harness = Harness::builder().allow_missing_glyphs().build_ui(|ui| {
+            events.borrow_mut().extend(render(ui, &mut state));
+        });
+        harness.get_by_label("另存为").click();
+        harness.run();
+        drop(harness);
+        assert!(events.borrow().contains(&Event::SaveProjectAsRequested));
     }
 }
