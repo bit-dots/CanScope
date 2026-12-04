@@ -6,9 +6,9 @@ use std::thread::JoinHandle;
 use std::time::Instant;
 
 use canscope_app_core::{
-    ChannelBinding, ChartSignalRef, DbcConflictPolicy, DbcResource, FrameRow, IndexTaskMessage,
-    LoopScope, PlaybackDriver, PlaybackDriverError, PlaybackFrame, PlaybackMode, PlaybackTick,
-    PlaylistEntrySnapshot, ProjectConfig, SessionSnapshot, SourceChannelMapping,
+    CacheSettings, ChannelBinding, ChartSignalRef, DbcConflictPolicy, DbcResource, FrameRow,
+    IndexTaskMessage, LoopScope, PlaybackDriver, PlaybackDriverError, PlaybackFrame, PlaybackMode,
+    PlaybackTick, PlaylistEntrySnapshot, ProjectConfig, SessionSnapshot, SourceChannelMapping,
     SourceQuerySnapshot, start_asc_index_task,
 };
 #[cfg(test)]
@@ -22,6 +22,7 @@ use thiserror::Error;
 
 const FRAME_LOG_LIMIT: usize = 200_000;
 const FRAME_LOG_CHUNK_CAPACITY: usize = 400;
+const FRAME_LOG_BYTES_PER_ROW_ESTIMATE: u64 = 256;
 
 pub struct SessionRuntime {
     pub store: Arc<RwLock<ChartDataStore>>,
@@ -36,14 +37,46 @@ pub struct SessionRuntime {
     loop_scope: LoopScope,
     project_loading: bool,
     project_seek_after_index: Option<f64>,
+    cache_full_policy: CacheFullPolicy,
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct FrameLog {
     chunks: VecDeque<Arc<FrameLogChunk>>,
     first_offset: usize,
     len: usize,
     next_sequence: u64,
+    limit: usize,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum CacheFullPolicy {
+    #[default]
+    EvictOldest,
+    ClearAll,
+    StopMeasurement,
+}
+
+impl CacheFullPolicy {
+    fn from_setting(value: &str) -> Self {
+        match value {
+            "clear-all" => Self::ClearAll,
+            "stop-measurement" => Self::StopMeasurement,
+            _ => Self::EvictOldest,
+        }
+    }
+}
+
+impl Default for FrameLog {
+    fn default() -> Self {
+        Self {
+            chunks: VecDeque::new(),
+            first_offset: 0,
+            len: 0,
+            next_sequence: 0,
+            limit: FRAME_LOG_LIMIT,
+        }
+    }
 }
 
 struct FrameLogChunk {
@@ -64,6 +97,17 @@ impl FrameLog {
 
     pub fn next_sequence(&self) -> u64 {
         self.next_sequence
+    }
+
+    fn set_limit(&mut self, limit: usize) {
+        self.limit = limit.clamp(1, FRAME_LOG_LIMIT);
+        while self.len > self.limit {
+            self.evict_oldest();
+        }
+    }
+
+    fn is_full(&self) -> bool {
+        self.len >= self.limit
     }
 
     fn last_timestamp(&self) -> Option<f64> {
@@ -136,7 +180,7 @@ impl FrameLog {
     }
 
     fn append_row(&mut self, row: FrameRow) {
-        if self.len == FRAME_LOG_LIMIT {
+        if self.len >= self.limit {
             self.evict_oldest();
         }
 
@@ -215,6 +259,7 @@ impl Default for SessionRuntime {
             loop_scope: LoopScope::All,
             project_loading: false,
             project_seek_after_index: None,
+            cache_full_policy: CacheFullPolicy::default(),
         }
     }
 }
@@ -656,6 +701,20 @@ impl SessionRuntime {
         self.frame_log.clear();
     }
 
+    pub fn configure_cache(&mut self, settings: &CacheSettings) {
+        let total_limit = settings.memory_limit_mb.map_or_else(
+            || MemoryBudget::default_budget().total_limit_bytes,
+            |limit| u64::from(limit.max(16)).saturating_mul(1024 * 1024),
+        );
+        let chartdata_limit = total_limit.saturating_mul(3) / 4;
+        let frame_log_limit = (total_limit.saturating_sub(chartdata_limit)
+            / FRAME_LOG_BYTES_PER_ROW_ESTIMATE)
+            .clamp(1, FRAME_LOG_LIMIT as u64) as usize;
+        self.store.read().set_budget(chartdata_limit.max(1));
+        self.frame_log.set_limit(frame_log_limit);
+        self.cache_full_policy = CacheFullPolicy::from_setting(&settings.full_policy);
+    }
+
     pub fn decode_frame_signals(
         &self,
         frame: &CanFrame,
@@ -753,7 +812,7 @@ impl SessionRuntime {
         let Some(tick) = self.driver.step_forward()? else {
             return Ok(None);
         };
-        self.append_step_tick(&tick);
+        self.append_step_tick(&tick)?;
         Ok(Some(tick))
     }
 
@@ -761,7 +820,7 @@ impl SessionRuntime {
         let Some(tick) = self.driver.step_back()? else {
             return Ok(None);
         };
-        self.append_step_tick(&tick);
+        self.append_step_tick(&tick)?;
         Ok(Some(tick))
     }
 
@@ -800,10 +859,10 @@ impl SessionRuntime {
         let frame_start = frame_rollback_start.unwrap_or(0);
         self.frame_log
             .append_batch(&tick.frames[frame_start..], &self.driver);
-        Ok(())
+        self.apply_cache_full_policy()
     }
 
-    fn append_step_tick(&mut self, tick: &PlaybackTick) {
+    fn append_step_tick(&mut self, tick: &PlaybackTick) -> Result<(), SessionRuntimeError> {
         if let Some(last_appended) = self.last_appended_timestamp
             && let Some(step_timestamp) = tick.decoded.last().map(|sample| sample.timestamp)
         {
@@ -814,6 +873,29 @@ impl SessionRuntime {
             }
         }
         self.frame_log.append_batch(&tick.frames, &self.driver);
+        self.apply_cache_full_policy()
+    }
+
+    fn apply_cache_full_policy(&mut self) -> Result<(), SessionRuntimeError> {
+        let info = self.store.read().session_info();
+        let chartdata_full =
+            info.over_budget || info.raw_bytes.saturating_add(info.lod_bytes) >= info.budget_bytes;
+        if !self.frame_log.is_full() && !chartdata_full {
+            return Ok(());
+        }
+
+        match self.cache_full_policy {
+            CacheFullPolicy::EvictOldest => {}
+            CacheFullPolicy::ClearAll => {
+                self.store.read().clear();
+                self.register_selected_signals()?;
+                self.frame_log.clear();
+                self.last_appended_timestamp = None;
+                self.chartdata_resume_floor = None;
+            }
+            CacheFullPolicy::StopMeasurement => self.driver.pause(),
+        }
+        Ok(())
     }
 
     fn append_decoded(&mut self, tick: &PlaybackTick) -> Result<bool, SessionRuntimeError> {
@@ -1043,6 +1125,25 @@ mod tests {
         assert_eq!(snapshot.first_sequence(), 0);
         assert_eq!(snapshot.row(0).unwrap().frame.timestamp, 0.0);
         assert_eq!(snapshot.row(FRAME_LOG_CHUNK_CAPACITY as u64), None);
+    }
+
+    #[test]
+    fn custom_cache_settings_configure_budgets_and_full_policy() {
+        let mut runtime = SessionRuntime::default();
+        runtime.configure_cache(&CacheSettings {
+            memory_limit_mb: Some(16),
+            full_policy: "stop-measurement".into(),
+        });
+
+        assert_eq!(
+            runtime.store.read().session_info().budget_bytes,
+            12 * 1024 * 1024
+        );
+        assert_eq!(runtime.frame_log.limit, 16_384);
+        assert!(matches!(
+            runtime.cache_full_policy,
+            CacheFullPolicy::StopMeasurement
+        ));
     }
 
     #[test]

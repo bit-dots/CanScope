@@ -130,6 +130,8 @@ pub struct FrameTableState {
     source_error: Option<String>,
     table_paused: bool,
     paused_snapshot: Option<FrameLog>,
+    display_snapshot: Option<Arc<FrameLog>>,
+    last_snapshot_update: Option<f64>,
     paused_source_query: Option<PausedSourceQuery>,
     paused_highlight_sequences: BTreeSet<u64>,
     clear_confirm_until: Option<f64>,
@@ -160,6 +162,21 @@ pub struct FrameTableState {
 }
 
 impl FrameTableState {
+    fn refresh_display_snapshot(&mut self, log: &FrameLog, now: f64, refresh_rate: u8) {
+        if self.table_paused {
+            return;
+        }
+        let refresh_interval = 1.0 / f64::from(refresh_rate.clamp(1, 30));
+        if self.display_snapshot.is_none()
+            || self
+                .last_snapshot_update
+                .is_none_or(|last| now - last >= refresh_interval)
+        {
+            self.display_snapshot = Some(Arc::new(log.clone()));
+            self.last_snapshot_update = Some(now);
+        }
+    }
+
     fn freeze_source_query(&mut self, current_revision: u64) {
         let filter = self
             .source_filter
@@ -485,6 +502,13 @@ pub fn render(
 ) -> Vec<Event> {
     let mut events = Vec::new();
     let initial_filter = state.filter.clone();
+    let now = ui.input(|input| input.time);
+    state.refresh_display_snapshot(log, now, app_state.settings.frame.monitor_refresh_rate);
+    let display_log = state
+        .display_snapshot
+        .clone()
+        .unwrap_or_else(|| Arc::new(log.clone()));
+    let display_log = display_log.as_ref();
     if state.decoded_cache_revision != Some(revision) {
         state.decoded_cache.clear();
         state.expanded_rows.clear();
@@ -590,7 +614,6 @@ pub fn render(
             });
     });
     ui.horizontal_wrapped(|ui| {
-        let now = ui.input(|input| input.time);
         if ui
             .button(if state.table_paused {
                 "继续表格"
@@ -601,13 +624,14 @@ pub fn render(
         {
             state.table_paused = !state.table_paused;
             if state.table_paused {
-                state.paused_snapshot = Some(log.clone());
+                state.paused_snapshot = Some(display_log.clone());
                 state.freeze_source_query(revision);
                 state.freeze_highlights(now);
             } else {
                 state.paused_snapshot = None;
                 state.paused_source_query = None;
                 state.paused_highlight_sequences.clear();
+                state.last_snapshot_update = None;
             }
         }
         if state.clear_confirm_until.is_some_and(|until| now > until) {
@@ -625,6 +649,7 @@ pub fn render(
                 state.paused_source_query = None;
                 state.table_paused = false;
                 state.paused_highlight_sequences.clear();
+                state.last_snapshot_update = None;
                 state.selected_indices.clear();
                 state.selected_row = None;
                 state.matching_sequences.clear();
@@ -740,16 +765,16 @@ pub fn render(
         state.load_requested_source_page(ui, session, &source_query.filter);
     } else {
         let paused_snapshot = state.paused_snapshot.take();
-        let display_log = paused_snapshot.as_ref().unwrap_or(log);
-        state.refresh(display_log);
-        state.refresh_search(display_log);
+        let displayed_log = paused_snapshot.as_ref().unwrap_or(display_log);
+        state.refresh(displayed_log);
+        state.refresh_search(displayed_log);
         if app_state.settings.frame.highlight_changes && !state.table_paused {
-            state.refresh_change_highlights(display_log, ui.input(|input| input.time));
+            state.refresh_change_highlights(displayed_log, ui.input(|input| input.time));
         }
         state.paused_snapshot = paused_snapshot;
     }
     let paused_snapshot = state.paused_snapshot.take();
-    let display_log = paused_snapshot.as_ref().unwrap_or(log);
+    let display_log = paused_snapshot.as_ref().unwrap_or(display_log);
     let total = if source_mode {
         state.source_total.unwrap_or(0)
     } else {
@@ -1641,6 +1666,53 @@ mod tests {
     use egui_kittest::{Harness, kittest::Queryable};
     use std::cell::RefCell;
     use std::rc::Rc;
+
+    #[test]
+    fn display_snapshot_obeys_refresh_rate_and_pause_state() {
+        let mut log = FrameLog::default();
+        log.append_test_row(frame(1.0, 0x100));
+        let mut state = FrameTableState::default();
+
+        state.refresh_display_snapshot(&log, 10.0, 10);
+        let first_snapshot = Arc::clone(state.display_snapshot.as_ref().unwrap());
+        log.append_test_row(frame(2.0, 0x100));
+        state.refresh_display_snapshot(&log, 10.05, 10);
+        assert_eq!(
+            state
+                .display_snapshot
+                .as_ref()
+                .map(|snapshot| snapshot.len()),
+            Some(1)
+        );
+        assert!(Arc::ptr_eq(
+            state.display_snapshot.as_ref().unwrap(),
+            &first_snapshot
+        ));
+
+        state.refresh_display_snapshot(&log, 10.11, 10);
+        assert_eq!(
+            state
+                .display_snapshot
+                .as_ref()
+                .map(|snapshot| snapshot.len()),
+            Some(2)
+        );
+        assert!(!Arc::ptr_eq(
+            state.display_snapshot.as_ref().unwrap(),
+            &first_snapshot
+        ));
+
+        state.table_paused = true;
+        log.append_test_row(frame(3.0, 0x100));
+        state.refresh_display_snapshot(&log, 10.5, 10);
+        assert_eq!(
+            state
+                .display_snapshot
+                .as_ref()
+                .map(|snapshot| snapshot.len()),
+            Some(2)
+        );
+    }
 
     #[test]
     fn filter_cache_tracks_appended_and_evicted_log_rows() {

@@ -83,16 +83,24 @@ pub fn render(root: &mut Ui, state: &mut AppState) -> Vec<Event> {
                     }
                 });
                 ui.separator();
-                for (title, label) in [("分析", "分析"), ("工具", "工具")] {
-                    ui.vertical(|ui| {
-                        ui.label(RichText::new(title).size(11.0).strong());
-                        ui.add_enabled(
-                            false,
-                            egui::Button::new(label).min_size([72.0, 30.0].into()),
-                        );
-                    });
-                    ui.separator();
-                }
+                ui.vertical(|ui| {
+                    ui.label(RichText::new("分析").size(11.0).strong());
+                    ui.add_enabled(
+                        false,
+                        egui::Button::new("分析").min_size([72.0, 30.0].into()),
+                    );
+                });
+                ui.separator();
+                ui.vertical(|ui| {
+                    ui.label(RichText::new("工具").size(11.0).strong());
+                    if ui
+                        .add(egui::Button::new("设置").min_size([72.0, 30.0].into()))
+                        .clicked()
+                    {
+                        events.push(Event::SettingsRequested);
+                    }
+                });
+                ui.separator();
                 let sidebar_response =
                     ui.add(egui::Button::new("侧栏").min_size([72.0, 30.0].into()));
                 if sidebar_response.clicked() {

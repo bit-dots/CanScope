@@ -78,6 +78,7 @@ pub struct CanScopeApp {
     pending_project_switch: Option<PendingProjectSwitch>,
     recent_projects: Vec<RecentProjectEntry>,
     restoring_last_project: bool,
+    settings_draft: Option<canscope_app_core::AppSettings>,
     project_error: Option<String>,
 }
 
@@ -192,6 +193,7 @@ impl CanScopeApp {
             )
         });
         let mut session = SessionRuntime::default();
+        session.configure_cache(&state.settings.cache);
         let mut startup_traces: VecDeque<_> = startup_files.traces.into();
         let startup_dbc_paths = startup_files.dbcs;
         let mut startup_dbc_errors = Vec::new();
@@ -278,6 +280,7 @@ impl CanScopeApp {
             pending_project_switch: None,
             recent_projects,
             restoring_last_project,
+            settings_draft: None,
             project_error,
         };
         if let Some(path) = restore_path {
@@ -415,6 +418,14 @@ impl App for CanScopeApp {
                 latest,
                 self.target_format,
             ));
+        }
+        if let Some(action) = ui::settings::render(root, &mut self.settings_draft) {
+            match action {
+                ui::settings::SettingsAction::Apply(settings) => {
+                    self.apply_settings(settings);
+                }
+                ui::settings::SettingsAction::Cancel => self.settings_draft = None,
+            }
         }
         if let Some(error) = &self.project_error {
             let mut close = false;
@@ -611,7 +622,8 @@ impl CanScopeApp {
 
     fn create_new_project(&mut self, path: PathBuf) {
         let path = with_project_extension(path);
-        let project = empty_project_for_path(&path);
+        let mut project = empty_project_for_path(&path);
+        project.chart_view = Some(self.state.settings.chart.clone());
         match config::save_project(&path, &project) {
             Ok(()) => self.load_project(path, project),
             Err(error) => self.show_project_error(error.to_string()),
@@ -643,6 +655,14 @@ impl CanScopeApp {
         if self.state.chart.is_some() {
             self.state.chart = Some(ChartWindowState::default());
         }
+        let chart_view_defaults = self
+            .state
+            .session
+            .project
+            .config
+            .chart_view
+            .clone()
+            .unwrap_or_else(|| self.state.settings.chart.clone());
         let signals = self.session.signals().to_vec();
         if !signals.is_empty()
             && !self
@@ -655,9 +675,8 @@ impl CanScopeApp {
         }
         if self.state.chart.is_some() {
             self.state.apply(Command::SetChartSignals(signals.clone()));
-            if let Some(chart) = &mut self.state.chart
-                && let Some(view) = &self.state.session.project.config.chart_view
-            {
+            if let Some(chart) = &mut self.state.chart {
+                let view = &chart_view_defaults;
                 chart.view.lanes = if view.view_mode == "stacked" {
                     canscope_app_core::LaneMode::Split
                 } else {
@@ -706,6 +725,7 @@ impl CanScopeApp {
             match action {
                 WelcomeAction::NewProject => self.request_new_project(),
                 WelcomeAction::OpenProject => self.open_project_file_dialog(),
+                WelcomeAction::OpenSettings => self.open_settings(),
                 WelcomeAction::OpenRecent(path) => self.open_project_path_async(path),
                 WelcomeAction::RemoveRecent(path) => match config::remove_recent_project(&path) {
                     Ok(projects) => self.recent_projects = projects,
@@ -723,6 +743,24 @@ impl CanScopeApp {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    fn open_settings(&mut self) {
+        self.settings_draft = Some(self.state.settings.clone());
+    }
+
+    fn apply_settings(&mut self, mut settings: canscope_app_core::AppSettings) {
+        settings.normalize();
+        match config::save_settings(&settings) {
+            Ok(()) => {
+                self.session.configure_cache(&settings.cache);
+                self.state.settings = settings;
+                self.settings_draft = None;
+            }
+            Err(error) => {
+                self.show_project_error(format!("保存设置失败：{error}"));
             }
         }
     }
@@ -1097,6 +1135,7 @@ impl CanScopeApp {
                         .update_project_editor_fields(&self.state.session.project.config);
                 }
                 Event::OpenProjectRequested => self.open_project_file_dialog(),
+                Event::SettingsRequested => self.open_settings(),
                 Event::NewProjectRequested => self.request_new_project(),
                 Event::SaveProjectRequested => self.save_project(false),
                 Event::SaveProjectAsRequested => self.save_project(true),
