@@ -684,6 +684,15 @@ impl SessionRuntime {
         Ok(())
     }
 
+    pub fn reorder_playlist_entry(
+        &mut self,
+        from: usize,
+        to: usize,
+    ) -> Result<(), SessionRuntimeError> {
+        self.driver.reorder_playlist_entry(from, to)?;
+        Ok(())
+    }
+
     pub fn set_file_channel_mapping(
         &mut self,
         file_path: &str,
@@ -1181,6 +1190,49 @@ mod tests {
         }
         assert!(runtime.pending_index.is_none());
         assert!(runtime.queued_indices.is_empty());
+        fs::remove_dir_all(test_dir).unwrap();
+    }
+
+    #[test]
+    fn reordering_playlist_updates_runtime_order_and_source_revision() {
+        let test_dir = std::env::temp_dir().join(format!(
+            "canscope_session_runtime_{}_reorder",
+            std::process::id()
+        ));
+        let cache_dir = test_dir.join("cache");
+        fs::create_dir_all(&test_dir).unwrap();
+        let first_path = test_dir.join("first.asc");
+        let second_path = test_dir.join("second.asc");
+        let asc = b"date Wed Dec 31 10:00:00 2025\n\
+                    base hex timestamps absolute\n\
+                    Begin Triggerblock Wed Dec 31 10:00:00 2025\n\
+                    10.000000 1 100 Rx d 1 AA\n\
+                    End Triggerblock\n";
+        fs::write(&first_path, asc).unwrap();
+        fs::write(&second_path, asc).unwrap();
+
+        let mut runtime = SessionRuntime::default();
+        runtime.begin_add_asc(&first_path, &cache_dir);
+        runtime.begin_add_asc(&second_path, &cache_dir);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while runtime.playlist_entries().len() < 2 {
+            runtime.poll_index_task().unwrap();
+            assert!(Instant::now() < deadline, "ASC indexing timed out");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        let initial_order = runtime
+            .playlist_entries()
+            .into_iter()
+            .map(|entry| entry.file_path)
+            .collect::<Vec<_>>();
+        let source_revision = runtime.source_query_revision();
+        runtime.reorder_playlist_entry(0, 1).unwrap();
+
+        let reordered = runtime.playlist_entries();
+        assert_eq!(reordered[1].file_path, initial_order[0]);
+        assert_ne!(runtime.source_query_revision(), source_revision);
+        assert!(runtime.snapshot().project.dirty);
         fs::remove_dir_all(test_dir).unwrap();
     }
 

@@ -490,6 +490,27 @@ impl PlaybackDriver {
         Ok(())
     }
 
+    pub fn reorder_playlist_entry(
+        &mut self,
+        from: usize,
+        to: usize,
+    ) -> Result<(), PlaybackDriverError> {
+        self.ensure_playlist_stopped()?;
+        let Some(engine) = &mut self.session.engine else {
+            return Ok(());
+        };
+        if from >= engine.entries().len() || to >= engine.entries().len() || from == to {
+            return Ok(());
+        }
+        engine.reorder(from, to);
+        self.sync_playlist_config();
+        self.refresh_playlist_metadata();
+        self.session.revision = self.session.revision.saturating_add(1);
+        self.bump_source_query_revision();
+        self.refresh_snapshot();
+        Ok(())
+    }
+
     pub fn set_file_channel_mapping(
         &mut self,
         file_path: &str,
