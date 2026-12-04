@@ -33,6 +33,15 @@ pub enum BadgeKind {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[allow(dead_code)]
+pub enum ToastKind {
+    Info,
+    Success,
+    Warning,
+    Error,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
 pub enum ButtonVariant {
     Muted,
     Default,
@@ -123,7 +132,7 @@ pub fn text_input(ui: &mut Ui, value: &mut String, hint: &str, state: InputState
     let response = ui.add(edit);
     let border = match state {
         InputState::Error => ERROR,
-        InputState::Focused if response.has_focus() => ACCENT,
+        InputState::Focused => ACCENT,
         _ => crate::theme::BORDER,
     };
     ui.painter().rect_stroke(
@@ -132,7 +141,7 @@ pub fn text_input(ui: &mut Ui, value: &mut String, hint: &str, state: InputState
         egui::Stroke::new(1.0, border),
         egui::StrokeKind::Inside,
     );
-    if response.has_focus() {
+    if state == InputState::Focused || response.has_focus() {
         ui.painter().rect_stroke(
             response.rect.expand(2.0),
             CornerRadius::same(3),
@@ -164,7 +173,29 @@ pub fn radio(ui: &mut Ui, selected: &mut bool, text: &str, enabled: bool) -> Res
 }
 
 pub fn switch(ui: &mut Ui, enabled: &mut bool, text: &str) -> Response {
-    ui.checkbox(enabled, text)
+    ui.horizontal(|ui| {
+        let (track_rect, response) =
+            ui.allocate_exact_size(egui::vec2(32.0, 18.0), egui::Sense::click());
+        let track_color = if *enabled { ACCENT } else { BG_TERTIARY };
+        ui.painter()
+            .rect_filled(track_rect, CornerRadius::same(9), track_color);
+        let knob_x = if *enabled {
+            track_rect.right() - 9.0
+        } else {
+            track_rect.left() + 9.0
+        };
+        ui.painter().circle_filled(
+            egui::pos2(knob_x, track_rect.center().y),
+            7.0,
+            crate::theme::TEXT_PRIMARY,
+        );
+        let label_response = ui.add(egui::Label::new(text).sense(egui::Sense::click()));
+        if response.clicked() || label_response.clicked() {
+            *enabled = !*enabled;
+        }
+        response.union(label_response)
+    })
+    .inner
 }
 
 pub fn combo_box(
@@ -177,7 +208,7 @@ pub fn combo_box(
     ui.horizontal(|ui| {
         ui.label(label);
         egui::ComboBox::from_id_salt(id)
-            .selected_text(format!("{label}: {selected}"))
+            .selected_text(selected.as_str())
             .show_ui(ui, |ui| {
                 for option in options {
                     ui.selectable_value(selected, (*option).to_string(), *option);
@@ -193,7 +224,44 @@ pub fn segmented_tabs(ui: &mut Ui, tabs: &[&str], active: &mut usize) {
         ui.spacing_mut().item_spacing.x = 0.0;
         for (index, label) in tabs.iter().enumerate() {
             let selected = *active == index;
-            let response = ui.selectable_label(selected, *label);
+            let galley = ui.painter().layout_no_wrap(
+                (*label).to_owned(),
+                crate::theme::sans_font(13.0, 500),
+                TEXT_PRIMARY,
+            );
+            let size = egui::vec2(galley.size().x + 16.0, 32.0);
+            let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+            if selected {
+                ui.painter().rect_filled(
+                    rect,
+                    CornerRadius {
+                        nw: 4,
+                        ne: 4,
+                        sw: 0,
+                        se: 0,
+                    },
+                    BG_TERTIARY,
+                );
+                ui.painter().hline(
+                    rect.left()..=rect.right(),
+                    rect.bottom() - 1.0,
+                    egui::Stroke::new(2.0, ACCENT),
+                );
+            }
+            let response = ui.put(
+                rect,
+                egui::Label::new(
+                    egui::RichText::new(*label)
+                        .font(crate::theme::sans_font(13.0, 500))
+                        .color(if selected {
+                            TEXT_PRIMARY
+                        } else {
+                            crate::theme::TEXT_SECONDARY
+                        }),
+                )
+                .halign(egui::Align::Center)
+                .sense(egui::Sense::click()),
+            );
             if response.clicked() {
                 *active = index;
             }
@@ -274,17 +342,36 @@ pub fn table_header(ui: &mut Ui, text: &str, width: f32) -> Response {
     response
 }
 
-pub fn table_row(ui: &mut Ui, height: f32, selected: bool, add_contents: impl FnOnce(&mut Ui)) {
+pub fn table_row(
+    ui: &mut Ui,
+    height: f32,
+    selected: bool,
+    add_contents: impl FnOnce(&mut Ui),
+) -> Response {
     let rect = ui.available_rect_before_wrap();
     let row_rect = egui::Rect::from_min_size(rect.left_top(), egui::vec2(rect.width(), height));
+    let (allocated_rect, _) = ui.allocate_exact_size(row_rect.size(), egui::Sense::hover());
+    let pointer_over = ui.ctx().input(|input| {
+        input
+            .pointer
+            .hover_pos()
+            .is_some_and(|pointer_pos| allocated_rect.contains(pointer_pos))
+    });
     let fill = if selected {
         crate::theme::ACCENT.gamma_multiply(0.10)
+    } else if pointer_over {
+        BG_TERTIARY
     } else {
         crate::theme::BG_PRIMARY
     };
-    ui.painter().rect_filled(row_rect, 0.0, fill);
-    ui.allocate_exact_size(egui::vec2(row_rect.width(), height), egui::Sense::click());
-    ui.horizontal_top(add_contents);
+    ui.painter().rect_filled(allocated_rect, 0.0, fill);
+    let mut row_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(allocated_rect)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    add_contents(&mut row_ui);
+    ui.interact(allocated_rect, ui.next_auto_id(), egui::Sense::click())
 }
 
 #[allow(dead_code)]
@@ -296,25 +383,48 @@ pub fn dialog(
     width: f32,
     height: f32,
     add_contents: impl FnOnce(&mut Ui),
+    add_actions: impl FnOnce(&mut Ui, &mut bool),
 ) {
-    egui::Window::new(title)
-        .id(id)
-        .open(open)
-        .collapsible(false)
-        .resizable(true)
-        .fixed_size(egui::vec2(width, height))
+    if !*open {
+        return;
+    }
+
+    let response = egui::Modal::new(id)
+        .backdrop_color(crate::theme::OVERLAY_BG)
         .frame(
-            egui::Frame::window(ctx.global_style().as_ref())
+            egui::Frame::new()
                 .fill(BG_SECONDARY)
                 .stroke(egui::Stroke::new(1.0, crate::theme::BORDER))
-                .corner_radius(CornerRadius::same(6)),
+                .corner_radius(CornerRadius::same(6))
+                .inner_margin(egui::Margin::same(0)),
         )
         .show(ctx, |ui| {
-            ui.set_min_width(width);
-            egui::ScrollArea::vertical()
-                .max_height(height - 64.0)
-                .show(ui, add_contents);
+            ui.set_min_size(egui::vec2(width, height));
+            ui.set_max_size(egui::vec2(width, height));
+            egui::Frame::new()
+                .inner_margin(egui::Margin::symmetric(16, 10))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.heading(title);
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if icon_button(ui, Lucide::X, 16.0, "关闭", true).clicked() {
+                                *open = false;
+                            }
+                        });
+                    });
+                    ui.separator();
+                    egui::ScrollArea::vertical()
+                        .max_height((height - 112.0).max(0.0))
+                        .show(ui, add_contents);
+                    ui.separator();
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        add_actions(ui, open)
+                    });
+                });
         });
+    if response.should_close() {
+        *open = false;
+    }
 }
 
 #[derive(Clone)]
@@ -387,21 +497,46 @@ pub fn context_menu(
     clicked
 }
 
+#[derive(Clone)]
+struct ToastState {
+    message: String,
+    started_at: f64,
+}
+
 #[allow(dead_code)]
-pub fn toast(ctx: &egui::Context, id: egui::Id, kind: BadgeKind, message: &str) {
-    let color = match kind {
-        BadgeKind::Error => ERROR,
-        BadgeKind::Success => crate::theme::SUCCESS,
-        BadgeKind::Can | BadgeKind::CanFd | BadgeKind::Brs | BadgeKind::Rx | BadgeKind::Tx => {
-            crate::theme::ACCENT
+pub fn toast(ctx: &egui::Context, id: egui::Id, kind: ToastKind, message: &str) {
+    const DISPLAY_SECONDS: f64 = 3.0;
+    let state_id = id.with("toast-state");
+    let now = ctx.input(|input| input.time);
+    let state = match ctx.data(|data| data.get_temp::<ToastState>(state_id)) {
+        Some(state) if state.message == message => state,
+        _ => {
+            let state = ToastState {
+                message: message.to_owned(),
+                started_at: now,
+            };
+            ctx.data_mut(|data| data.insert_temp(state_id, state.clone()));
+            state
         }
     };
-    let screen = ctx.content_rect();
+    let elapsed = now - state.started_at;
+    if elapsed >= DISPLAY_SECONDS {
+        return;
+    }
+    ctx.request_repaint_after(std::time::Duration::from_secs_f64(
+        DISPLAY_SECONDS - elapsed,
+    ));
+
+    let color = match kind {
+        ToastKind::Info => crate::theme::ACCENT,
+        ToastKind::Success => crate::theme::SUCCESS,
+        ToastKind::Warning => crate::theme::WARNING,
+        ToastKind::Error => ERROR,
+    };
     egui::Area::new(id)
         .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-12.0, -12.0))
         .order(egui::Order::Foreground)
         .show(ctx, |ui| {
-            let _ = screen;
             egui::Frame::popup(ctx.global_style().as_ref())
                 .fill(BG_SECONDARY)
                 .stroke(egui::Stroke::new(1.0, crate::theme::BORDER))
@@ -594,6 +729,29 @@ mod tests {
     }
 
     #[test]
+    fn combo_box_does_not_repeat_its_label_in_the_selected_value() {
+        let mut selected = "CAN".to_string();
+        let mut harness = Harness::builder()
+            .allow_missing_glyphs()
+            .with_accessibility_check(false)
+            .build_ui(|ui| {
+                combo_box(
+                    ui,
+                    egui::Id::unique("combo-label-test"),
+                    "类型",
+                    &mut selected,
+                    &["CAN", "CAN FD"],
+                );
+            });
+
+        harness.run();
+        let shapes = format!("{:?}", harness.output().shapes);
+        assert!(shapes.contains("类型"));
+        assert!(shapes.contains("CAN"));
+        assert!(!shapes.contains("类型: CAN"));
+    }
+
+    #[test]
     fn context_menu_stays_hidden_when_closed() {
         let mut open = false;
         let mut harness = Harness::builder().allow_missing_glyphs().build_ui(|ui| {
@@ -616,5 +774,114 @@ mod tests {
         });
 
         harness.run();
+    }
+
+    #[test]
+    fn table_row_returns_click_response() {
+        let mut clicked = false;
+        let mut harness = Harness::builder().allow_missing_glyphs().build_ui(|ui| {
+            let response = table_row(ui, 28.0, false, |ui| {
+                ui.label("可点击行");
+            });
+            if response.clicked() {
+                clicked = true;
+            }
+        });
+
+        harness.run();
+        harness.get_by_label("可点击行").click();
+        harness.run();
+        drop(harness);
+        assert!(clicked);
+    }
+
+    #[test]
+    fn dialog_closes_on_escape() {
+        let mut open = true;
+        let mut harness = Harness::builder().allow_missing_glyphs().build_ui(|ui| {
+            dialog(
+                ui.ctx(),
+                egui::Id::unique("dialog-escape-test"),
+                "测试对话框",
+                &mut open,
+                320.0,
+                220.0,
+                |ui| {
+                    ui.label("内容");
+                },
+                |ui, open| {
+                    if ui.button("取消").clicked() {
+                        *open = false;
+                    }
+                },
+            );
+        });
+
+        harness.run();
+        harness.key_press(egui::Key::Escape);
+        harness.run();
+        drop(harness);
+        assert!(!open);
+    }
+
+    #[test]
+    fn dialog_closes_when_backdrop_is_clicked() {
+        let mut open = true;
+        let mut harness = Harness::builder().allow_missing_glyphs().build_ui(|ui| {
+            dialog(
+                ui.ctx(),
+                egui::Id::unique("dialog-backdrop-test"),
+                "测试对话框",
+                &mut open,
+                320.0,
+                220.0,
+                |ui| {
+                    ui.label("内容");
+                },
+                |ui, open| {
+                    if ui.button("取消").clicked() {
+                        *open = false;
+                    }
+                },
+            );
+        });
+
+        harness.run();
+        let backdrop = egui::pos2(10.0, 10.0);
+        harness.hover_at(backdrop);
+        harness.run();
+        harness.event(egui::Event::PointerButton {
+            pos: backdrop,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        });
+        harness.run();
+        harness.event(egui::Event::PointerButton {
+            pos: backdrop,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        harness.run();
+        drop(harness);
+        assert!(!open);
+    }
+
+    #[test]
+    fn toast_hides_after_its_display_duration() {
+        let mut harness = Harness::builder().allow_missing_glyphs().build_ui(|ui| {
+            toast(
+                ui.ctx(),
+                egui::Id::unique("toast-timeout-test"),
+                ToastKind::Info,
+                "自动关闭通知",
+            );
+        });
+
+        harness.run();
+        assert!(format!("{:?}", harness.output().shapes).contains("自动关闭通知"));
+        harness.run_steps(200);
+        assert!(!format!("{:?}", harness.output().shapes).contains("自动关闭通知"));
     }
 }
