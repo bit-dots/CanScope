@@ -509,4 +509,40 @@ mod tests {
         fs::remove_file(bound_path).ok();
         fs::remove_file(unbound_path).ok();
     }
+
+    #[test]
+    fn last_wins_signal_groups_use_the_winning_resource_for_duplicate_signals() {
+        let first_path = temp_dbc(
+            "conflict_first",
+            "BO_ 256 Engine: 2 ECU\n SG_ Speed : 0|8@1+ (1,0) [0|255] \"km/h\" ECU\n SG_ Load : 8|8@1+ (1,0) [0|255] \"%\" ECU\n",
+        );
+        let last_path = temp_dbc(
+            "conflict_last",
+            "BO_ 256 Engine: 2 ECU\n SG_ Speed : 0|8@1+ (0.5,0) [0|127.5] \"mph\" ECU\n SG_ Load : 8|8@1+ (1,0) [0|255] \"%\" ECU\n",
+        );
+        let mut registry = DbcRegistry::default();
+        registry.import(&first_path).unwrap();
+        registry.import(&last_path).unwrap();
+        registry
+            .set_channel_bindings(0, true, vec![first_path.clone(), last_path.clone()])
+            .unwrap();
+
+        let groups = registry.bound_signal_groups(0);
+        let speed_group = groups
+            .iter()
+            .find(|group| group.signals.iter().any(|signal| signal.name == "Speed"))
+            .unwrap();
+
+        assert_eq!(groups.len(), 1);
+        assert_eq!(
+            speed_group.dbc_name,
+            last_path.file_name().unwrap().to_string_lossy()
+        );
+        assert_eq!(
+            speed_group.signals[0].unit, "mph",
+            "the displayed source should match the merged LastWins signal"
+        );
+        fs::remove_file(first_path).ok();
+        fs::remove_file(last_path).ok();
+    }
 }

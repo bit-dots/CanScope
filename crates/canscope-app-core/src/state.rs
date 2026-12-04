@@ -57,7 +57,11 @@ impl AppState {
             Command::SetSessionSnapshot(snapshot) => {
                 let mut snapshot = *snapshot;
                 if self.session.project.dirty {
-                    snapshot.project = self.session.project.clone();
+                    let mut project = self.session.project.clone();
+                    project
+                        .config
+                        .merge_runtime_owned_fields_from(&snapshot.project.config);
+                    snapshot.project = project;
                 }
                 snapshot.filter = self.session.filter.clone();
                 if self.session != snapshot {
@@ -552,6 +556,43 @@ mod tests {
         assert_eq!(state.session.project.config.name, "work");
         assert!(state.session.project.dirty);
         assert_eq!(state.session.filter, filter);
+    }
+
+    #[test]
+    fn dirty_project_snapshot_merges_runtime_owned_fields() {
+        let mut state = AppState::default();
+        state.apply(Command::SetProject(Box::new(crate::ProjectConfig {
+            name: "work".into(),
+            filters: crate::FilterConfigJson {
+                can_id: "0x123".into(),
+                ..crate::FilterConfigJson::default()
+            },
+            ..crate::ProjectConfig::default()
+        })));
+        let snapshot = SessionSnapshot {
+            project: crate::ProjectState {
+                config: crate::ProjectConfig {
+                    name: "runtime copy".into(),
+                    dbc_resources: vec!["engine.dbc".into()],
+                    channel_ids: vec![2],
+                    ..crate::ProjectConfig::default()
+                },
+                dirty: true,
+                ..crate::ProjectState::default()
+            },
+            ..SessionSnapshot::default()
+        };
+
+        state.apply(Command::SetSessionSnapshot(Box::new(snapshot)));
+
+        assert_eq!(state.session.project.config.name, "work");
+        assert_eq!(state.session.project.config.filters.can_id, "0x123");
+        assert_eq!(
+            state.session.project.config.dbc_resources,
+            vec!["engine.dbc"]
+        );
+        assert_eq!(state.session.project.config.channel_ids, vec![2]);
+        assert!(state.session.project.dirty);
     }
 
     #[test]

@@ -264,17 +264,15 @@ impl App for CanScopeApp {
             || self.session.signals().to_vec(),
             |runtime| runtime.signals.clone(),
         );
-        if self.state.session.project.dirty
-            && self.state.session.project.config != *self.session.project_config()
-            && let Err(error) = self
-                .session
-                .set_project(self.state.session.project.config.clone())
-        {
-            tracing::error!(error = %error, "failed to synchronize project with playback runtime");
-        }
         self.state.apply(Command::SetSessionSnapshot(Box::new(
             self.session.snapshot(),
         )));
+        if self.state.session.project.dirty
+            && self.state.session.project.config != *self.session.project_config()
+        {
+            self.session
+                .update_project_editor_fields(&self.state.session.project.config);
+        }
         ensure_chart_signals(&mut self.state, &signals);
         self.chart_client.set_signals(signals.clone());
         let latest = self
@@ -567,12 +565,8 @@ impl CanScopeApp {
                     self.frame_table_state.filter = filter;
                 }
                 Event::ProjectChanged => {
-                    if let Err(error) = self
-                        .session
-                        .set_project(self.state.session.project.config.clone())
-                    {
-                        tracing::error!(error = %error, "project command failed");
-                    }
+                    self.session
+                        .update_project_editor_fields(&self.state.session.project.config);
                 }
                 _ => {}
             }
