@@ -158,6 +158,7 @@ pub enum Command {
 pub enum Event {
     SessionChanged,
     ProjectChanged,
+    OpenProjectRequested,
     SaveProjectRequested,
     SaveProjectAsRequested,
     SettingsChanged,

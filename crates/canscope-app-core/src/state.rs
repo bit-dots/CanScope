@@ -74,9 +74,28 @@ impl AppState {
                 Event::SessionChanged
             }
             Command::SetFrameFilter(filter) => {
+                let project_filter = crate::FilterConfigJson {
+                    can_id: filter.can_id.clone(),
+                    time_start: filter
+                        .time_start
+                        .map_or_else(String::new, |time| time.to_string()),
+                    time_end: filter
+                        .time_end
+                        .map_or_else(String::new, |time| time.to_string()),
+                };
+                let mut changed = false;
                 if self.session.filter != filter {
                     self.session.filter.clone_from(&filter);
                     self.session.revision = self.session.revision.saturating_add(1);
+                    changed = true;
+                }
+                if self.session.project.config.filters != project_filter {
+                    self.session.project.config.filters = project_filter;
+                    self.session.project.dirty = true;
+                    self.project.dirty = true;
+                    changed = true;
+                }
+                if changed {
                     self.revision = self.revision.saturating_add(1);
                 }
                 Event::FrameFilterChanged(filter)
@@ -556,6 +575,41 @@ mod tests {
         assert_eq!(state.session.project.config.name, "work");
         assert!(state.session.project.dirty);
         assert_eq!(state.session.filter, filter);
+    }
+
+    #[test]
+    fn persisted_frame_filter_changes_mark_project_dirty() {
+        let mut state = AppState::default();
+        let filter = crate::FrameFilter {
+            can_id: "0x123".into(),
+            time_start: Some(1.5),
+            ..crate::FrameFilter::default()
+        };
+
+        state.apply(Command::SetFrameFilter(filter));
+
+        assert_eq!(
+            state.session.project.config.filters,
+            crate::FilterConfigJson {
+                can_id: "0x123".into(),
+                time_start: "1.5".into(),
+                time_end: String::new(),
+            }
+        );
+        assert!(state.session.project.dirty);
+        assert!(state.project.dirty);
+    }
+
+    #[test]
+    fn non_persisted_filter_fields_do_not_mark_project_dirty() {
+        let mut state = AppState::default();
+
+        state.apply(Command::SetFrameFilter(crate::FrameFilter {
+            data_hex: "AA".into(),
+            ..crate::FrameFilter::default()
+        }));
+
+        assert!(!state.session.project.dirty);
     }
 
     #[test]

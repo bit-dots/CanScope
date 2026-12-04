@@ -194,7 +194,25 @@ impl PlaybackDriver {
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_else(|| file_path.clone());
-        let channel_mapping = project_channel_mapping(&self.session.project.config, &file_path);
+        let project_entry = self
+            .session
+            .project
+            .config
+            .playlist
+            .as_ref()
+            .and_then(|entries| {
+                entries.iter().find(|entry| {
+                    canonical_or_original(Path::new(&entry.file_path))
+                        == canonical_or_original(Path::new(&file_path))
+                })
+            });
+        let enabled = project_entry.is_none_or(|entry| entry.enabled);
+        let play_start_offset = project_entry.map_or(0.0, |entry| entry.play_start_offset);
+        let play_end_offset = project_entry.and_then(|entry| entry.play_end_offset);
+        let channel_mapping = project_entry.map_or_else(
+            || project_channel_mapping(&self.session.project.config, &file_path),
+            |entry| source_channel_mapping(&entry.channel_mappings),
+        );
         let engine = self.session.engine.get_or_insert_with(PlaylistEngine::new);
         engine.add_entry(PlaylistEntry {
             engine: PlaybackEngine::new(source),
@@ -206,6 +224,11 @@ impl PlaybackDriver {
             play_start_offset: 0.0,
             play_end_offset: None,
         });
+        let entry_index = engine.entries().len() - 1;
+        if !enabled {
+            engine.toggle_entry(entry_index, false)?;
+        }
+        engine.set_entry_offsets(entry_index, play_start_offset, play_end_offset);
         engine.set_file_channel_mapping(&file_path, channel_mapping)?;
         engine.set_dbcs(self.session.dbc.merged_dbcs())?;
         let total_duration = engine.total_duration();

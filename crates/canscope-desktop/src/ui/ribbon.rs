@@ -11,6 +11,12 @@ pub fn render(root: &mut Ui, state: &mut AppState) -> Vec<Event> {
                     ui.label(RichText::new("文件").size(11.0).strong());
                     ui.horizontal(|ui| {
                         if ui
+                            .add(egui::Button::new("打开工程").min_size([76.0, 30.0].into()))
+                            .clicked()
+                        {
+                            events.push(Event::OpenProjectRequested);
+                        }
+                        if ui
                             .add(egui::Button::new("保存").min_size([56.0, 30.0].into()))
                             .clicked()
                         {
@@ -148,5 +154,19 @@ mod tests {
         harness.run();
         drop(harness);
         assert!(events.borrow().contains(&Event::SaveProjectAsRequested));
+    }
+
+    #[test]
+    fn open_project_button_emits_open_event() {
+        let mut state = AppState::default();
+        let events = std::cell::RefCell::new(Vec::new());
+        let mut harness = Harness::builder().allow_missing_glyphs().build_ui(|ui| {
+            events.borrow_mut().extend(render(ui, &mut state));
+        });
+
+        harness.get_by_label("打开工程").click();
+        harness.run();
+
+        assert!(events.borrow().contains(&Event::OpenProjectRequested));
     }
 }
