@@ -1048,6 +1048,9 @@ impl CanScopeApp {
                         PlaybackCommand::RemovePlaylistEntries(indices) => {
                             self.session.remove_playlist_entries(&indices).map(|_| None)
                         }
+                        PlaybackCommand::ReorderPlaylistEntry { from, to } => {
+                            self.session.reorder_playlist_entry(from, to).map(|_| None)
+                        }
                         PlaybackCommand::SetPlaylistEntryEnabled { index, enabled } => self
                             .session
                             .set_playlist_entry_enabled(index, enabled)

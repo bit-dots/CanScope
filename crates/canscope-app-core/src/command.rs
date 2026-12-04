@@ -25,6 +25,10 @@ pub enum PlaybackCommand {
     OpenFolderDialog,
     AddFiles(Vec<PathBuf>),
     RemovePlaylistEntries(Vec<usize>),
+    ReorderPlaylistEntry {
+        from: usize,
+        to: usize,
+    },
     SetPlaylistEntryEnabled {
         index: usize,
         enabled: bool,

@@ -4,12 +4,176 @@ use canscope_app_core::{
     AppState, Command, Event, LoopScope, PlaybackCommand, PlaybackMode, PlaybackSnapshot,
     PlaybackStatus, PlaylistEntrySnapshot, SourceChannelMapping,
 };
-use egui::Ui;
+use egui::{Pos2, Rect, Sense, Ui, Vec2, pos2};
 
 #[derive(Default)]
 pub struct PlaybackPanelState {
     selected_entries: BTreeSet<usize>,
     seek_preview: Option<f64>,
+    range_drag: Option<(usize, RangeHandle)>,
+    range_preview: Option<(usize, f64, f64)>,
+    dragging_entry: Option<usize>,
+    drag_target: Option<usize>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum RangeHandle {
+    Start,
+    End,
+}
+
+const RANGE_HANDLE_RADIUS: f32 = 6.0;
+
+fn range_handle_x(rect: Rect, duration: f64, offset: f64) -> f32 {
+    let left = rect.left() + RANGE_HANDLE_RADIUS;
+    let right = rect.right() - RANGE_HANDLE_RADIUS;
+    left + (right - left) * (offset / duration) as f32
+}
+
+fn move_range_handle(
+    handle: RangeHandle,
+    pointer_x: f32,
+    rect: Rect,
+    duration: f64,
+    start: f64,
+    end: f64,
+) -> (f64, f64) {
+    let left = rect.left() + RANGE_HANDLE_RADIUS;
+    let right = rect.right() - RANGE_HANDLE_RADIUS;
+    let offset = (f64::from((pointer_x - left) / (right - left)) * duration).clamp(0.0, duration);
+    let min_span = 0.1_f64.min(duration);
+    match handle {
+        RangeHandle::Start => (offset.min((end - min_span).max(0.0)), end),
+        RangeHandle::End => (start, offset.max((start + min_span).min(duration))),
+    }
+}
+
+fn playlist_reorder_destination(from: usize, pointer: Pos2, rows: &[Rect]) -> Option<usize> {
+    let (to, row) = rows
+        .iter()
+        .enumerate()
+        .find(|(_, rect)| rect.contains(pointer))?;
+    let insertion = to + usize::from(pointer.y >= row.center().y);
+    let destination = if insertion > from {
+        insertion - 1
+    } else {
+        insertion
+    };
+    (destination < rows.len() && destination != from).then_some(destination)
+}
+
+fn file_range_timeline(
+    ui: &mut Ui,
+    index: usize,
+    duration: f64,
+    start: f64,
+    end: f64,
+    played_until: Option<f64>,
+    enabled: bool,
+    panel_state: &mut PlaybackPanelState,
+) -> Option<(f64, f64)> {
+    let original = (start, end);
+    let mut values = panel_state
+        .range_preview
+        .filter(|(active_index, _, _)| *active_index == index)
+        .map_or(original, |(_, start, end)| (start, end));
+    let mut committed = None;
+
+    ui.horizontal(|ui| {
+        ui.label("播放区间");
+        ui.label(format!("{:.3}s", values.0));
+        let width = (ui.available_width() - 62.0).clamp(80.0, 300.0);
+        let (rect, response) =
+            ui.allocate_exact_size(Vec2::new(width, 24.0), Sense::click_and_drag());
+
+        if response.drag_started()
+            && let Some(pointer) = response.interact_pointer_pos()
+        {
+            let start_x = range_handle_x(rect, duration, values.0);
+            let end_x = range_handle_x(rect, duration, values.1);
+            let handle = if (pointer.x - start_x).abs() <= (pointer.x - end_x).abs() {
+                RangeHandle::Start
+            } else {
+                RangeHandle::End
+            };
+            panel_state.range_drag = Some((index, handle));
+        }
+
+        if (response.dragged() || response.drag_stopped())
+            && let Some((active_index, handle)) = panel_state.range_drag
+            && active_index == index
+            && let Some(pointer) = response.interact_pointer_pos()
+        {
+            values = move_range_handle(handle, pointer.x, rect, duration, values.0, values.1);
+            panel_state.range_preview = Some((index, values.0, values.1));
+        }
+
+        let visuals = ui.visuals();
+        let painter = ui.painter();
+        let center = rect.center();
+        let left = rect.left() + RANGE_HANDLE_RADIUS;
+        let right = rect.right() - RANGE_HANDLE_RADIUS;
+        let start_x = range_handle_x(rect, duration, values.0);
+        let end_x = range_handle_x(rect, duration, values.1);
+        let track_rect =
+            Rect::from_min_max(pos2(left, center.y - 3.0), pos2(right, center.y + 3.0));
+        painter.rect_filled(track_rect, 3.0, visuals.widgets.inactive.bg_fill);
+        painter.rect_filled(
+            Rect::from_min_max(pos2(start_x, center.y - 3.0), pos2(end_x, center.y + 3.0)),
+            3.0,
+            visuals.selection.bg_fill,
+        );
+        if let Some(played_until) = played_until {
+            let played_x = range_handle_x(rect, duration, played_until.clamp(values.0, values.1));
+            if played_x > start_x {
+                painter.rect_filled(
+                    Rect::from_min_max(
+                        pos2(start_x, center.y - 3.0),
+                        pos2(played_x, center.y + 3.0),
+                    ),
+                    3.0,
+                    visuals.widgets.active.bg_fill,
+                );
+            }
+        }
+        painter.circle_filled(
+            pos2(start_x, center.y),
+            RANGE_HANDLE_RADIUS,
+            visuals.selection.bg_fill,
+        );
+        painter.circle_filled(
+            pos2(end_x, center.y),
+            RANGE_HANDLE_RADIUS,
+            visuals.selection.stroke.color,
+        );
+        if response.hovered() || response.dragged() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+        }
+
+        if response.drag_stopped()
+            && panel_state
+                .range_drag
+                .is_some_and(|(active_index, _)| active_index == index)
+        {
+            panel_state.range_drag = None;
+            panel_state.range_preview = None;
+            if values != original {
+                committed = Some(values);
+            }
+        }
+
+        ui.label(format!("{:.3}s", values.1));
+    });
+
+    if !enabled
+        && panel_state
+            .range_drag
+            .is_some_and(|(active_index, _)| active_index == index)
+    {
+        panel_state.range_drag = None;
+        panel_state.range_preview = None;
+    }
+    committed
 }
 
 fn seek_submission_time(
@@ -190,9 +354,21 @@ pub fn render(
             if playlist_entries.is_empty() {
                 ui.label("没有已加载的文件");
             }
+            let mut row_rects = Vec::with_capacity(playlist_entries.len());
             for (index, entry) in playlist_entries.iter().enumerate() {
-                ui.group(|ui| {
+                let entry_row = ui.group(|ui| {
                     ui.horizontal_wrapped(|ui| {
+                        let drag_handle = ui
+                            .add_enabled(
+                                playlist_mutable,
+                                egui::Button::new(format!("排序 {}", index + 1))
+                                    .sense(Sense::drag())
+                                    .small(),
+                            )
+                            .on_hover_text("拖动以调整播放顺序");
+                        if drag_handle.drag_started() {
+                            panel_state.dragging_entry = Some(index);
+                        }
                         let mut selected = panel_state.selected_entries.contains(&index);
                         if ui
                             .checkbox(&mut selected, format!("选择第 {} 项", index + 1))
@@ -241,33 +417,34 @@ pub fn render(
                             panel_state.selected_entries.clear();
                         }
                     });
-                    if let Some(duration) = entry.duration.filter(|duration| *duration > 0.0) {
-                        let mut start = entry.play_start_offset;
-                        let mut end = entry.play_end_offset.unwrap_or(duration);
-                        let mut changed = false;
-                        ui.horizontal(|ui| {
-                            ui.label("播放区间");
-                            changed |= ui
-                                .add_enabled(
+                    if let Some(duration) = entry
+                        .duration
+                        .filter(|duration| duration.is_finite() && *duration > 0.0)
+                    {
+                        let start = entry.play_start_offset;
+                        let end = entry.play_end_offset.unwrap_or(duration);
+                        let played_until = if entry.current {
+                            playback.current_time.map(|current_time| {
+                                current_time - entry.global_start_offset + entry.play_start_offset
+                            })
+                        } else {
+                            None
+                        };
+                        if let Some((start, end)) = ui
+                            .add_enabled_ui(playlist_mutable, |ui| {
+                                file_range_timeline(
+                                    ui,
+                                    index,
+                                    duration,
+                                    start,
+                                    end,
+                                    played_until,
                                     playlist_mutable,
-                                    egui::DragValue::new(&mut start)
-                                        .range(0.0..=duration)
-                                        .speed(0.05)
-                                        .suffix("s"),
+                                    panel_state,
                                 )
-                                .changed();
-                            ui.label("至");
-                            changed |= ui
-                                .add_enabled(
-                                    playlist_mutable,
-                                    egui::DragValue::new(&mut end)
-                                        .range(0.0..=duration)
-                                        .speed(0.05)
-                                        .suffix("s"),
-                                )
-                                .changed();
-                        });
-                        if changed {
+                            })
+                            .inner
+                        {
                             events.push(state.apply(Command::Playback(
                                 PlaybackCommand::SetPlaylistEntryOffsets {
                                     index,
@@ -329,6 +506,23 @@ pub fn render(
                             }
                         });
                 });
+                row_rects.push(entry_row.response.rect);
+            }
+            if let Some(from) = panel_state.dragging_entry {
+                if let Some(pointer) = ui.input(|input| input.pointer.hover_pos()) {
+                    panel_state.drag_target =
+                        playlist_reorder_destination(from, pointer, &row_rects);
+                }
+            }
+            if ui.input(|input| input.pointer.any_released()) {
+                let from = panel_state.dragging_entry.take();
+                let to = panel_state.drag_target.take();
+                if playlist_mutable && let (Some(from), Some(to)) = (from, to) {
+                    events.push(state.apply(Command::Playback(
+                        PlaybackCommand::ReorderPlaylistEntry { from, to },
+                    )));
+                    panel_state.selected_entries.clear();
+                }
             }
             let enabled_entries: Vec<_> = playlist_entries
                 .iter()
@@ -426,6 +620,47 @@ fn loop_scope_label(scope: LoopScope) -> &'static str {
 mod tests {
     use super::*;
     use egui_kittest::{Harness, kittest::Queryable};
+
+    #[test]
+    fn range_handles_preserve_minimum_span_and_duration_bounds() {
+        let rect = Rect::from_min_max(pos2(0.0, 0.0), pos2(100.0, 20.0));
+
+        let (start, end) = move_range_handle(RangeHandle::Start, 200.0, rect, 10.0, 2.0, 8.0);
+        assert_eq!((start, end), (7.9, 8.0));
+
+        let (start, end) = move_range_handle(RangeHandle::End, -100.0, rect, 10.0, 2.0, 8.0);
+        assert_eq!((start, end), (2.0, 2.1));
+    }
+
+    #[test]
+    fn playlist_drop_position_maps_to_final_index() {
+        let rows = [
+            Rect::from_min_max(pos2(0.0, 0.0), pos2(100.0, 40.0)),
+            Rect::from_min_max(pos2(0.0, 40.0), pos2(100.0, 80.0)),
+            Rect::from_min_max(pos2(0.0, 80.0), pos2(100.0, 120.0)),
+        ];
+
+        assert_eq!(
+            playlist_reorder_destination(0, pos2(50.0, 81.0), &rows),
+            Some(1)
+        );
+        assert_eq!(
+            playlist_reorder_destination(0, pos2(50.0, 119.0), &rows),
+            Some(2)
+        );
+        assert_eq!(
+            playlist_reorder_destination(2, pos2(50.0, 19.0), &rows),
+            Some(0)
+        );
+        assert_eq!(
+            playlist_reorder_destination(0, pos2(50.0, 19.0), &rows),
+            None
+        );
+        assert_eq!(
+            playlist_reorder_destination(0, pos2(120.0, 20.0), &rows),
+            None
+        );
+    }
 
     #[test]
     fn seeking_commits_once_when_drag_stops() {
@@ -539,7 +774,7 @@ mod tests {
         let mut events = Vec::new();
         let mut panel_state = PlaybackPanelState::default();
         let mut harness = Harness::builder().allow_missing_glyphs().build_ui(|ui| {
-            events = render(
+            events.extend(render(
                 ui,
                 &mut state,
                 &mut panel_state,
@@ -547,7 +782,7 @@ mod tests {
                 PlaybackMode::Continuous,
                 LoopScope::All,
                 &playlist,
-            );
+            ));
         });
 
         harness.get_by_label("选择第 1 项").click();
@@ -577,6 +812,59 @@ mod tests {
             events,
             vec![Event::PlaybackCommandRequested(
                 PlaybackCommand::RemovePlaylistEntries(vec![0, 1])
+            )]
+        );
+    }
+
+    #[test]
+    fn dragging_playlist_entry_emits_reorder_command() {
+        let mut state = AppState::default();
+        let playlist = (0..3)
+            .map(|index| PlaylistEntrySnapshot {
+                file_name: format!("test-{index}.asc"),
+                file_path: format!("test-{index}.asc"),
+                enabled: true,
+                current: false,
+                start_time: None,
+                duration: Some(1.0),
+                total_frames: Some(1),
+                bus_count: 1,
+                global_start_offset: 0.0,
+                play_start_offset: 0.0,
+                play_end_offset: None,
+                channel_mappings: Vec::new(),
+            })
+            .collect::<Vec<_>>();
+        let mut events = Vec::new();
+        let mut panel_state = PlaybackPanelState::default();
+        let mut harness = Harness::builder().allow_missing_glyphs().build_ui(|ui| {
+            events.extend(render(
+                ui,
+                &mut state,
+                &mut panel_state,
+                &PlaybackSnapshot::default(),
+                PlaybackMode::Continuous,
+                LoopScope::All,
+                &playlist,
+            ));
+        });
+        let start = harness.get_by_label("排序 1").rect().center();
+        let end = harness.get_by_label("排序 3").rect().center();
+
+        harness.hover_at(start);
+        harness.run();
+        harness.drag_at(start);
+        harness.run();
+        harness.hover_at(end);
+        harness.run();
+        harness.drop_at(end);
+        harness.run();
+        drop(harness);
+
+        assert_eq!(
+            events,
+            vec![Event::PlaybackCommandRequested(
+                PlaybackCommand::ReorderPlaylistEntry { from: 0, to: 1 }
             )]
         );
     }
