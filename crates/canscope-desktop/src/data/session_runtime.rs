@@ -6,11 +6,13 @@ use std::thread::JoinHandle;
 use std::time::Instant;
 
 use canscope_app_core::{
-    ChannelBinding, ChartSignalRef, DbcConflictPolicy, DbcResource, FrameFilter, FramePage,
-    FrameRow, IndexTaskMessage, LoopScope, PlaybackDriver, PlaybackDriverError, PlaybackFrame,
-    PlaybackMode, PlaybackTick, PlaylistEntrySnapshot, ProjectConfig, SessionSnapshot,
-    SourceChannelMapping, SourceQuerySnapshot, start_asc_index_task,
+    ChannelBinding, ChartSignalRef, DbcConflictPolicy, DbcResource, FrameRow, IndexTaskMessage,
+    LoopScope, PlaybackDriver, PlaybackDriverError, PlaybackFrame, PlaybackMode, PlaybackTick,
+    PlaylistEntrySnapshot, ProjectConfig, SessionSnapshot, SourceChannelMapping,
+    SourceQuerySnapshot, start_asc_index_task,
 };
+#[cfg(test)]
+use canscope_app_core::{FrameFilter, FramePage};
 use canscope_chartdata::{
     AppendError, ChartDataStore, MemoryBudget, Precision, SeriesKey, SeriesMeta,
 };
@@ -470,7 +472,8 @@ impl SessionRuntime {
         Ok(self.driver.decode_frame_signals(frame)?)
     }
 
-    pub fn query_frame_page(
+    #[cfg(test)]
+    fn query_frame_page_for_test(
         &self,
         filter: &FrameFilter,
         offset: u64,
@@ -1122,7 +1125,7 @@ mod tests {
                 };
                 let before_query = Instant::now();
                 let page = runtime
-                    .query_frame_page(&query_filter, offset, 512)
+                    .query_frame_page_for_test(&query_filter, offset, 512)
                     .unwrap();
                 query_samples_ms.push(before_query.elapsed().as_secs_f64() * 1000.0);
                 assert_eq!(page.total, 100_000);
