@@ -1,7 +1,7 @@
 mod app;
 mod bench;
 mod chart;
-mod config;
+pub mod config;
 mod data;
 mod fonts;
 mod theme;
