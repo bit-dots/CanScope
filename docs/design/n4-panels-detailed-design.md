@@ -421,6 +421,8 @@ pub struct ProjectConfig {
 
 ## 12. Ribbon 与外壳接线（`ui/ribbon.rs`）
 
+> **结构变更（2026-12-04，N4.5）**：本节 N4 的扁平分组 Ribbon 将由 N4.5 改为 **legacy Tab 结构（文件 Backstage + 项目/分析/… Tab）**，详见 [n45-ui-design-system.md](n45-ui-design-system.md) §5 P2。以下按钮分组仅作为功能映射参考。
+
 | 分组 | 按钮（目标） |
 |---|---|
 | 文件 | 新建、打开、保存、另存为、最近 |

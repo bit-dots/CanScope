@@ -4,7 +4,7 @@
 > 日期：2026-12-04
 > 状态：**详细设计（待评审）** —— N5 实现以此为准
 > 上位文档：[egui-implementation-plan.md](egui-implementation-plan.md) §10/§12/§15、[native-desktop-architecture.md](native-desktop-architecture.md) §8.2、[requirements.md](requirements.md) §5.5
-> 前置：N4 完成（功能与手工验收；待真实窗口/WGPU 性能测量）
+> 前置：N4 完成；**N5 发布必须在 N4.5（UI 设计系统与打磨）通过后执行**——打包/签名/更新基础设施可与 N4.5 并行，但发布门禁依赖 N4.5 的视觉与三平台快照验收
 > 范围：打包与安装包、签名/公证、更新检查（安装器优先）、日志与诊断、平台收尾、CI 与三平台验收
 
 ---
