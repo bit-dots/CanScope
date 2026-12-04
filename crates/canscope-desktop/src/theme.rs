@@ -21,6 +21,10 @@ pub const CHART_CYAN: Color32 = Color32::from_rgb(83, 207, 255);
 pub const CHART_ORANGE: Color32 = Color32::from_rgb(255, 170, 95);
 pub const CHANGE_BYTE_BG: Color32 = Color32::from_rgb(170, 92, 40);
 pub const OVERLAY_BG: Color32 = Color32::from_black_alpha(190);
+pub const TOOLBAR_HEIGHT: f32 = 40.0;
+pub const FILTER_BAR_HEIGHT: f32 = 30.0;
+pub const STATUS_BAR_HEIGHT: f32 = 24.0;
+pub const TABLE_ROW_HEIGHT: f32 = 28.0;
 
 pub fn sans_font(size: f32, weight: u16) -> FontId {
     let name = match weight {
