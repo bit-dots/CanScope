@@ -80,6 +80,7 @@ pub struct CanScopeApp {
 enum PendingProjectSwitch {
     New,
     Open(PathBuf, ProjectConfig),
+    Close,
 }
 
 #[derive(Clone, Copy)]
@@ -303,6 +304,9 @@ impl App for CanScopeApp {
         self.state.apply(Command::SetSessionSnapshot(Box::new(
             self.session.snapshot(),
         )));
+        if cancel_close_for_dirty_project(&root.ctx(), self.state.session.project.dirty) {
+            self.pending_project_switch = Some(PendingProjectSwitch::Close);
+        }
         if self.state.session.project.dirty
             && self.state.session.project.config != *self.session.project_config()
         {
@@ -384,6 +388,7 @@ impl App for CanScopeApp {
             .map(|pending| match pending {
                 PendingProjectSwitch::New => "新建",
                 PendingProjectSwitch::Open(_, _) => "打开",
+                PendingProjectSwitch::Close => "关闭",
             })
         {
             let mut decision = None;
@@ -499,6 +504,10 @@ impl CanScopeApp {
         match self.pending_project_switch.take() {
             Some(PendingProjectSwitch::New) => self.open_new_project_file_dialog(),
             Some(PendingProjectSwitch::Open(path, project)) => self.load_project(path, project),
+            Some(PendingProjectSwitch::Close) => {
+                self.egui_ctx
+                    .send_viewport_cmd(egui::ViewportCommand::Close);
+            }
             None => {}
         }
     }
@@ -1040,6 +1049,16 @@ fn with_project_extension(path: PathBuf) -> PathBuf {
     }
 }
 
+fn cancel_close_for_dirty_project(ctx: &egui::Context, project_dirty: bool) -> bool {
+    let close_requested = ctx.input(|input| input.viewport().close_requested());
+    if close_requested && project_dirty {
+        ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        true
+    } else {
+        false
+    }
+}
+
 fn empty_project_for_path(path: &std::path::Path) -> ProjectConfig {
     let name = path
         .file_stem()
@@ -1143,6 +1162,59 @@ mod tests {
         assert!(project.playlist.as_ref().unwrap().is_empty());
         assert!(!project.created_at.is_empty());
         assert_eq!(project.created_at, project.modified_at);
+    }
+
+    #[test]
+    fn dirty_project_close_request_is_cancelled_for_confirmation() {
+        let context = egui::Context::default();
+        let mut input = egui::RawInput::default();
+        input
+            .viewports
+            .entry(egui::ViewportId::ROOT)
+            .or_default()
+            .events = vec![egui::ViewportEvent::Close];
+        let mut cancelled = false;
+
+        let mut output = context.run_ui(input, |_| {
+            cancelled = cancel_close_for_dirty_project(&context, true);
+        });
+        let sent_cancel_close = output
+            .viewport_output
+            .get(&egui::ViewportId::ROOT)
+            .unwrap()
+            .commands
+            .contains(&egui::ViewportCommand::CancelClose);
+        output.textures_delta.clear();
+        assert!(cancelled);
+        assert!(
+            sent_cancel_close,
+            "dirty close requests must be cancelled before showing confirmation"
+        );
+    }
+
+    #[test]
+    fn clean_project_close_request_is_not_cancelled() {
+        let context = egui::Context::default();
+        let mut input = egui::RawInput::default();
+        input
+            .viewports
+            .entry(egui::ViewportId::ROOT)
+            .or_default()
+            .events = vec![egui::ViewportEvent::Close];
+        let mut cancelled = true;
+
+        let mut output = context.run_ui(input, |_| {
+            cancelled = cancel_close_for_dirty_project(&context, false);
+        });
+        let sent_cancel_close = output
+            .viewport_output
+            .get(&egui::ViewportId::ROOT)
+            .unwrap()
+            .commands
+            .contains(&egui::ViewportCommand::CancelClose);
+        output.textures_delta.clear();
+        assert!(!cancelled);
+        assert!(!sent_cancel_close);
     }
 
     #[test]
