@@ -76,11 +76,13 @@ assets/                 # 与源码仓库一致，构建时嵌入/复制
   fonts/IBMPlexSans/... + OFL.txt
   fonts/JetBrainsMono/... + OFL.txt
   fonts/NotoSansSC/... + OFL.txt
-  icons/app.icns / app.ico / icon.png   # 可从 legacy crates/canscope-app/icons 复用并归档到本仓库
+  icons/macos/AppIcon.icns
+  icons/windows-round/app.ico
+  icons/icon.png                     # 已归档至仓库级 assets/icons/
 ```
 
 - 字体通过 `include_bytes!`/构建脚本嵌入（当前 `fonts.rs` 读相对路径；**发布构建需改为嵌入或随包资源路径**，见 §4.4）。
-- 图标：复用 legacy 的 `.icns`/`.ico`/png 尺寸集，统一拷贝到 `assets/icons/`，加入版本控制。
+- 图标：复用 `assets/icons/` 中的 `.icns`/`.ico`/PNG 尺寸集进行打包。
 - 许可：安装包内附 `THIRD_PARTY_NOTICES`（egui/wgpu 等 MIT/Apache、字体 OFL）。
 
 ### 2.3 包体大小（现状估算）
