@@ -618,21 +618,24 @@ fn render_signal_legend(
             Sense::click(),
         );
         let is_primary = primary == Some(&signal.key);
+        let color = Color32::from_rgba_unmultiplied(
+            signal.color[0],
+            signal.color[1],
+            signal.color[2],
+            signal.color[3],
+        );
+        let dot_center = row.left_top() + egui::vec2(5.0, 8.0);
+        if is_primary {
+            painter.circle_filled(dot_center, 4.0, color);
+        } else {
+            painter.circle_stroke(dot_center, 4.0, egui::Stroke::new(1.0, color));
+        }
         painter.text(
-            row.left_top(),
+            row.left_top() + egui::vec2(12.0, 0.0),
             Align2::LEFT_TOP,
-            if is_primary {
-                format!("主信号 {}", signal.name)
-            } else {
-                signal.name.clone()
-            },
+            &signal.name,
             sans_font(11.0, 400),
-            Color32::from_rgba_unmultiplied(
-                signal.color[0],
-                signal.color[1],
-                signal.color[2],
-                signal.color[3],
-            ),
+            color,
         );
         if response.clicked() {
             state.apply(Command::SetPrimarySignal {

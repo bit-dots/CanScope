@@ -45,13 +45,28 @@ pub fn load_font_definitions() -> FontDefinitions {
         root.join("NotoSansSC/NotoSansSC-Medium.ttf"),
     );
 
-    for (weight_name, font_name) in [
+    for (weight_name, preferred_name) in [
         ("IBM Plex Sans 400", "IBM Plex Sans 400"),
         ("IBM Plex Sans 500", "IBM Plex Sans 500"),
         ("IBM Plex Sans 600", "IBM Plex Sans 600"),
         ("IBM Plex Sans 700", "IBM Plex Sans 700"),
     ] {
-        let mut fallback = vec![font_name.to_string()];
+        if available_sans_weights.is_empty() {
+            continue;
+        }
+        let fallback_name = if available_sans_weights
+            .iter()
+            .any(|name| name == preferred_name)
+        {
+            preferred_name
+        } else {
+            available_sans_weights
+                .iter()
+                .map(String::as_str)
+                .next()
+                .unwrap_or(preferred_name)
+        };
+        let mut fallback = vec![fallback_name.to_string()];
         if cjk_medium
             && matches!(
                 weight_name,
@@ -67,11 +82,26 @@ pub fn load_font_definitions() -> FontDefinitions {
             .insert(FontFamily::Name(Arc::from(weight_name)), fallback);
     }
 
-    for (weight_name, font_name) in [
+    for (weight_name, preferred_name) in [
         ("JetBrains Mono 400", "JetBrains Mono 400"),
         ("JetBrains Mono 500", "JetBrains Mono 500"),
     ] {
-        let mut fallback = vec![font_name.to_string()];
+        if available_mono_weights.is_empty() {
+            continue;
+        }
+        let fallback_name = if available_mono_weights
+            .iter()
+            .any(|name| name == preferred_name)
+        {
+            preferred_name
+        } else {
+            available_mono_weights
+                .iter()
+                .map(String::as_str)
+                .next()
+                .unwrap_or(preferred_name)
+        };
+        let mut fallback = vec![fallback_name.to_string()];
         if cjk_medium && weight_name == "JetBrains Mono 500" {
             fallback.push("Noto Sans SC 500".to_string());
         } else if cjk_regular {

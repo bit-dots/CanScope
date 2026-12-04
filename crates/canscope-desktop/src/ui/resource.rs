@@ -6,6 +6,7 @@ use canscope_app_core::{
     PlaybackStatus,
 };
 use egui::Ui;
+use egui_lucide::Lucide;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum ResourceTab {
@@ -305,13 +306,29 @@ pub fn render(
                                         ),
                                 );
                                 if index > 0
-                                    && ui.add_enabled(can_edit, egui::Button::new("↑")).clicked()
+                                    && ui
+                                        .add_enabled(
+                                            can_edit,
+                                            egui::Button::image(Lucide::ArrowUp.size(16.0).image())
+                                                .min_size(egui::vec2(28.0, 28.0)),
+                                        )
+                                        .on_hover_text("上移")
+                                        .clicked()
                                 {
                                     channel.dbc_paths.swap(index, index - 1);
                                     panel_state.dirty = true;
                                 }
                                 if index + 1 < channel.dbc_paths.len()
-                                    && ui.add_enabled(can_edit, egui::Button::new("↓")).clicked()
+                                    && ui
+                                        .add_enabled(
+                                            can_edit,
+                                            egui::Button::image(
+                                                Lucide::ArrowDown.size(16.0).image(),
+                                            )
+                                            .min_size(egui::vec2(28.0, 28.0)),
+                                        )
+                                        .on_hover_text("下移")
+                                        .clicked()
                                 {
                                     channel.dbc_paths.swap(index, index + 1);
                                     panel_state.dirty = true;
