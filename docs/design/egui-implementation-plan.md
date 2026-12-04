@@ -13,7 +13,7 @@
 - 本文是原生化落地的实施基线：模块划分、技术选型、UI/图表/数据设计、迁移阶段与验收。
 - 开发者/agent 先读 [native-desktop-architecture.md](native-desktop-architecture.md) 的 §1（需求）、§2（决策）、§4（数据层），再按本文实施。
 - **不要更换技术栈**（egui/eframe + wgpu），除非本文 §15 的退出条件被触发并修订文档。
-- 当前状态（2026-12-04）：N0 Spike 完成；N1 `canscope-chartdata`（tag `egui-n1`）、N2 应用外壳（tag `egui-n2`）、N3 图表交互（tag `egui-n3`）完成；**N4 其余面板与真实数据接入完成（功能与手工验收，统一基准已接入；待真实窗口/WGPU 性能测量）**；N5 详细设计已产出（[n5-release-detailed-design.md](n5-release-detailed-design.md)），待评审后进入实现。命令行/拖放打开、运行日志写文件按决策延后（不影响 N4），Ribbon 播放控制保留在回放面板。开发分支 `egui`，本地开发、暂不 push。
+- 当前状态（2026-12-04）：N0 Spike 完成；N1 `canscope-chartdata`（tag `egui-n1`）、N2 应用外壳（tag `egui-n2`）、N3 图表交互（tag `egui-n3`）完成；**N4 其余面板与真实数据接入完成（功能与手工验收，统一基准已接入；待真实窗口/WGPU 性能测量）**；**N4.5 UI 设计系统与打磨详细设计已产出（[n45-ui-design-system.md](n45-ui-design-system.md)），待评审后按页面实施**；N5 发布需在 N4.5 通过后执行；N5 详细设计已产出（[n5-release-detailed-design.md](n5-release-detailed-design.md)）。命令行/拖放打开、运行日志写文件按决策延后（不影响 N4），Ribbon 播放控制保留在回放面板。开发分支 `egui`，本地开发、暂不 push。
 - 基准与结果见 [native-desktop-architecture.md](native-desktop-architecture.md) §7.6；基准代码与运行说明保留在 `spike` 分支（不纳入 main）。
 
 ---
@@ -123,7 +123,7 @@
 
 ### 4.2 布局
 
-- 顶部 Ribbon（与现有交互一致：连接/测量、报文、记录与回放、分析、工具）；
+- 顶部 Ribbon（**N4.5 起采用 legacy Tab 结构**：文件/项目/分析/标定/诊断/仿真/采集/视图/工具/帮助 + 文件 Backstage；取代 N2/N4 的扁平分组）；
 - 左侧资源管理侧栏（可折叠）；
 - 中部工作区（浮动面板）；
 - 底部状态栏（时间、数据点、缓存占用/警告、后台状态）；
@@ -330,6 +330,7 @@ impl ChartDataStore {
 | N2 | 应用外壳 + 图表原型 | eframe 启动、Ribbon/侧栏/状态栏骨架、浮动窗口管理、单个图表窗口（wgpu） | 5~7 周 |
 | N3 | 图表交互完整（单面板） | 交互完整、分轨/独立轴、暂停/测量/吸附/时间格式；多图表窗口与联动不在本次迁移范围（留待未来产品升级） | 3~4 周 |
 | N4 | 迁移其余面板 + 真实数据接入（**已完成**） | 解析/回放/DBC 接入；报文表格、回放、资源/通道、信号树、工程/设置对话框、启动页；命令行/拖放打开延后至产品成型后 | 完成 |
+| N4.5 | UI 设计系统与打磨 | 设计 token/排版收口、组件库、Lucide 图标、Ribbon Tab + Backstage、表格/图表/对话框视觉、三平台快照；N5 发布前置 | 4~6 周 |
 | N5 | 平台集成与发布 | 打包、签名/公证、安装器优先更新、日志与诊断、三平台验证（rfd 已在 N4 接入；拖放/CLI 延后） | 3~5 周 |
 | N6 | 稳定与切换 | 功能对照、性能回归、默认发布切换、legacy 保留 | 3~5 周 |
 
@@ -342,14 +343,17 @@ impl ChartDataStore {
 > N4 的实现级设计（真实数据接入、报文表格、回放、DBC/通道/资源、信号树、工程/设置对话框、启动页、持久化与验收）见 [n4-panels-detailed-design.md](n4-panels-detailed-design.md)；N4 已完成（功能与手工验收），命令行/拖放打开与运行日志写文件按决策延后。
 >
 > N5 的实现级设计（打包/安装包、签名与公证、安装器优先更新、日志与诊断、平台收尾、CI 与三平台验收）见 [n5-release-detailed-design.md](n5-release-detailed-design.md)。
+>
+> N4.5 的实现级设计（设计 token、组件库、Lucide 图标、按启动页/主工作区/图表/报文表/回放/资源与对话框的 legacy 视觉对齐、三平台视觉回归）见 [n45-ui-design-system.md](n45-ui-design-system.md)。
 
 ### 12.1 迁移顺序与双轨
 
 1. 保留 legacy Tauri 版本可运行；
 2. 按 N1 → N2 → N3 先打通"图表主路径"；
 3. N4 按使用频率迁移：报文表格/回放 → 资源管理 → 工程/设置；
-4. 功能对照表逐项勾选，未通过不切换默认发布；
-5. legacy 只修缺陷，新功能只进原生版本。
+4. N4.5 完成 UI 设计系统与视觉打磨后，再进入 N5 打包/发布；
+5. 功能对照表逐项勾选，未通过不切换默认发布；
+6. legacy 只修缺陷，新功能只进原生版本。
 
 ### 12.2 分支与集成策略（本地开发）
 
