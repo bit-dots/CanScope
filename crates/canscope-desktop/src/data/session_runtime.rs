@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError};
@@ -17,6 +17,7 @@ use canscope_chartdata::{
     AppendError, ChartDataStore, MemoryBudget, Precision, SeriesKey, SeriesMeta,
 };
 use canscope_core::CanFrame;
+use canscope_dbc::Dbc;
 use parking_lot::RwLock;
 use thiserror::Error;
 
@@ -240,6 +241,8 @@ pub enum SessionRuntimeError {
     ProjectLoadBusy,
     #[error("cannot replace the project while playback is running")]
     ProjectLoadWhilePlaying,
+    #[error("project DBC was not parsed in the background: {0}")]
+    ProjectDbcNotParsed(PathBuf),
 }
 
 impl Default for SessionRuntime {
@@ -306,6 +309,7 @@ impl SessionRuntime {
         mut project: ProjectConfig,
         project_path: &Path,
         cache_dir: impl AsRef<Path>,
+        parsed_dbcs: Vec<(PathBuf, Dbc)>,
     ) -> Result<(), SessionRuntimeError> {
         if self.pending_index.is_some() || !self.queued_indices.is_empty() {
             return Err(SessionRuntimeError::ProjectLoadBusy);
@@ -338,9 +342,14 @@ impl SessionRuntime {
 
         let mut driver = PlaybackDriver::default();
         driver.set_conflict_policy(project.dbc_conflict_policy)?;
+        let parsed_dbcs = parsed_dbcs.into_iter().collect::<HashMap<_, _>>();
         for path in &resolved_dbc_resources {
             if path.is_file() {
-                driver.import_dbc(path)?;
+                let dbc = parsed_dbcs
+                    .get(path)
+                    .cloned()
+                    .ok_or_else(|| SessionRuntimeError::ProjectDbcNotParsed(path.clone()))?;
+                driver.import_parsed_dbc(path, dbc)?;
             } else {
                 tracing::warn!(path = %path.display(), "project DBC resource is missing");
             }
@@ -559,8 +568,18 @@ impl SessionRuntime {
         }
     }
 
+    #[cfg(test)]
     pub fn import_dbc(&mut self, path: impl AsRef<Path>) -> Result<(), SessionRuntimeError> {
         self.driver.import_dbc(path)?;
+        Ok(())
+    }
+
+    pub fn import_parsed_dbc(
+        &mut self,
+        path: impl AsRef<Path>,
+        dbc: Dbc,
+    ) -> Result<(), SessionRuntimeError> {
+        self.driver.import_parsed_dbc(path, dbc)?;
         Ok(())
     }
 
@@ -974,7 +993,7 @@ fn canonical_or_original(path: &Path) -> PathBuf {
     path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
 }
 
-fn resolve_project_path(project_parent: &Path, path: &str) -> PathBuf {
+pub(crate) fn resolve_project_path(project_parent: &Path, path: &str) -> PathBuf {
     let path = PathBuf::from(path);
     let path = if path.is_absolute() {
         path
@@ -1085,9 +1104,13 @@ mod tests {
             ..ProjectConfig::default()
         };
         let mut runtime = SessionRuntime::default();
+        let parsed_dbcs = vec![(
+            fs::canonicalize(&dbc_path).unwrap(),
+            canscope_dbc::parse_dbc(&dbc_path).unwrap(),
+        )];
 
         runtime
-            .load_project(project, &project_path, directory.join("cache"))
+            .load_project(project, &project_path, directory.join("cache"), parsed_dbcs)
             .unwrap();
         let deadline = Instant::now() + Duration::from_secs(2);
         while matches!(runtime.snapshot().load, LoadState::Indexing { .. }) {
