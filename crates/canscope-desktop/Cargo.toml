@@ -15,7 +15,7 @@ eframe = { version = "0.37", default-features = false, features = ["wgpu", "defa
 egui = "0.37"
 egui-wgpu = "0.37"
 egui_extras = { version = "0.37", features = ["image", "svg"] }
-image = { version = "0.25", default-features = false, features = ["png"] }
+image = { version = "0.25", default-features = false, features = ["ico", "png"] }
 egui-lucide = "0.2.0"
 parking_lot = "0.12"
 wgpu = "30"
