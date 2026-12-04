@@ -99,6 +99,7 @@ pub struct CanScopeApp {
 enum Screen {
     Welcome,
     Workspace,
+    UiGallery,
 }
 
 enum PendingProjectSwitch {
@@ -209,7 +210,11 @@ impl CanScopeApp {
             bench.is_some(),
             &recent_projects,
         );
-        let screen = startup_screen(has_startup_files, bench.is_some());
+        let screen = if std::env::var_os("CANSCOPE_UI_GALLERY").is_some() {
+            Screen::UiGallery
+        } else {
+            startup_screen(has_startup_files, bench.is_some())
+        };
         let synthetic = bench_config.map(|config| {
             SyntheticRuntime::start_with_context(
                 config.series_count,
@@ -400,7 +405,13 @@ impl App for CanScopeApp {
             bench.metrics.record_interactive_x_range_change();
         }
         let mut events = Vec::new();
-        if self.screen == Screen::Welcome {
+        if self.screen == Screen::UiGallery {
+            egui::CentralPanel::default().show(root, |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    ui::components::render_gallery(ui);
+                });
+            });
+        } else if self.screen == Screen::Welcome {
             let actions = ui::welcome::render(
                 root,
                 &self.recent_projects,

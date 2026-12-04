@@ -12,7 +12,7 @@ use canscope_app_core::{
 use egui::Ui;
 
 use crate::data::session_runtime::{FrameLog, SessionRuntime};
-use crate::theme::{WARNING, mono_font, sans_font};
+use crate::theme::{CHANGE_BYTE_BG, ERROR, mono_font, sans_font};
 
 const ROW_HEIGHT: f32 = 28.0;
 const SOURCE_PAGE_SIZE: usize = 512;
@@ -792,7 +792,7 @@ pub fn render(
         ui.label(format!("查找 {current}/{}", state.search_matches.len()));
     }
     if let Some(error) = &state.source_error {
-        ui.colored_label(egui::Color32::RED, format!("源查询失败：{error}"));
+        ui.colored_label(ERROR, format!("源查询失败：{error}"));
     }
     if source_mode && state.requested_source_page.is_some() && state.source_error.is_none() {
         ui.label("正在查询源报文…");
@@ -808,7 +808,7 @@ pub fn render(
                     ui.label(format!("正在索引：{indexed_frames} 帧"));
                 }
                 LoadState::Error { message } => {
-                    ui.colored_label(egui::Color32::RED, message);
+                    ui.colored_label(ERROR, message);
                 }
                 _ => {
                     ui.label("打开文件或工程以开始");
@@ -1411,8 +1411,7 @@ fn render_data_cell(
                         && highlight_active
                         && (!animate || (now * 4.0) as u64 % 2 == 0)
                     {
-                        ui.painter()
-                            .rect_filled(rect, 2.0, WARNING.gamma_multiply(0.85));
+                        ui.painter().rect_filled(rect, 2.0, CHANGE_BYTE_BG);
                     }
                     ui.painter().text(
                         rect.center(),
@@ -1627,7 +1626,7 @@ fn render_properties(
             }
         }
         Err(error) => {
-            ui.colored_label(egui::Color32::RED, format!("DBC 解码失败：{error}"));
+            ui.colored_label(ERROR, format!("DBC 解码失败：{error}"));
         }
     }
 }

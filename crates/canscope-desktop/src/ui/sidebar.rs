@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
 
 use crate::data::client::{ChartDataClient, SignalSummary};
+use crate::theme::ERROR;
 use canscope_app_core::{AppState, ChartSignalRef, Command, DbcSignalGroup, Event, PanelKind};
 use egui::Ui;
 
@@ -164,10 +165,7 @@ pub fn render(
                     });
                 }
                 if let Some(Err(error)) = summaries {
-                    ui.colored_label(
-                        egui::Color32::LIGHT_RED,
-                        format!("信号数据查询失败：{error}"),
-                    );
+                    ui.colored_label(ERROR, format!("信号数据查询失败：{error}"));
                 }
             });
             if let Some(signals) = next_signals {

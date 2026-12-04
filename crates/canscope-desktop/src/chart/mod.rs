@@ -11,8 +11,8 @@ use crate::chart::renderer::{ChartRenderer, LodInstance};
 use crate::chart::scene::ChartScene;
 use crate::data::client::ChartDataClient;
 use crate::theme::{
-    BG_PRIMARY, BORDER, CHART_CYAN, CHART_ORANGE, TEXT_PRIMARY, TEXT_SECONDARY, mono_font,
-    sans_font,
+    BG_PRIMARY, BORDER, CHART_CYAN, CHART_ORANGE, OVERLAY_BG, TEXT_PRIMARY, TEXT_SECONDARY,
+    mono_font, sans_font,
 };
 use canscope_chartdata::SeriesKey;
 use wgpu::TextureFormat;
@@ -1136,7 +1136,7 @@ fn paint_cursor(
         plot.left_top() + egui::vec2(8.0, 8.0),
         egui::vec2((plot.width() - 16.0).clamp(0.0, 210.0), text_height + 8.0),
     );
-    painter.rect_filled(background, 3.0, Color32::from_black_alpha(190));
+    painter.rect_filled(background, 3.0, OVERLAY_BG);
     painter.text(
         background.left_top() + egui::vec2(5.0, 4.0),
         Align2::LEFT_TOP,
