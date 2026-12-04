@@ -14,11 +14,16 @@ const NARROW_LAYOUT_WIDTH: f32 = 460.0;
 const HEADER_HEIGHT: f32 = 68.0;
 const FOOTER_HEIGHT: f32 = 48.0;
 const CONTENT_MAX_WIDTH: f32 = 1040.0;
-const CONTENT_GAP_MIN: f32 = 48.0;
-const CONTENT_GAP_MAX: f32 = 112.0;
 const START_ACTION_WIDTH: f32 = 340.0;
+const RECENT_DIVIDER_PADDING: f32 = 24.0;
 const ACTION_HEIGHT: f32 = 46.0;
+const START_CONTENT_HEIGHT: f32 = 233.0;
+const START_RESTORING_EXTRA_HEIGHT: f32 = 26.0;
+const START_ERROR_EXTRA_HEIGHT: f32 = 56.0;
 const RECENT_ROW_HEIGHT: f32 = 58.0;
+const RECENT_ROW_GAP: f32 = 4.0;
+const RECENT_HEADING_HEIGHT: f32 = 36.0;
+const RECENT_CONTENT_GAP: f32 = 16.0;
 const RECENT_REMOVE_WIDTH: f32 = 36.0;
 const RECENT_EMPTY_HEIGHT: f32 = 84.0;
 const BRAND_ICON_SIZE: f32 = 25.0;
@@ -31,7 +36,7 @@ const SECONDARY_FONT_SIZE: f32 = 12.0;
 const META_FONT_SIZE: f32 = 11.0;
 const PATH_FONT_SIZE: f32 = 10.0;
 const SHORTCUT_FONT_SIZE: f32 = 10.0;
-const BRAND_ICON_BYTES: &[u8] = include_bytes!("../../../canscope-app/icons/icon.png");
+const BRAND_ICON_BYTES: &[u8] = include_bytes!("../../../../assets/icons/icon.png");
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WelcomeAction {
@@ -166,6 +171,7 @@ fn render_launchpad(
                     restoring_last_project,
                     project_error,
                     actions,
+                    true,
                 );
                 ui.add_space(36.0);
                 render_recent_column(ui, body_width, height, recent_projects, actions, false);
@@ -173,31 +179,70 @@ fn render_launchpad(
         return;
     }
 
-    let gap = (body_width * 0.08).clamp(CONTENT_GAP_MIN, CONTENT_GAP_MAX);
-    let columns_width = (body_width - gap).max(0.0);
-    let start_width = columns_width * 0.45;
-    let recent_width = columns_width * 0.55;
-    content.allocate_ui_with_layout(
+    let column_width = body_width * 0.5;
+    let (start_column, _) =
+        content.allocate_exact_size(Vec2::new(column_width, height), egui::Sense::hover());
+    let start_width = column_width.min(START_ACTION_WIDTH);
+    let start_rect = Rect::from_center_size(
+        egui::pos2(start_column.center().x, start_column.center().y),
         Vec2::new(start_width, height),
-        Layout::top_down(Align::Min).with_main_align(Align::Center),
-        |ui| {
-            render_start(
-                ui,
-                start_width,
-                restore_last_project_on_startup,
-                restoring_last_project,
-                project_error,
-                actions,
-            );
-        },
     );
-    content.add_space(gap);
-    content.allocate_ui_with_layout(
-        Vec2::new(recent_width, height),
-        Layout::top_down(Align::Min).with_main_align(Align::Center),
-        |ui| {
-            render_recent_column(ui, recent_width, height, recent_projects, actions, true);
-        },
+    let mut start = content.new_child(
+        egui::UiBuilder::new()
+            .max_rect(start_rect)
+            .layout(Layout::top_down(Align::Min).with_main_align(Align::Center)),
+    );
+    let mut start_height = START_CONTENT_HEIGHT;
+    if restoring_last_project {
+        start_height += START_RESTORING_EXTRA_HEIGHT;
+    }
+    if project_error.is_some() {
+        start_height += START_ERROR_EXTRA_HEIGHT;
+    }
+    start.add_space(((height - start_height) * 0.5).max(0.0));
+    render_start(
+        &mut start,
+        start_width,
+        restore_last_project_on_startup,
+        restoring_last_project,
+        project_error,
+        actions,
+        false,
+    );
+
+    let (recent_column, _) =
+        content.allocate_exact_size(Vec2::new(column_width, height), egui::Sense::hover());
+    let mut recent = content.new_child(
+        egui::UiBuilder::new()
+            .max_rect(recent_column)
+            .layout(Layout::top_down(Align::Min).with_main_align(Align::Center)),
+    );
+    render_recent_column(
+        &mut recent,
+        column_width,
+        height,
+        recent_projects,
+        actions,
+        true,
+    );
+
+    let restore_rect = Rect::from_min_size(
+        egui::pos2(
+            content_rect.center().x - column_width * 0.5,
+            content_rect.bottom() - 40.0,
+        ),
+        Vec2::new(column_width, 32.0),
+    );
+    let mut restore_ui = content.new_child(
+        egui::UiBuilder::new()
+            .max_rect(restore_rect)
+            .layout(Layout::top_down(Align::Center).with_main_align(Align::Center)),
+    );
+    render_restore_setting(
+        &mut restore_ui,
+        restore_last_project_on_startup,
+        restoring_last_project,
+        actions,
     );
 }
 
@@ -208,6 +253,7 @@ fn render_start(
     restoring_last_project: bool,
     project_error: Option<&str>,
     actions: &mut Vec<WelcomeAction>,
+    show_restore_setting: bool,
 ) {
     let action_width = width.min(START_ACTION_WIDTH);
     ui.label(
@@ -274,7 +320,25 @@ fn render_start(
         {
             actions.push(WelcomeAction::OpenProject);
         }
+    });
+    if show_restore_setting {
         ui.add_space(18.0);
+        render_restore_setting(
+            ui,
+            restore_last_project_on_startup,
+            restoring_last_project,
+            actions,
+        );
+    }
+}
+
+fn render_restore_setting(
+    ui: &mut Ui,
+    restore_last_project_on_startup: &mut bool,
+    restoring_last_project: bool,
+    actions: &mut Vec<WelcomeAction>,
+) {
+    ui.add_enabled_ui(!restoring_last_project, |ui| {
         if components::checkbox(
             ui,
             restore_last_project_on_startup,
@@ -343,7 +407,7 @@ fn render_recent_column(
         );
     }
     let left_padding = if show_divider {
-        (width * 0.04).clamp(28.0, 56.0).min(width * 0.3)
+        RECENT_DIVIDER_PADDING.min(width * 0.3)
     } else {
         0.0
     };
@@ -352,16 +416,26 @@ fn render_recent_column(
         ui.allocate_ui_with_layout(
             Vec2::new((width - left_padding).max(0.0), height),
             Layout::top_down(Align::Min),
-            |ui| render_recent_content(ui, recent_projects, actions),
+            |ui| render_recent_content(ui, height, recent_projects, actions),
         );
     });
 }
 
 fn render_recent_content(
     ui: &mut Ui,
+    height: f32,
     recent_projects: &[RecentProjectEntry],
     actions: &mut Vec<WelcomeAction>,
 ) {
+    let rows_height = if recent_projects.is_empty() {
+        RECENT_EMPTY_HEIGHT
+    } else {
+        recent_projects.len() as f32 * RECENT_ROW_HEIGHT
+            + recent_projects.len().saturating_sub(1) as f32 * RECENT_ROW_GAP
+    };
+    let content_height = RECENT_HEADING_HEIGHT + RECENT_CONTENT_GAP + rows_height;
+    ui.add_space(((height - content_height.min(height)) * 0.5).max(0.0));
+
     ui.horizontal(|ui| {
         ui.vertical(|ui| {
             ui.label(
@@ -400,7 +474,7 @@ fn render_recent_content(
         return;
     }
 
-    ui.spacing_mut().item_spacing.y = 4.0;
+    ui.spacing_mut().item_spacing.y = RECENT_ROW_GAP;
     egui::ScrollArea::vertical()
         .max_height(ui.available_height())
         .show(ui, |ui| {
@@ -681,11 +755,14 @@ mod tests {
         assert!(actions.borrow().contains(&WelcomeAction::NewProject));
 
         actions.borrow_mut().clear();
-        let mut harness = Harness::builder().allow_missing_glyphs().build_ui(|ui| {
-            actions
-                .borrow_mut()
-                .extend(render(ui, &projects, &mut restore, false, None));
-        });
+        let mut harness = Harness::builder()
+            .allow_missing_glyphs()
+            .with_size([1280.0, 800.0])
+            .build_ui(|ui| {
+                actions
+                    .borrow_mut()
+                    .extend(render(ui, &projects, &mut restore, false, None));
+            });
         harness
             .get_by_role_and_label(egui::Role::Button, "打开工程")
             .click();
@@ -780,6 +857,89 @@ mod tests {
                 assert_eq!(snapshot, expected, "welcome snapshot changed: {name}");
             }
         }
+    }
+
+    #[test]
+    fn welcome_start_and_recent_columns_share_a_vertical_center() {
+        let projects = vec![recent_project()];
+        let mut restore = false;
+        let mut harness = Harness::builder()
+            .allow_missing_glyphs()
+            .with_size([1280.0, 800.0])
+            .build_ui(|ui| {
+                render(ui, &projects, &mut restore, false, None);
+            });
+        harness.run();
+
+        let start_top = text_y(&harness.output().shapes, "CAN 总线回放与分析")
+            .expect("product label should render");
+        let recent_top =
+            text_y(&harness.output().shapes, "最近工程").expect("recent heading should render");
+        let start_center = start_top + START_CONTENT_HEIGHT * 0.5;
+        let recent_height = RECENT_HEADING_HEIGHT + RECENT_CONTENT_GAP + RECENT_ROW_HEIGHT;
+        let recent_center = recent_top + recent_height * 0.5;
+
+        assert!(
+            (start_center - recent_center).abs() <= 1.0,
+            "column centers differ: start={start_center}, recent={recent_center}"
+        );
+    }
+
+    #[test]
+    fn welcome_divider_is_centered_in_the_window() {
+        let mut restore = false;
+        let mut harness = Harness::builder()
+            .allow_missing_glyphs()
+            .with_size([1280.0, 800.0])
+            .build_ui(|ui| {
+                render(ui, &[], &mut restore, false, None);
+            });
+        harness.run();
+
+        let divider_x = harness
+            .output()
+            .shapes
+            .iter()
+            .find_map(|clipped| match &clipped.shape {
+                egui::epaint::Shape::LineSegment { points, .. }
+                    if (points[0].x - points[1].x).abs() < 0.1
+                        && (points[0].y - points[1].y).abs() > 400.0 =>
+                {
+                    Some(points[0].x)
+                }
+                _ => None,
+            })
+            .expect("welcome divider should be drawn");
+
+        assert!(
+            (divider_x - 640.0).abs() <= 1.0,
+            "divider should be centered, got x={divider_x}"
+        );
+    }
+
+    #[test]
+    fn welcome_restore_setting_sits_below_the_center_divider() {
+        let mut restore = false;
+        let mut harness = Harness::builder()
+            .allow_missing_glyphs()
+            .with_size([1280.0, 800.0])
+            .build_ui(|ui| {
+                render(ui, &[], &mut restore, false, None);
+            });
+        harness.run();
+
+        let position = text_position(&harness.output().shapes, "启动时恢复上次工程")
+            .expect("restore setting should render");
+        assert!(
+            (position.x - 640.0).abs() < 80.0,
+            "restore setting should be centered below the divider, got x={}",
+            position.x
+        );
+        assert!(
+            position.y > 690.0,
+            "restore setting should sit below the divider, got y={}",
+            position.y
+        );
     }
 
     #[test]
@@ -886,5 +1046,25 @@ mod tests {
             append_shape(&clipped.shape, &mut snapshot);
         }
         snapshot
+    }
+
+    fn text_y(shapes: &[egui::epaint::ClippedShape], target: &str) -> Option<f32> {
+        text_position(shapes, target).map(|position| position.y)
+    }
+
+    fn text_position(shapes: &[egui::epaint::ClippedShape], target: &str) -> Option<egui::Pos2> {
+        fn find(shape: &egui::epaint::Shape, target: &str) -> Option<egui::Pos2> {
+            match shape {
+                egui::epaint::Shape::Text(text) if text.galley.text() == target => Some(text.pos),
+                egui::epaint::Shape::Vec(shapes) => {
+                    shapes.iter().find_map(|shape| find(shape, target))
+                }
+                _ => None,
+            }
+        }
+
+        shapes
+            .iter()
+            .find_map(|clipped| find(&clipped.shape, target))
     }
 }
