@@ -11,9 +11,10 @@
   },
   "bundle": {
     "icon": [
-      "icons/windows-round/app.ico",
-      "icons/macos/AppIcon.icns",
-      "icons/icon.svg"
+      "../../assets/icons/windows-round/app.ico",
+      "../../assets/icons/macos/AppIcon.icns",
+      "../../assets/icons/icon.svg",
+      "../../assets/icons/icon.png"
     ]
   },
   "app": {
