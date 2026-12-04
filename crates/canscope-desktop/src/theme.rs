@@ -26,6 +26,10 @@ pub const FILTER_BAR_HEIGHT: f32 = 30.0;
 pub const STATUS_BAR_HEIGHT: f32 = 24.0;
 pub const TABLE_ROW_HEIGHT: f32 = 28.0;
 
+pub fn signal_color(color: [u8; 4]) -> Color32 {
+    Color32::from_rgba_unmultiplied(color[0], color[1], color[2], color[3])
+}
+
 pub fn sans_font(size: f32, weight: u16) -> FontId {
     let name = match weight {
         700 => "IBM Plex Sans 700",

@@ -5,14 +5,14 @@ pub mod scene;
 use canscope_app_core::{
     AppState, ChartViewState, Command, LaneMode, PanelId, TimeFormat, format_time,
 };
-use egui::{Align2, Color32, Id, Pos2, Rect, Sense, Ui};
+use egui::{Align2, Id, Pos2, Rect, Sense, Ui};
 
 use crate::chart::renderer::{ChartRenderer, LodInstance};
 use crate::chart::scene::ChartScene;
 use crate::data::client::ChartDataClient;
 use crate::theme::{
     BG_PRIMARY, BORDER, CHART_CYAN, CHART_ORANGE, OVERLAY_BG, TEXT_PRIMARY, TEXT_SECONDARY,
-    mono_font, sans_font,
+    mono_font, sans_font, signal_color,
 };
 use canscope_chartdata::SeriesKey;
 use wgpu::TextureFormat;
@@ -267,29 +267,12 @@ pub fn render(
                     if let Some(previous) = previous {
                         lane_painter.line_segment(
                             [previous, point],
-                            egui::Stroke::new(
-                                1.0,
-                                Color32::from_rgba_unmultiplied(
-                                    series.color[0],
-                                    series.color[1],
-                                    series.color[2],
-                                    series.color[3],
-                                ),
-                            ),
+                            egui::Stroke::new(1.0, signal_color(series.color)),
                         );
                     }
                     if view.sample_markers && (index % marker_stride == 0 || index + 1 == raw.len())
                     {
-                        lane_painter.circle_filled(
-                            point,
-                            2.5,
-                            Color32::from_rgba_unmultiplied(
-                                series.color[0],
-                                series.color[1],
-                                series.color[2],
-                                series.color[3],
-                            ),
-                        );
+                        lane_painter.circle_filled(point, 2.5, signal_color(series.color));
                     }
                     previous = Some(point);
                 }
@@ -618,12 +601,7 @@ fn render_signal_legend(
             Sense::click(),
         );
         let is_primary = primary == Some(&signal.key);
-        let color = Color32::from_rgba_unmultiplied(
-            signal.color[0],
-            signal.color[1],
-            signal.color[2],
-            signal.color[3],
-        );
+        let color = signal_color(signal.color);
         let dot_center = row.left_top() + egui::vec2(5.0, 8.0);
         if is_primary {
             painter.circle_filled(dot_center, 4.0, color);
@@ -679,12 +657,7 @@ fn render_lane_titles(
                 if primary == Some(&lane.key) {
                     TEXT_PRIMARY
                 } else {
-                    Color32::from_rgba_unmultiplied(
-                        signal.color[0],
-                        signal.color[1],
-                        signal.color[2],
-                        signal.color[3],
-                    )
+                    signal_color(signal.color)
                 },
             );
         if response.clicked() {

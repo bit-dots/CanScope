@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
 use crate::data::client::{ChartDataClient, SignalSummary};
-use crate::theme::ERROR;
+use crate::theme::{ERROR, signal_color};
 use canscope_app_core::{AppState, ChartSignalRef, Command, DbcSignalGroup, Event, PanelKind};
 use egui::Ui;
 
@@ -106,12 +106,7 @@ pub fn render(
                         .is_some_and(|chart| chart.visible.contains(&signal.key));
                     let mut checked = visible;
                     ui.horizontal(|ui| {
-                        let color = egui::Color32::from_rgba_unmultiplied(
-                            signal.color[0],
-                            signal.color[1],
-                            signal.color[2],
-                            signal.color[3],
-                        );
+                        let color = signal_color(signal.color);
                         let dot_size = egui::vec2(8.0, 8.0);
                         let (dot_rect, _) = ui.allocate_exact_size(dot_size, egui::Sense::hover());
                         ui.painter().circle_filled(dot_rect.center(), 3.5, color);
