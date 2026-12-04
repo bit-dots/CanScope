@@ -116,6 +116,7 @@ fn render_header(
             .color(theme::TEXT_PRIMARY),
     );
     header.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        ui.add_space(horizontal_padding);
         if components::icon_button_ghost_with_color(
             ui,
             Lucide::Settings,
@@ -129,7 +130,6 @@ fn render_header(
         {
             actions.push(WelcomeAction::OpenSettings);
         }
-        ui.add_space(horizontal_padding);
     });
 }
 
@@ -861,6 +861,27 @@ mod tests {
                 assert_eq!(snapshot, expected, "welcome snapshot changed: {name}");
             }
         }
+    }
+
+    #[test]
+    fn welcome_settings_button_respects_right_page_padding() {
+        let expected_right = std::cell::Cell::new(0.0);
+        let mut restore = false;
+        let mut harness = Harness::builder()
+            .allow_missing_glyphs()
+            .with_size([1280.0, 800.0])
+            .build_ui(|ui| {
+                expected_right.set(ui.max_rect().right() - PAGE_PADDING);
+                render(ui, &[], &mut restore, false, None);
+            });
+        harness.run();
+
+        let settings_right = harness.get_by_label("全局设置").rect().right();
+        assert!(
+            (settings_right - expected_right.get()).abs() <= 1.0,
+            "settings button should be inset from the page edge, got right={settings_right}, expected={}",
+            expected_right.get()
+        );
     }
 
     #[test]
