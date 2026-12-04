@@ -2,8 +2,8 @@ rect [[8.0 8.0] - [1272.0 792.0]], fill #1B_1B_1B_FF, texture Managed(0), stroke
 rect [[8.0 8.0] - [1272.0 792.0]], fill #18_1A_1B_FF, texture Managed(0), stroke #00_00_00_00, radius CornerRadius { nw: 0, ne: 0, sw: 0, se: 0 }
 rect [[56.0 29.5] - [81.0 54.5]], fill #FF_FF_FF_FF, texture Managed(11), stroke #00_00_00_00, radius CornerRadius { nw: 0, ne: 0, sw: 0, se: 0 }
 text "CanScope" at [91.0 33.0], size [96.0 18.0], colors [#E2_E5_E3_FF]
-rect [[1239.0 28.0] - [1272.0 56.0]], fill #00_00_00_00, texture Managed(0), stroke #00_00_00_00, radius CornerRadius { nw: 4, ne: 4, sw: 4, se: 4 }
-rect [[1247.0 34.0] - [1264.0 51.0]], fill #FF_FF_FF_FF, texture Managed(2), stroke #00_00_00_00, radius CornerRadius { nw: 0, ne: 0, sw: 0, se: 0 }
+rect [[1191.0 28.0] - [1224.0 56.0]], fill #00_00_00_00, texture Managed(0), stroke #00_00_00_00, radius CornerRadius { nw: 4, ne: 4, sw: 4, se: 4 }
+rect [[1199.0 34.0] - [1216.0 51.0]], fill #FF_FF_FF_FF, texture Managed(2), stroke #00_00_00_00, radius CornerRadius { nw: 0, ne: 0, sw: 0, se: 0 }
 text "CAN 总线回放与分析" at [210.0 293.5], size [88.0 14.0], colors [#A1_A8_A5_FF]
 text "启动" at [210.0 325.5], size [44.0 38.0], colors [#E2_E5_E3_FF]
 text "创建一个新工程，或打开已有工程继续分析 CAN 数据。" at [210.0 377.5], size [243.0 17.0], colors [#A1_A8_A5_FF]
