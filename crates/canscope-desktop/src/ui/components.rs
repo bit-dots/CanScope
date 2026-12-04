@@ -55,9 +55,69 @@ pub enum ButtonVariant {
 
 #[allow(dead_code)]
 pub fn button(ui: &mut Ui, text: impl Into<WidgetText>, variant: ButtonVariant) -> Response {
-    let mut button = egui::Button::new(text)
-        .corner_radius(CornerRadius::same(4))
-        .min_size(egui::vec2(0.0, 28.0));
+    button_impl(ui, None, text, variant, None)
+}
+
+#[allow(dead_code)]
+pub fn button_with_icon(
+    ui: &mut Ui,
+    icon_id: Lucide,
+    text: impl Into<WidgetText>,
+    variant: ButtonVariant,
+) -> Response {
+    button_impl(ui, Some(icon(icon_id, 18.0).image()), text, variant, None)
+}
+
+pub fn button_with_icon_sized(
+    ui: &mut Ui,
+    icon_id: Lucide,
+    text: &str,
+    variant: ButtonVariant,
+    size: egui::Vec2,
+) -> Response {
+    let icon_color = if variant == ButtonVariant::WelcomePrimary {
+        crate::theme::ACCENT_FOREGROUND
+    } else {
+        TEXT_PRIMARY
+    };
+    button_impl(
+        ui,
+        Some(icon_with_color(icon_id, 18.0, icon_color).image()),
+        text,
+        variant,
+        Some(size),
+    )
+}
+
+fn button_impl(
+    ui: &mut Ui,
+    image: Option<egui::Image<'static>>,
+    text: impl Into<WidgetText>,
+    variant: ButtonVariant,
+    size: Option<egui::Vec2>,
+) -> Response {
+    let text = text.into();
+    let text = if variant == ButtonVariant::WelcomePrimary {
+        text.color(crate::theme::ACCENT_FOREGROUND)
+    } else {
+        text
+    };
+    let hovered = size.is_some_and(|size| {
+        let rect = ui.available_rect_before_wrap();
+        let button_rect = egui::Rect::from_min_size(rect.min, size);
+        ui.ctx().input(|input| {
+            input
+                .pointer
+                .hover_pos()
+                .is_some_and(|pointer_pos| button_rect.contains(pointer_pos))
+        })
+    });
+    let mut button = match image {
+        Some(image) => egui::Button::image_and_text(image, text),
+        None => egui::Button::new(text),
+    }
+    .corner_radius(CornerRadius::same(4))
+    .min_size(egui::vec2(0.0, 28.0));
 
     button = match variant {
         ButtonVariant::Muted => button
@@ -76,22 +136,34 @@ pub fn button(ui: &mut Ui, text: impl Into<WidgetText>, variant: ButtonVariant) 
             .min_size(egui::vec2(28.0, 28.0)),
         ButtonVariant::Danger => button.fill(ERROR).stroke(egui::Stroke::NONE),
         ButtonVariant::WelcomePrimary => button
-            .fill(ACCENT)
+            .fill(if hovered { ACCENT_HOVER } else { ACCENT })
             .stroke(egui::Stroke::NONE)
             .min_size(egui::vec2(0.0, 46.0))
             .corner_radius(CornerRadius::same(6)),
         ButtonVariant::WelcomeSecondary => button
-            .fill(BG_SECONDARY)
+            .fill(if hovered { BG_TERTIARY } else { BG_SECONDARY })
             .stroke(egui::Stroke::new(1.0, crate::theme::BORDER))
             .min_size(egui::vec2(0.0, 46.0))
             .corner_radius(CornerRadius::same(6)),
     };
 
-    let response = ui.add(button);
+    let response = if let Some(size) = size {
+        ui.add_sized(size, button)
+    } else {
+        ui.add(button)
+    };
     if response.has_focus() {
+        let radius = if matches!(
+            variant,
+            ButtonVariant::WelcomePrimary | ButtonVariant::WelcomeSecondary
+        ) {
+            6
+        } else {
+            4
+        };
         ui.painter().rect_stroke(
             response.rect.expand(2.0),
-            CornerRadius::same(4),
+            CornerRadius::same(radius),
             egui::Stroke::new(2.0, FOCUS_RING),
             egui::StrokeKind::Inside,
         );
@@ -114,10 +186,32 @@ pub fn icon_button(ui: &mut Ui, icon: Lucide, size: f32, tooltip: &str, enabled:
     } else {
         icon_with_color(icon, size, crate::theme::TEXT_MUTED)
     };
+    icon_button_image(ui, icon, size, tooltip, enabled)
+}
+
+pub fn icon_button_with_color(
+    ui: &mut Ui,
+    icon: Lucide,
+    size: f32,
+    color: egui::Color32,
+    tooltip: &str,
+) -> Response {
+    icon_button_image(ui, icon_with_color(icon, size, color), size, tooltip, true)
+}
+
+fn icon_button_image(
+    ui: &mut Ui,
+    icon: LucideIcon,
+    size: f32,
+    tooltip: &str,
+    enabled: bool,
+) -> Response {
     let image_button = egui::Button::image(icon.image())
         .corner_radius(CornerRadius::same(4))
         .min_size(egui::vec2(if size >= 20.0 { 32.0 } else { 28.0 }, 28.0));
-    ui.add_enabled(enabled, image_button)
+    let response = ui.add_enabled(enabled, image_button);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, tooltip));
+    response
         .on_disabled_hover_text(tooltip)
         .on_hover_text(tooltip)
 }

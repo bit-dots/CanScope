@@ -1,0 +1,41 @@
+rect [[8.0 8.0] - [1272.0 792.0]], fill #1B_1B_1B_FF, texture Managed(0), stroke #00_00_00_00, radius CornerRadius { nw: 0, ne: 0, sw: 0, se: 0 }
+rect [[8.0 8.0] - [1272.0 792.0]], fill #18_1A_1B_FF, texture Managed(0), stroke #00_00_00_00, radius CornerRadius { nw: 0, ne: 0, sw: 0, se: 0 }
+rect [[56.0 29.5] - [81.0 54.5]], fill #FF_FF_FF_FF, texture Managed(11), stroke #00_00_00_00, radius CornerRadius { nw: 0, ne: 0, sw: 0, se: 0 }
+text "CanScope" at [91.0 33.0], size [96.0 18.0], colors [#E2_E5_E3_FF]
+rect [[1239.0 28.0] - [1272.0 56.0]], fill #32_32_32_FF, texture Managed(0), stroke #00_00_00_00, radius CornerRadius { nw: 4, ne: 4, sw: 4, se: 4 }
+rect [[1247.0 34.0] - [1264.0 51.0]], fill #FF_FF_FF_FF, texture Managed(2), stroke #00_00_00_00, radius CornerRadius { nw: 0, ne: 0, sw: 0, se: 0 }
+text "CAN 总线回放与分析" at [120.0 76.0], size [88.0 14.0], colors [#A1_A8_A5_FF]
+text "启动" at [120.0 108.0], size [44.0 38.0], colors [#E2_E5_E3_FF]
+text "创建一个新工程，或打开已有工程继续分析 CAN 数据。" at [120.0 160.0], size [243.0 17.0], colors [#A1_A8_A5_FF]
+rect [[120.0 207.0] - [460.0 253.0]], fill #C6_8A_4A_FF, texture Managed(0), stroke #00_00_00_00, radius CornerRadius { nw: 6, ne: 6, sw: 6, se: 6 }
+rect [[266.0 221.0] - [284.0 239.0]], fill #FF_FF_FF_FF, texture Managed(4), stroke #00_00_00_00, radius CornerRadius { nw: 0, ne: 0, sw: 0, se: 0 }
+text "新建工程" at [288.0 222.5], size [26.0 15.0], colors [#18_1A_1B_FF]
+rect [[120.0 263.0] - [460.0 309.0]], fill #20_23_24_FF, texture Managed(0), stroke #39_3E_3F_FF, radius CornerRadius { nw: 6, ne: 6, sw: 6, se: 6 }
+rect [[266.0 277.0] - [284.0 295.0]], fill #FF_FF_FF_FF, texture Managed(6), stroke #00_00_00_00, radius CornerRadius { nw: 0, ne: 0, sw: 0, se: 0 }
+text "打开工程" at [288.0 278.5], size [26.0 15.0], colors [#D7_D7_D7_FF]
+rect [[120.0 327.0] - [196.5 347.0]], fill #00_00_00_00, texture Managed(0), stroke #00_00_00_00, radius CornerRadius { nw: 0, ne: 0, sw: 0, se: 0 }
+text "启动时恢复上次工程" at [138.0 329.5], size [58.5 15.0], colors [#D7_D7_D7_FF]
+rect [[120.0 330.0] - [134.0 344.0]], fill #3C_3C_3C_FF, texture Managed(0), stroke #00_00_00_00, radius CornerRadius { nw: 4, ne: 4, sw: 4, se: 4 }
+line [[543.2 124.0], [543.2 696.0]], stroke #39_3E_3F_FF/1
+text "最近工程" at [571.2 76.0], size [36.0 16.0], colors [#A1_A8_A5_FF]
+text "快速回到最近使用的工作" at [571.2 98.0], size [88.0 14.0], colors [#79_7E_7C_BF]
+rect [[1047.4 76.0] - [1069.4 97.0]], fill #20_23_24_FF, texture Managed(0), stroke #39_3E_3F_FF, radius CornerRadius { nw: 12, ne: 12, sw: 12, se: 12 }
+text "1" at [1062.4 80.0], size [8.0 13.0], colors [#A1_A8_A5_FF]
+rect [[571.0 128.0] - [1069.0 186.0]], fill #00_00_00_00, texture Managed(0), stroke #00_00_00_00, radius CornerRadius { nw: 0, ne: 0, sw: 0, se: 0 }
+rect [[581.0 140.0] - [615.0 174.0]], fill #18_11_09_1F, texture Managed(0), stroke #00_00_00_00, radius CornerRadius { nw: 6, ne: 6, sw: 6, se: 6 }
+rect [[581.0 140.0] - [615.0 174.0]], fill #00_00_00_00, texture Managed(0), stroke #24_19_0D_2E, radius CornerRadius { nw: 6, ne: 6, sw: 6, se: 6 }
+rect [[589.5 148.5] - [606.5 165.5]], fill #FF_FF_FF_FF, texture Managed(7), stroke #00_00_00_00, radius CornerRadius { nw: 0, ne: 0, sw: 0, se: 0 }
+text "Engine" at [618.5 128.0], size [54.0 17.0], colors [#E2_E5_E3_FF]
+text "2026-12-04 10:00" at [618.5 157.5], size [128.0 13.0], colors [#A1_A8_A5_FF]
+text "/tmp/engine.canscope" at [756.5 158.0], size [140.0 12.0], colors [#71_76_74_B3]
+rect [[1012.0 149.0] - [1028.0 165.0]], fill #FF_FF_FF_FF, texture Managed(8), stroke #00_00_00_00, radius CornerRadius { nw: 0, ne: 0, sw: 0, se: 0 }
+rect [[1033.0 143.0] - [1064.0 171.0]], fill #32_32_32_FF, texture Managed(0), stroke #00_00_00_00, radius CornerRadius { nw: 4, ne: 4, sw: 4, se: 4 }
+rect [[1041.0 150.0] - [1056.0 165.0]], fill #FF_FF_FF_FF, texture Managed(10), stroke #00_00_00_00, radius CornerRadius { nw: 0, ne: 0, sw: 0, se: 0 }
+line [[8.0 744.0], [1272.0 744.0]], stroke #25_28_29_A6/1
+text "快捷键" at [56.0 761.5], size [24.0 13.0], colors [#A1_A8_A5_FF]
+text "新建工程" at [98.0 761.5], size [32.0 13.0], colors [#A1_A8_A5_FF]
+rect [[134.0 758.0] - [169.0 778.0]], fill #28_2C_2D_FF, texture Managed(0), stroke #39_3E_3F_FF, radius CornerRadius { nw: 3, ne: 3, sw: 3, se: 3 }
+text "⌘+N" at [141.0 762.0], size [21.0 12.0], colors [#A1_A8_A5_FF]
+text "打开工程" at [187.0 761.5], size [32.0 13.0], colors [#A1_A8_A5_FF]
+rect [[223.0 758.0] - [258.0 778.0]], fill #28_2C_2D_FF, texture Managed(0), stroke #39_3E_3F_FF, radius CornerRadius { nw: 3, ne: 3, sw: 3, se: 3 }
+text "⌘+O" at [230.0 762.0], size [21.0 12.0], colors [#A1_A8_A5_FF]
