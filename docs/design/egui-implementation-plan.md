@@ -13,7 +13,7 @@
 - 本文是原生化落地的实施基线：模块划分、技术选型、UI/图表/数据设计、迁移阶段与验收。
 - 开发者/agent 先读 [native-desktop-architecture.md](native-desktop-architecture.md) 的 §1（需求）、§2（决策）、§4（数据层），再按本文实施。
 - **不要更换技术栈**（egui/eframe + wgpu），除非本文 §15 的退出条件被触发并修订文档。
-- 当前状态（2026-12-03）：N0 Spike 完成；N1 `canscope-chartdata` 完成（tag `egui-n1`）；N2 应用外壳与图表原型完成（tag `egui-n2`）；**N3 图表交互与分轨完成并通过审核**；N4 详细设计已产出（[n4-panels-detailed-design.md](n4-panels-detailed-design.md)），待评审后进入实现。开发分支 `egui`，本地开发、暂不 push。
+- 当前状态（2026-12-04）：N0 Spike 完成；N1 `canscope-chartdata`（tag `egui-n1`）、N2 应用外壳（tag `egui-n2`）、N3 图表交互（tag `egui-n3`）完成；**N4 其余面板与真实数据接入功能完成（功能与手工验收，统一基准已接入；待真实窗口/WGPU 性能测量）**；命令行/拖放打开、运行日志写文件按决策延后（不影响 N4），Ribbon 播放控制保留在回放面板。下一步 N5 平台集成与发布。开发分支 `egui`，本地开发、暂不 push。
 - 基准与结果见 [native-desktop-architecture.md](native-desktop-architecture.md) §7.6；基准代码与运行说明保留在 `spike` 分支（不纳入 main）。
 
 ---
@@ -294,7 +294,7 @@ impl ChartDataStore {
 | 能力 | 方案 |
 |---|---|
 | 文件对话框 | `rfd`（打开/保存/选择目录）；避免阻塞主线程过久，必要时异步 + 轮询 |
-| 拖放 | eframe/egui 的 dropped files；打开 ASC/DBC/工程 |
+| 拖放 | eframe/egui 的 dropped files；打开 ASC/DBC/工程（**按 2026-12-04 决策延后至产品成型后**） |
 | 窗口/DPI | eframe 处理 DPI；多显示器与缩放需三平台实测 |
 | 菜单 | 应用内 Ribbon 为主；macOS 基础 App 菜单（可选） |
 | 配置/缓存 | `directories` 的 config/cache 目录；JSON + 原子写 |
@@ -329,8 +329,8 @@ impl ChartDataStore {
 | N1 | `canscope-chartdata` | 列式存储/LOD/预算/查询 + 单测；查询 ≤ 4ms | 3~4 周 |
 | N2 | 应用外壳 + 图表原型 | eframe 启动、Ribbon/侧栏/状态栏骨架、浮动窗口管理、单个图表窗口（wgpu） | 5~7 周 |
 | N3 | 图表交互完整（单面板） | 交互完整、分轨/独立轴、暂停/测量/吸附/时间格式；多图表窗口与联动不在本次迁移范围（留待未来产品升级） | 3~4 周 |
-| N4 | 迁移其余面板 + 真实数据接入 | 解析/回放/DBC 接入；报文表格、回放、资源/通道、信号树、工程/设置对话框、启动页 | 8~12 周 |
-| N5 | 平台集成与发布 | rfd、拖放、配置、打包、更新、三平台验证 | 3~5 周 |
+| N4 | 迁移其余面板 + 真实数据接入（**已完成**） | 解析/回放/DBC 接入；报文表格、回放、资源/通道、信号树、工程/设置对话框、启动页；命令行/拖放打开延后至产品成型后 | 完成 |
+| N5 | 平台集成与发布 | 打包、更新、三平台验证（rfd 已在 N4 接入；拖放/CLI 延后） | 3~5 周 |
 | N6 | 稳定与切换 | 功能对照、性能回归、默认发布切换、legacy 保留 | 3~5 周 |
 
 合计约 **6~12 个月**（小团队，含稳定期）。
@@ -339,7 +339,7 @@ impl ChartDataStore {
 >
 > N3 的实现级设计（视图状态与交互、分轨/独立 Y 轴、暂停/测量/吸附/时间格式、单面板设备/资源重建、测试与验收）见 [n3-chart-detailed-design.md](n3-chart-detailed-design.md)；多图表窗口与联动不在本次迁移范围（留待未来产品升级），设计草稿保留在其中 §6。
 >
-> N4 的实现级设计（真实数据接入、报文表格、回放、DBC/通道/资源、信号树、工程/设置对话框、启动页、持久化与验收）见 [n4-panels-detailed-design.md](n4-panels-detailed-design.md)。
+> N4 的实现级设计（真实数据接入、报文表格、回放、DBC/通道/资源、信号树、工程/设置对话框、启动页、持久化与验收）见 [n4-panels-detailed-design.md](n4-panels-detailed-design.md)；N4 已完成（功能与手工验收），命令行/拖放打开与运行日志写文件按决策延后。
 
 ### 12.1 迁移顺序与双轨
 

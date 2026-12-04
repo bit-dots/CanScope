@@ -173,7 +173,7 @@ pub fn render(root: &mut Ui, draft: &mut Option<AppSettings>) -> Option<Settings
                     });
                 });
                 ui.collapsing("运行日志", |ui| {
-                    ui.label("以下选项目前仅保存配置，尚未接入运行时日志管线。");
+                    ui.label("应用后，等级选择会即时过滤全局 tracing 输出；文件输出尚未接入。");
                     ui.add(
                         egui::DragValue::new(&mut settings.log.max_rows)
                             .range(100..=1_000_000)

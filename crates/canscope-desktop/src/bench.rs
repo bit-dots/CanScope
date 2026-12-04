@@ -1,8 +1,10 @@
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 const RANGE_CHANGE_INTERVAL_FRAMES: usize = 60;
+static BENCH_EXIT_CODE: AtomicI32 = AtomicI32::new(0);
 
 #[derive(Clone, Copy, Debug)]
 pub struct BenchConfig {
@@ -224,6 +226,8 @@ pub struct BenchRun {
     started: Option<Instant>,
     frames: usize,
     reported: bool,
+    extended_result: Option<Arc<Mutex<Option<Result<serde_json::Value, String>>>>>,
+    extended_worker: Option<JoinHandle<()>>,
 }
 
 impl BenchRun {
@@ -234,10 +238,35 @@ impl BenchRun {
             started: None,
             frames: 0,
             reported: false,
+            extended_result: None,
+            extended_worker: None,
         }
     }
 
-    pub fn complete(&self) -> bool {
+    pub fn new_with_extended(config: BenchConfig, ctx: egui::Context) -> Self {
+        let mut run = Self::new(config);
+        let result = Arc::new(Mutex::new(None));
+        let worker_result = Arc::clone(&result);
+        match std::thread::Builder::new()
+            .name("canscope-bench-scenarios".into())
+            .spawn(move || {
+                let result = crate::bench_scenarios::run();
+                *worker_result
+                    .lock()
+                    .expect("benchmark result lock poisoned") = Some(result);
+                ctx.request_repaint();
+            }) {
+            Ok(worker) => run.extended_worker = Some(worker),
+            Err(error) => {
+                *result.lock().expect("benchmark result lock poisoned") =
+                    Some(Err(format!("failed to start benchmark worker: {error}")));
+            }
+        }
+        run.extended_result = Some(result);
+        run
+    }
+
+    fn chart_complete(&self) -> bool {
         self.config
             .duration
             .zip(self.started)
@@ -245,14 +274,37 @@ impl BenchRun {
             || (self.config.duration.is_none() && self.frames >= self.config.frame_limit)
     }
 
+    fn extended_complete(&self) -> bool {
+        self.extended_result.as_ref().is_none_or(|result| {
+            result
+                .lock()
+                .expect("benchmark result lock poisoned")
+                .is_some()
+                || self
+                    .extended_worker
+                    .as_ref()
+                    .is_some_and(JoinHandle::is_finished)
+        })
+    }
+
+    pub fn complete(&self) -> bool {
+        self.chart_complete() && self.extended_complete()
+    }
+
     pub fn record_frame(&mut self, elapsed: Duration) {
+        if self.chart_complete() {
+            return;
+        }
         self.started.get_or_insert_with(Instant::now);
         self.metrics.record_update(self.frames, elapsed);
         self.frames = self.frames.saturating_add(1);
     }
 
     pub fn interactive_x_range_delta(&self) -> Option<f64> {
-        if self.frames == 0 || !self.frames.is_multiple_of(RANGE_CHANGE_INTERVAL_FRAMES) {
+        if self.chart_complete()
+            || self.frames == 0
+            || !self.frames.is_multiple_of(RANGE_CHANGE_INTERVAL_FRAMES)
+        {
             return None;
         }
         Some(if self.frames / RANGE_CHANGE_INTERVAL_FRAMES % 2 == 1 {
@@ -263,7 +315,26 @@ impl BenchRun {
     }
 
     pub fn report(&self) -> serde_json::Value {
-        self.metrics.report(self.frames, self.config)
+        let mut report = self.metrics.report(self.frames, self.config);
+        if let Some(result) = &self.extended_result {
+            let result = result
+                .lock()
+                .expect("benchmark result lock poisoned")
+                .clone();
+            match result {
+                Some(Ok(value)) => report["extended"] = value,
+                Some(Err(error)) => {
+                    report["extended"] = serde_json::json!({ "error": error });
+                    report["exit_code"] = serde_json::json!(1);
+                }
+                None => {
+                    report["extended"] =
+                        serde_json::json!({ "error": "benchmark worker stopped without a result" });
+                    report["exit_code"] = serde_json::json!(1);
+                }
+            }
+        }
+        report
     }
 
     pub fn take_report(&mut self) -> Option<serde_json::Value> {
@@ -271,8 +342,17 @@ impl BenchRun {
             return None;
         }
         self.reported = true;
-        Some(self.report())
+        let report = self.report();
+        BENCH_EXIT_CODE.store(
+            report["exit_code"].as_i64().unwrap_or(1) as i32,
+            Ordering::Release,
+        );
+        Some(report)
     }
+}
+
+pub fn exit_code() -> i32 {
+    BENCH_EXIT_CODE.load(Ordering::Acquire)
 }
 
 fn distribution(values: &[f64]) -> serde_json::Value {
@@ -282,7 +362,7 @@ fn distribution(values: &[f64]) -> serde_json::Value {
     })
 }
 
-fn percentile(values: &[f64], quantile: f64) -> f64 {
+pub(crate) fn percentile(values: &[f64], quantile: f64) -> f64 {
     if values.is_empty() {
         return 0.0;
     }
@@ -369,6 +449,36 @@ mod tests {
         assert_eq!(run.report()["frames"], 300);
         assert!(run.take_report().is_some());
         assert!(run.take_report().is_none());
+    }
+
+    #[test]
+    #[ignore = "manual unified table, SourceQuery, and playback benchmark"]
+    fn benchmark_unified_suite_reports_all_requested_metrics() {
+        let mut run = BenchRun::new_with_extended(
+            BenchConfig {
+                series_count: 100,
+                rate_hz: 100.0,
+                duration: None,
+                frame_limit: 1,
+            },
+            egui::Context::default(),
+        );
+        while !run.complete() {
+            run.record_frame(Duration::from_millis(1));
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let report = run.take_report().unwrap();
+        println!("{report}");
+        assert_eq!(report["extended"]["fixture"]["trace_rows"], 100_000);
+        assert_eq!(report["extended"]["source_query"]["requests"], 30);
+        assert_eq!(
+            report["extended"]["playback_tick"]["signal_counts"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+        assert_eq!(report["exit_code"], 0);
     }
 
     #[test]
