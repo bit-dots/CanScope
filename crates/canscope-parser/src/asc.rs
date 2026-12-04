@@ -3,7 +3,7 @@ use std::collections::hash_map::DefaultHasher;
 use std::fs::{self, File};
 use std::hash::{Hash, Hasher};
 use std::io::{BufRead, BufReader};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::UNIX_EPOCH;
 
@@ -261,6 +261,7 @@ fn parse_asc_date(raw: &str) -> Option<String> {
 pub struct AscReader {
     metadata: StreamMetadata,
     timestamp_origin: f64,
+    index_path: PathBuf,
     connection: Mutex<Connection>,
     count_cache: Mutex<Option<(FrameQuery, u64)>>,
     cursor: u64,
@@ -422,11 +423,41 @@ impl AscReader {
         Ok(Self {
             metadata,
             timestamp_origin,
+            index_path: cache_path,
             connection: Mutex::new(connection),
             count_cache: Mutex::new(None),
             cursor: 0,
             page: VecDeque::new(),
         })
+    }
+
+    pub fn open_query_index(
+        index_path: impl AsRef<Path>,
+        metadata: StreamMetadata,
+        timestamp_origin: f64,
+    ) -> Result<Self, ParseError> {
+        let index_path = index_path.as_ref();
+        let connection = Connection::open_with_flags(
+            index_path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .map_err(|error| ParseError::IndexError(error.to_string()))?;
+        connection
+            .busy_timeout(std::time::Duration::from_secs(30))
+            .map_err(|error| ParseError::IndexError(error.to_string()))?;
+        Ok(Self {
+            metadata,
+            timestamp_origin,
+            index_path: index_path.to_path_buf(),
+            connection: Mutex::new(connection),
+            count_cache: Mutex::new(None),
+            cursor: 0,
+            page: VecDeque::new(),
+        })
+    }
+
+    pub fn query_index_path(&self) -> &Path {
+        &self.index_path
     }
 
     fn build_csv_index(

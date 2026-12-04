@@ -1,9 +1,13 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, SyncSender, TryRecvError, TrySendError};
+use std::thread;
 use std::time::Duration;
 
 use canscope_app_core::{
     AppState, Command, Event, FrameColumn, FrameDirection, FrameFilter, FramePage, FrameRow,
-    FrameTimeFormat, FrameType, LoadState, PanelKind, format_frame_time, matches_frame_filter,
+    FrameTimeFormat, FrameType, LoadState, PanelKind, PlaybackDriver, SourceQuerySnapshot,
+    format_frame_time, matches_frame_filter,
 };
 use egui::Ui;
 
@@ -12,6 +16,91 @@ use crate::data::session_runtime::{FrameLog, SessionRuntime};
 const ROW_HEIGHT: f32 = 28.0;
 const SOURCE_PAGE_SIZE: usize = 512;
 const FILTER_DEBOUNCE_SECONDS: f64 = 0.2;
+
+#[derive(Clone)]
+struct SourceRequestTag {
+    token: u64,
+    filter: FrameFilter,
+    revision: u64,
+    offset: u64,
+}
+
+struct SourcePageRequest {
+    tag: SourceRequestTag,
+    snapshot: Arc<SourceQuerySnapshot>,
+}
+
+struct SourcePageResponse {
+    tag: SourceRequestTag,
+    result: Result<FramePage, String>,
+}
+
+struct SourceQueryWorker {
+    requests: SyncSender<SourcePageRequest>,
+    responses: Receiver<SourcePageResponse>,
+    _thread: thread::JoinHandle<()>,
+}
+
+impl SourceQueryWorker {
+    fn new() -> std::io::Result<Self> {
+        let (request_sender, request_receiver) =
+            std::sync::mpsc::sync_channel::<SourcePageRequest>(1);
+        let (response_sender, response_receiver) =
+            std::sync::mpsc::sync_channel::<SourcePageResponse>(1);
+        let worker_thread = thread::Builder::new()
+            .name("frame-source-query".into())
+            .spawn(move || {
+                let mut driver: Option<PlaybackDriver> = None;
+                let mut revision = None;
+                while let Ok(request) = request_receiver.recv() {
+                    if revision != Some(request.snapshot.revision()) {
+                        match request.snapshot.open_driver() {
+                            Ok(opened) => {
+                                revision = Some(opened.source_query_revision());
+                                driver = Some(opened);
+                            }
+                            Err(error) => {
+                                let response = SourcePageResponse {
+                                    tag: request.tag,
+                                    result: Err(error.to_string()),
+                                };
+                                if response_sender.send(response).is_err() {
+                                    break;
+                                }
+                                continue;
+                            }
+                        }
+                    }
+                    let result = driver.as_ref().map_or_else(
+                        || Err("查询工作线程未能初始化播放数据源".into()),
+                        |driver| {
+                            driver
+                                .query_frame_page(
+                                    &request.tag.filter,
+                                    request.tag.offset,
+                                    SOURCE_PAGE_SIZE,
+                                )
+                                .map_err(|error| error.to_string())
+                        },
+                    );
+                    if response_sender
+                        .send(SourcePageResponse {
+                            tag: request.tag,
+                            result,
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            })?;
+        Ok(Self {
+            requests: request_sender,
+            responses: response_receiver,
+            _thread: worker_thread,
+        })
+    }
+}
 
 #[derive(Default)]
 pub struct FrameTableState {
@@ -27,6 +116,10 @@ pub struct FrameTableState {
     source_page: Option<FramePage>,
     source_total: Option<u64>,
     requested_source_page: Option<u64>,
+    source_request_token: u64,
+    dispatched_source_token: Option<u64>,
+    source_query_snapshot: Option<Arc<SourceQuerySnapshot>>,
+    source_query_worker: Option<SourceQueryWorker>,
     source_error: Option<String>,
     table_paused: bool,
     paused_snapshot: Option<FrameLog>,
@@ -127,11 +220,16 @@ impl FrameTableState {
 
     fn prepare_source_query(&mut self, revision: u64, filter: &FrameFilter) {
         if self.source_filter.as_ref() != Some(filter) || self.source_revision != revision {
+            if self.source_revision != revision {
+                self.source_query_snapshot = None;
+            }
             self.source_filter = Some(filter.clone());
             self.source_revision = revision;
             self.source_page = None;
             self.source_total = None;
             self.requested_source_page = Some(0);
+            self.source_request_token = self.source_request_token.wrapping_add(1);
+            self.dispatched_source_token = None;
             self.source_error = None;
             self.selected_indices.clear();
             self.selection_anchor = None;
@@ -140,26 +238,107 @@ impl FrameTableState {
         }
     }
 
-    fn load_requested_source_page(&mut self, session: &SessionRuntime, filter: &FrameFilter) {
-        let Some(offset) = self.requested_source_page.take() else {
-            return;
+    fn load_requested_source_page(
+        &mut self,
+        ui: &Ui,
+        session: &SessionRuntime,
+        filter: &FrameFilter,
+    ) {
+        if self.source_query_worker.is_none() {
+            match SourceQueryWorker::new() {
+                Ok(worker) => self.source_query_worker = Some(worker),
+                Err(error) => {
+                    tracing::error!(%error, "failed to start frame source query worker");
+                    self.source_error = Some(format!("启动报文查询工作线程失败：{error}"));
+                    return;
+                }
+            }
+        }
+        let (responses, worker_disconnected) = {
+            let worker = self
+                .source_query_worker
+                .as_ref()
+                .expect("source query worker was initialized above");
+            let mut responses = Vec::new();
+            let mut worker_disconnected = false;
+            loop {
+                match worker.responses.try_recv() {
+                    Ok(response) => responses.push(response),
+                    Err(TryRecvError::Empty) => break,
+                    Err(TryRecvError::Disconnected) => {
+                        worker_disconnected = true;
+                        break;
+                    }
+                }
+            }
+            (responses, worker_disconnected)
         };
-        if self
-            .source_page
-            .as_ref()
-            .is_some_and(|page| page.offset == offset)
-            || self.source_error.is_some()
+        for response in responses {
+            self.apply_source_page_response(response);
+        }
+
+        if worker_disconnected
+            && self.requested_source_page.is_some()
+            && self.source_error.is_none()
+        {
+            self.source_error = Some("源查询工作线程已停止".into());
+        }
+
+        if self.source_error.is_none()
+            && let Some(offset) = self.requested_source_page
+            && self.dispatched_source_token != Some(self.source_request_token)
+        {
+            let tag = SourceRequestTag {
+                token: self.source_request_token,
+                filter: filter.clone(),
+                revision: self.source_revision,
+                offset,
+            };
+            let snapshot = self
+                .source_query_snapshot
+                .get_or_insert_with(|| Arc::new(session.source_query_snapshot()))
+                .clone();
+            let request = SourcePageRequest { tag, snapshot };
+            match self
+                .source_query_worker
+                .as_ref()
+                .expect("worker was initialized above")
+                .requests
+                .try_send(request)
+            {
+                Ok(()) => self.dispatched_source_token = Some(self.source_request_token),
+                Err(TrySendError::Full(_)) => {}
+                Err(TrySendError::Disconnected(_)) => {
+                    self.source_error = Some("源查询工作线程已停止".into());
+                }
+            }
+        }
+
+        if self.requested_source_page.is_some() && self.source_error.is_none() {
+            ui.ctx().request_repaint_after(Duration::from_millis(50));
+        }
+    }
+
+    fn apply_source_page_response(&mut self, response: SourcePageResponse) {
+        if self.dispatched_source_token == Some(response.tag.token) {
+            self.dispatched_source_token = None;
+        }
+        if response.tag.token != self.source_request_token
+            || self.source_filter.as_ref() != Some(&response.tag.filter)
+            || self.source_revision != response.tag.revision
+            || self.requested_source_page != Some(response.tag.offset)
         {
             return;
         }
-        match session.query_frame_page(filter, offset, SOURCE_PAGE_SIZE) {
+        match response.result {
             Ok(page) => {
                 self.source_total.get_or_insert(page.total);
                 self.source_page = Some(page);
+                self.requested_source_page = None;
             }
             Err(error) => {
-                tracing::error!(error = %error, "frame source query failed");
-                self.source_error = Some(error.to_string());
+                tracing::error!(error, "frame source query failed");
+                self.source_error = Some(error);
             }
         }
     }
@@ -173,6 +352,8 @@ impl FrameTableState {
             && self.source_error.is_none()
         {
             self.requested_source_page = Some(offset);
+            self.source_request_token = self.source_request_token.wrapping_add(1);
+            self.dispatched_source_token = None;
         }
     }
 
@@ -499,7 +680,7 @@ pub fn render(
     let source_mode = active_filter != FrameFilter::default() && !state.table_paused;
     if source_mode {
         state.prepare_source_query(revision, &active_filter);
-        state.load_requested_source_page(session, &active_filter);
+        state.load_requested_source_page(ui, session, &active_filter);
     } else {
         let paused_snapshot = state.paused_snapshot.take();
         let display_log = paused_snapshot.as_ref().unwrap_or(log);
@@ -529,9 +710,14 @@ pub fn render(
     if let Some(error) = &state.source_error {
         ui.colored_label(egui::Color32::RED, format!("源查询失败：{error}"));
     }
+    if source_mode && state.requested_source_page.is_some() && state.source_error.is_none() {
+        ui.label("正在查询源报文…");
+    }
     if total == 0 {
         if source_mode {
-            ui.label("无匹配报文");
+            if state.requested_source_page.is_none() {
+                ui.label("无匹配报文");
+            }
         } else if display_log.len() == 0 {
             match &app_state.session.load {
                 LoadState::Indexing { indexed_frames } => {
@@ -1463,6 +1649,134 @@ mod tests {
         assert_eq!(state.requested_source_page, Some(512));
         assert_eq!(state.source_page.as_ref().unwrap().offset, 0);
         assert_eq!(state.source_total, Some(1_000));
+    }
+
+    #[test]
+    fn matching_async_source_response_populates_page_and_total() {
+        let filter = FrameFilter {
+            can_id: "0x100".into(),
+            ..FrameFilter::default()
+        };
+        let mut state = FrameTableState::default();
+        state.prepare_source_query(7, &filter);
+        state.dispatched_source_token = Some(state.source_request_token);
+        let tag = SourceRequestTag {
+            token: state.source_request_token,
+            filter,
+            revision: 7,
+            offset: 0,
+        };
+
+        state.apply_source_page_response(SourcePageResponse {
+            tag,
+            result: Ok(FramePage {
+                total: 1,
+                offset: 0,
+                previous_timestamp: None,
+                previous_frame: None,
+                rows: Vec::new(),
+            }),
+        });
+
+        assert_eq!(state.source_total, Some(1));
+        assert_eq!(state.source_page.as_ref().map(|page| page.offset), Some(0));
+        assert_eq!(state.requested_source_page, None);
+        assert_eq!(state.dispatched_source_token, None);
+    }
+
+    #[test]
+    fn stale_async_source_response_is_rejected_after_filter_change() {
+        let first_filter = FrameFilter {
+            can_id: "0x100".into(),
+            ..FrameFilter::default()
+        };
+        let next_filter = FrameFilter {
+            can_id: "0x200".into(),
+            ..FrameFilter::default()
+        };
+        let mut state = FrameTableState::default();
+        state.prepare_source_query(7, &first_filter);
+        let stale_tag = SourceRequestTag {
+            token: state.source_request_token,
+            filter: first_filter,
+            revision: 7,
+            offset: 0,
+        };
+        state.prepare_source_query(7, &next_filter);
+
+        state.apply_source_page_response(SourcePageResponse {
+            tag: stale_tag,
+            result: Ok(FramePage {
+                total: 1,
+                offset: 0,
+                previous_timestamp: None,
+                previous_frame: None,
+                rows: Vec::new(),
+            }),
+        });
+
+        assert_eq!(state.source_filter.as_ref(), Some(&next_filter));
+        assert_eq!(state.source_total, None);
+        assert_eq!(state.source_page, None);
+        assert_eq!(state.requested_source_page, Some(0));
+    }
+
+    #[test]
+    fn stale_async_source_response_is_rejected_after_revision_and_page_change() {
+        let filter = FrameFilter {
+            can_id: "0x100".into(),
+            ..FrameFilter::default()
+        };
+        let mut state = FrameTableState::default();
+        state.prepare_source_query(7, &filter);
+        let stale_tag = SourceRequestTag {
+            token: state.source_request_token,
+            filter: filter.clone(),
+            revision: 7,
+            offset: 0,
+        };
+        state.prepare_source_query(8, &filter);
+        state.request_source_page(512);
+
+        state.apply_source_page_response(SourcePageResponse {
+            tag: stale_tag,
+            result: Ok(FramePage {
+                total: 1_000,
+                offset: 0,
+                previous_timestamp: None,
+                previous_frame: None,
+                rows: Vec::new(),
+            }),
+        });
+
+        assert_eq!(state.source_revision, 8);
+        assert_eq!(state.requested_source_page, Some(512));
+        assert_eq!(state.source_total, None);
+        assert_eq!(state.source_page, None);
+    }
+
+    #[test]
+    fn matching_async_source_error_is_visible() {
+        let filter = FrameFilter {
+            can_id: "0x100".into(),
+            ..FrameFilter::default()
+        };
+        let mut state = FrameTableState::default();
+        state.prepare_source_query(7, &filter);
+        let tag = SourceRequestTag {
+            token: state.source_request_token,
+            filter,
+            revision: 7,
+            offset: 0,
+        };
+
+        state.apply_source_page_response(SourcePageResponse {
+            tag,
+            result: Err("database unavailable".into()),
+        });
+
+        assert_eq!(state.source_error.as_deref(), Some("database unavailable"));
+        assert_eq!(state.requested_source_page, Some(0));
     }
 
     #[test]

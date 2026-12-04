@@ -9,7 +9,7 @@ use canscope_app_core::{
     ChannelBinding, ChartSignalRef, DbcConflictPolicy, DbcResource, FrameFilter, FramePage,
     FrameRow, IndexTaskMessage, LoopScope, PlaybackDriver, PlaybackDriverError, PlaybackFrame,
     PlaybackMode, PlaybackTick, PlaylistEntrySnapshot, ProjectConfig, SessionSnapshot,
-    SourceChannelMapping, start_asc_index_task,
+    SourceChannelMapping, SourceQuerySnapshot, start_asc_index_task,
 };
 use canscope_chartdata::{
     AppendError, ChartDataStore, MemoryBudget, Precision, SeriesKey, SeriesMeta,
@@ -406,6 +406,10 @@ impl SessionRuntime {
         limit: usize,
     ) -> Result<FramePage, SessionRuntimeError> {
         Ok(self.driver.query_frame_page(filter, offset, limit)?)
+    }
+
+    pub fn source_query_snapshot(&self) -> SourceQuerySnapshot {
+        self.driver.source_query_snapshot()
     }
 
     pub fn project_config(&self) -> &ProjectConfig {

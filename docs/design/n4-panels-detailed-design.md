@@ -469,8 +469,9 @@ pub struct ProjectConfig {
 - E 工程打开：加载→seek→图表有数据；
 - N4b/N4d 扩展 `--bench`：用代表性 ASC+DBC 驱动真实 `SessionRuntime` 回放，JSON 输出报文表滚动、回放 tick（p50/p95）、查询延迟；真实 tick 指标不得用 synthetic chart 帧耗时替代。
 - 初始本地测量（被忽略的手动测试 `benchmark_tick_p95_with_one_and_fifty_selected_signals`）：2,000 帧 ASC、每帧 50 个 DBC 信号、100Hz；仅选 1 个 / 全选 50 个时 tick p95 为 **0.228 / 1.298ms**，`ChartDataClient` 场景构建 p95 为 **0.063 / 2.707ms**。两项 CPU 测量均低于 10ms 输入帧预算，暂不做按需解码优化。场景构建不含 egui/WGPU 渲染，完整图表帧 p95 仍待测。
-- N4b SourceQuery 本地测量（手动 `benchmark_source_query_and_tick_p95`）：100,000 帧 ASC，50 个 DBC 信号，逻辑通道与数据 Hex 过滤，分页 512 行；分离 count/read、合并页首相邻时间读取，并缓存每个源最近一次 filter count 后，SourceQuery p95（仅选 1 / 选 50 信号）为 **46.265 / 46.501ms**。相较前次 **231.650 / 231.809ms** 有明显改善，但单页读取仍扫描数据 Hex 候选帧，延迟仍需后续优化；N4b 不应据此宣称性能验收通过。同期 tick p95 为 **0.220 / 1.296ms**、场景构建 p95 为 **0.056 / 2.731ms**。
+- N4b SourceQuery 本地测量（手动 `benchmark_source_query_and_tick_p95`，后台化前）：100,000 帧 ASC，50 个 DBC 信号，逻辑通道与数据 Hex 过滤，分页 512 行；分离 count/read、合并页首相邻时间读取，并缓存每个源最近一次 filter count 后，SourceQuery p95（仅选 1 / 选 50 信号）为 **46.265 / 46.501ms**。相较前次 **231.650 / 231.809ms** 有明显改善，但单页读取仍扫描数据 Hex 候选帧。后台化后的端到端查询延迟尚未重新测量；此指标不再是 UI 阻塞时间。同期 tick p95 为 **0.220 / 1.296ms**、场景构建 p95 为 **0.056 / 2.731ms**。
 - N4b 虚拟表滚动手动基准（`benchmark_frame_table_scroll_p95_with_100k_rows`）：100,000 条已加载帧，egui harness 每次只运行一个滚轮输入帧，滚动渲染 p95 为 **8.925ms**，低于 55fps 的 **18.182ms** 单帧预算。此 headless 基准覆盖 egui 布局/可见行绘制，不含真实窗口的 WGPU 提交与显示器呈现时间。
+- 暂停快照手动基准（`benchmark_frame_log_pause_snapshot_clone_at_capacity`）：FrameLog 达到 200,000 行，含常见消息名与起始时间字符串；release 模式克隆 p95 为 **11.517ms**。固定行存储约 **29.0MiB**，不含字符串堆分配；低于 55fps 单帧预算，当前保留深拷贝实现，不为低频暂停操作引入共享行存储复杂度。
 - 刷新节流：回放数据泵可沿用 legacy 的 `monitor_refresh_rate`（1–30Hz）合并刷新报文表，避免每帧重建可见行。
 
 ### 14.3 功能验收
@@ -505,9 +506,9 @@ pub struct ProjectConfig {
 
 > **N4a 实施状态：已完成。** 普通桌面启动支持通过命令行加载 ASC/CSV 与 DBC，索引在后台执行，回放解码样本写入 chartdata；合成数据仅用于 `--bench`。N4b 已移除启动自动绑定/全选/自动播放，并加入回放、报文面板与基础信号选择。SourceQuery 翻页/映射过滤、完整播放列表、报文列设置、GPU 图表帧基准和文件选择入口仍未完成。
 
-> **N4b 实施状态：进行中。** 当前支持虚拟化帧表、已加载帧过滤、SourceQuery 分页/逻辑通道映射/最近查询计数缓存、200ms 过滤防抖、绘制前页请求调度与 total 缓存、名称过滤总数缓存、回放控制/seek/倍速/循环范围、播放列表文件/文件夹导入及多选移除/汇总、DBC 绑定、已绑定信号添加到曲线与命令桥接，以及列设置持久化、表格暂停快照、行选择和属性面板。SourceQuery 仍在 UI 线程执行（首个名称过滤仍需全量计数扫描），100k p95 约 46ms；后台查询、将 SourceQuery/滚动基准纳入统一 `--bench` 报告、真实窗口/WGPU 呈现测量及其他 §14 验收仍未完成；不要将上述局部实现视为 N4b 完成。
+> **N4b 实施状态：进行中。** 当前支持虚拟化帧表、已加载帧过滤、SourceQuery 分页/逻辑通道映射/最近查询计数缓存、200ms 过滤防抖、绘制前页请求调度与 total 缓存、名称过滤总数缓存、回放控制/seek/倍速/循环范围、播放列表文件/文件夹导入及多选移除/汇总、DBC 绑定、已绑定信号添加到曲线与命令桥接，以及列设置持久化、表格暂停快照、行选择和属性面板。SourceQuery 已移至后台线程，使用独立只读 SQLite 连接、限长请求队列，并按 filter/revision/offset 拒绝过期结果；后台化后的端到端延迟尚未测量，名称过滤仍可能扫描候选帧，但不再同步阻塞 UI。将查询/滚动基准纳入统一 `--bench` 报告、真实窗口/WGPU 呈现测量及其他 §14 验收仍未完成；不要将上述局部实现视为 N4b 完成。
 
-> **N4 后续核对（2026-12-04）：** 已修复循环回绕在同一 tick 或相邻 tick 跨越时只清 chartdata、不清 FrameLog 的问题：两者现在同步重建，帧日志只保留回绕后的周期；步进回退仍保留已有曲线与帧日志历史。新增 100k 行帧表滚动 p95 基准，当前 headless egui 测量达标。待办/偏差：`FrameTableState.filter` 尚未同步到工程状态（N4d）；DBC 通道绑定仍位于回放面板、可用信号列表逐帧重建且信号选择未虚拟化（N4c）；`monitor_refresh_rate` 尚未接入帧表刷新节流（N4d；`time_format` 与 `can_id_format` 已接入帧表显示）；单文件时间轴仍为 DragValue，播放列表拖拽排序未实现；Ribbon 播放快捷按钮尚未接线；SourceQuery 仍同步运行在 UI 线程。
+> **N4 后续核对（2026-12-04）：** 已修复循环回绕在同一 tick 或相邻 tick 跨越时只清 chartdata、不清 FrameLog 的问题：两者现在同步重建，帧日志只保留回绕后的周期；步进回退仍保留已有曲线与帧日志历史。100k 行帧表滚动与 200k 行暂停快照克隆的 headless/release 手动基准均低于各自单帧预算。待办/偏差：`FrameTableState.filter` 尚未同步到工程状态（N4d）；DBC 通道绑定仍位于回放面板、可用信号列表逐帧重建且信号选择未虚拟化（N4c）；`monitor_refresh_rate` 尚未接入帧表刷新节流（N4d；`time_format` 与 `can_id_format` 已接入帧表显示）；单文件时间轴仍为 DragValue，播放列表拖拽排序未实现；Ribbon 播放快捷按钮尚未接线。
 
 合计约 **8~12 周**（与上位计划一致）。
 
