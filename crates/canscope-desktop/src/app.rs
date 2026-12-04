@@ -1,7 +1,7 @@
 use canscope_app_core::{
     AppState, ChartSignalJson, ChartWindowState, Command, DbcCommand, Event, FilterConfigJson,
-    PanelKind, PanelLayoutJson, PlaybackCommand, ProjectConfig, TimeFormat, UI_LAYOUT_VERSION,
-    UiLayout, UiLayoutJson,
+    PanelKind, PanelLayoutJson, PlaybackCommand, ProjectConfig, RecentProjectEntry, TimeFormat,
+    UI_LAYOUT_VERSION, UiLayout, UiLayoutJson,
 };
 use canscope_chartdata::SeriesKey;
 use eframe::{App, CreationContext, Frame};
@@ -19,6 +19,7 @@ use crate::ui::frame_table::FrameTableState;
 use crate::ui::playback::PlaybackPanelState;
 use crate::ui::resource::ResourcePanelState;
 use crate::ui::sidebar::SidebarState;
+use crate::ui::welcome::WelcomeAction;
 use crate::{config, fonts, theme, ui};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -48,6 +49,7 @@ impl StartupFiles {
 }
 
 pub struct CanScopeApp {
+    screen: Screen,
     state: AppState,
     synthetic: Option<SyntheticRuntime>,
     session: SessionRuntime,
@@ -74,7 +76,15 @@ pub struct CanScopeApp {
     project_open_dialog_sender: Sender<Result<Option<(PathBuf, ProjectConfig)>, String>>,
     project_open_dialog_receiver: Receiver<Result<Option<(PathBuf, ProjectConfig)>, String>>,
     pending_project_switch: Option<PendingProjectSwitch>,
+    recent_projects: Vec<RecentProjectEntry>,
+    restoring_last_project: bool,
     project_error: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Screen {
+    Welcome,
+    Workspace,
 }
 
 enum PendingProjectSwitch {
@@ -158,6 +168,21 @@ impl CanScopeApp {
         } else {
             startup_files
         };
+        let has_startup_files = !startup_files.traces.is_empty() || !startup_files.dbcs.is_empty();
+        let (recent_projects, initial_project_error) = match config::load_recent_projects() {
+            Ok(projects) => (projects, None),
+            Err(error) => {
+                tracing::error!(error = %error, "failed to load recent projects");
+                (Vec::new(), Some(format!("读取最近工程列表失败：{error}")))
+            }
+        };
+        let restore_path = restore_project_path(
+            state.settings.restore_last_project_on_startup,
+            has_startup_files,
+            bench.is_some(),
+            &recent_projects,
+        );
+        let screen = startup_screen(has_startup_files, bench.is_some());
         let synthetic = bench_config.map(|config| {
             SyntheticRuntime::start_with_context(
                 config.series_count,
@@ -219,7 +244,12 @@ impl CanScopeApp {
         let (project_save_dialog_sender, project_save_dialog_receiver) = std::sync::mpsc::channel();
         let available_signal_groups = collect_available_signal_groups(&session);
         let available_signals_revision = session.dbc_revision();
-        Self {
+        let (project_error, restoring_last_project) = match (&restore_path, initial_project_error) {
+            (Some(_), error) => (error, true),
+            (None, error) => (error, false),
+        };
+        let app = Self {
+            screen,
             state,
             synthetic,
             session,
@@ -246,8 +276,14 @@ impl CanScopeApp {
             project_open_dialog_sender,
             project_open_dialog_receiver,
             pending_project_switch: None,
-            project_error: None,
+            recent_projects,
+            restoring_last_project,
+            project_error,
+        };
+        if let Some(path) = restore_path {
+            app.open_project_path_async(path);
         }
+        app
     }
 }
 
@@ -335,40 +371,51 @@ impl App for CanScopeApp {
         {
             bench.metrics.record_interactive_x_range_change();
         }
-        let mut events = ui::ribbon::render(root, &mut self.state);
-        if self.available_signals_revision != self.session.dbc_revision() {
-            self.available_signal_groups = collect_available_signal_groups(&self.session);
-            self.available_signals_revision = self.session.dbc_revision();
+        let mut events = Vec::new();
+        if self.screen == Screen::Welcome {
+            let actions = ui::welcome::render(
+                root,
+                &self.recent_projects,
+                &mut self.state.settings.restore_last_project_on_startup,
+                self.restoring_last_project,
+            );
+            self.dispatch_welcome_actions(actions);
+        } else {
+            events.extend(ui::ribbon::render(root, &mut self.state));
+            if self.available_signals_revision != self.session.dbc_revision() {
+                self.available_signal_groups = collect_available_signal_groups(&self.session);
+                self.available_signals_revision = self.session.dbc_revision();
+            }
+            let time_format = self
+                .state
+                .chart
+                .as_ref()
+                .map(|chart| chart.view.time_format)
+                .unwrap_or_default();
+            ui::statusbar::render(root, latest, time_format, &self.chart_client);
+            events.extend(ui::sidebar::render(
+                root,
+                &mut self.state,
+                &mut self.sidebar_state,
+                &signals,
+                &self.available_signal_groups,
+                &self.chart_client,
+                latest,
+            ));
+            events.extend(ui::workspace::render(
+                root,
+                &mut self.state,
+                &mut self.chart_client,
+                &self.session,
+                &mut self.frame_table_state,
+                &mut self.playback_panel_state,
+                &mut self.resource_panel_state,
+                &self.available_signal_groups,
+                self.dbc_error.as_deref(),
+                latest,
+                self.target_format,
+            ));
         }
-        let time_format = self
-            .state
-            .chart
-            .as_ref()
-            .map(|chart| chart.view.time_format)
-            .unwrap_or_default();
-        ui::statusbar::render(root, latest, time_format, &self.chart_client);
-        events.extend(ui::sidebar::render(
-            root,
-            &mut self.state,
-            &mut self.sidebar_state,
-            &signals,
-            &self.available_signal_groups,
-            &self.chart_client,
-            latest,
-        ));
-        events.extend(ui::workspace::render(
-            root,
-            &mut self.state,
-            &mut self.chart_client,
-            &self.session,
-            &mut self.frame_table_state,
-            &mut self.playback_panel_state,
-            &mut self.resource_panel_state,
-            &self.available_signal_groups,
-            self.dbc_error.as_deref(),
-            latest,
-            self.target_format,
-        ));
         if let Some(error) = &self.project_error {
             let mut close = false;
             egui::Window::new("工程操作失败")
@@ -472,9 +519,15 @@ impl CanScopeApp {
     fn poll_project_open_dialog_result(&mut self) {
         loop {
             match self.project_open_dialog_receiver.try_recv() {
-                Ok(Ok(Some((path, project)))) => self.request_project_open(path, project),
-                Ok(Ok(None)) => {}
-                Ok(Err(error)) => self.show_project_error(error),
+                Ok(Ok(Some((path, project)))) => {
+                    self.restoring_last_project = false;
+                    self.request_project_open(path, project);
+                }
+                Ok(Ok(None)) => self.restoring_last_project = false,
+                Ok(Err(error)) => {
+                    self.restoring_last_project = false;
+                    self.show_project_error(error);
+                }
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => {
                     tracing::error!("project open dialog channel disconnected");
@@ -482,6 +535,20 @@ impl CanScopeApp {
                 }
             }
         }
+    }
+
+    fn open_project_path_async(&self, path: PathBuf) {
+        let sender = self.project_open_dialog_sender.clone();
+        let ctx = self.egui_ctx.clone();
+        std::thread::spawn(move || {
+            let result = config::load_project(&path)
+                .map(|project| Some((path, project)))
+                .map_err(|error| error.to_string());
+            if sender.send(result).is_err() {
+                tracing::debug!("project path load receiver closed");
+            }
+            ctx.request_repaint();
+        });
     }
 
     fn request_project_open(&mut self, path: PathBuf, project: ProjectConfig) {
@@ -561,6 +628,8 @@ impl CanScopeApp {
             return;
         }
 
+        self.screen = Screen::Workspace;
+        self.restoring_last_project = false;
         self.frame_table_state = FrameTableState::default();
         let snapshot = self.session.snapshot();
         self.frame_table_state.filter = snapshot.filter.clone();
@@ -624,10 +693,37 @@ impl CanScopeApp {
         self.available_signal_groups = collect_available_signal_groups(&self.session);
         self.available_signals_revision = self.session.dbc_revision();
         self.project_error = None;
-        if let Err(error) =
-            config::record_recent_project(&path, &self.state.session.project.config.name)
-        {
-            self.show_project_error(format!("工程已打开，但更新最近工程列表失败：{error}"));
+        match config::record_recent_project(&path, &self.state.session.project.config.name) {
+            Ok(projects) => self.recent_projects = projects,
+            Err(error) => {
+                self.show_project_error(format!("工程已打开，但更新最近工程列表失败：{error}"));
+            }
+        }
+    }
+
+    fn dispatch_welcome_actions(&mut self, actions: Vec<WelcomeAction>) {
+        for action in actions {
+            match action {
+                WelcomeAction::NewProject => self.request_new_project(),
+                WelcomeAction::OpenProject => self.open_project_file_dialog(),
+                WelcomeAction::OpenRecent(path) => self.open_project_path_async(path),
+                WelcomeAction::RemoveRecent(path) => match config::remove_recent_project(&path) {
+                    Ok(projects) => self.recent_projects = projects,
+                    Err(error) => self.show_project_error(format!(
+                        "无法从最近工程中移除 {}：{error}",
+                        path.display()
+                    )),
+                },
+                WelcomeAction::RestoreLastProjectOnStartupChanged(enabled) => {
+                    self.state.settings.restore_last_project_on_startup = enabled;
+                    match config::save_settings(&self.state.settings) {
+                        Ok(()) => {}
+                        Err(error) => {
+                            self.show_project_error(format!("保存启动设置失败：{error}"));
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -772,7 +868,10 @@ impl CanScopeApp {
                     self.session.snapshot(),
                 )));
                 self.project_error = match recent_result {
-                    Ok(_) => None,
+                    Ok(projects) => {
+                        self.recent_projects = projects;
+                        None
+                    }
                     Err(error) => {
                         tracing::error!(error = %error, "failed to update recent projects");
                         Some(format!("工程已保存，但更新最近工程列表失败：{error}"))
@@ -1049,6 +1148,29 @@ fn with_project_extension(path: PathBuf) -> PathBuf {
     }
 }
 
+fn startup_screen(has_startup_files: bool, bench_active: bool) -> Screen {
+    if has_startup_files || bench_active {
+        Screen::Workspace
+    } else {
+        Screen::Welcome
+    }
+}
+
+fn restore_project_path(
+    restore_enabled: bool,
+    has_startup_files: bool,
+    bench_active: bool,
+    recent_projects: &[RecentProjectEntry],
+) -> Option<PathBuf> {
+    if restore_enabled && !has_startup_files && !bench_active {
+        recent_projects
+            .first()
+            .map(|project| PathBuf::from(&project.path))
+    } else {
+        None
+    }
+}
+
 fn cancel_close_for_dirty_project(ctx: &egui::Context, project_dirty: bool) -> bool {
     let close_requested = ctx.input(|input| input.viewport().close_requested());
     if close_requested && project_dirty {
@@ -1148,6 +1270,30 @@ mod tests {
             with_project_extension(PathBuf::from("/tmp/sample.canscope")),
             PathBuf::from("/tmp/sample.canscope")
         );
+    }
+
+    #[test]
+    fn startup_defaults_to_welcome_unless_inputs_or_bench_are_present() {
+        assert_eq!(startup_screen(false, false), Screen::Welcome);
+        assert_eq!(startup_screen(true, false), Screen::Workspace);
+        assert_eq!(startup_screen(false, true), Screen::Workspace);
+    }
+
+    #[test]
+    fn last_project_restore_only_applies_without_explicit_startup_inputs() {
+        let recent = [RecentProjectEntry {
+            name: "Engine".into(),
+            path: "/tmp/engine.canscope".into(),
+            opened_at: String::new(),
+        }];
+
+        assert_eq!(
+            restore_project_path(true, false, false, &recent),
+            Some(PathBuf::from("/tmp/engine.canscope"))
+        );
+        assert_eq!(restore_project_path(false, false, false, &recent), None);
+        assert_eq!(restore_project_path(true, true, false, &recent), None);
+        assert_eq!(restore_project_path(true, false, true, &recent), None);
     }
 
     #[test]
