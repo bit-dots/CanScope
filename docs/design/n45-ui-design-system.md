@@ -96,6 +96,18 @@
 | 焦点环 | 2px `ACCENT`（外扩 2px 底色） |
 | 过渡 | 颜色 150ms（用 `ctx.animate_bool` 近似或瞬时） |
 
+### 2.4 「清理硬编码」的规则（如何保证不丢 legacy 细节）
+
+- **清理 = 等价替换**：把 `Color32::from_rgb(..)`、`FontId::proportional(11.0)`、`Stroke::new(1.0, ..)` 等字面量替换为**同值**的具名 token 或组件参数，数值不变。
+- **粒度不降级**：legacy 用到的每个字号（10/11/12/13/14/16/22/30/32）与颜色都有对应 token；页面特有值（如 Welcome H1 32/600、图表轴 Mono 10、表格行 28）进入 `theme` 或页面模块的具名常量，而不是删除或统一成通用值。
+- **差异用组件变体表达**：Welcome 按钮（46px 高、6px 圆角）与 Toolbar 按钮（30px、4px）不是同一个 token 强拉一致，而是 `Button::welcome_primary()` / `Button::toolbar()` 两个变体共享颜色 token。
+- **允许有注释的例外**：图表像素映射、动态尺寸、外部资源尺寸等非样式数值可保留局部常量，但不得作为颜色/字号来源；白名单需在代码注释说明。
+- **防回归**：
+  1. 脚本检查 UI 目录出现 `Color32::from_rgb`、`FontId::proportional/monospace(<数字>)`、emoji 即失败（例外白名单）；
+  2. 组件 gallery 快照 + 每页 legacy 并排截图；
+  3. P0 只改“引用方式”，不改行为；每页迁移后跑 `egui_kittest` 快照与人工对比。
+- 因此 P0 清理**不会**把页面“统一成默认 egui 风”：数值与页面差异仍保留，只是从魔法数字变为可审查的 token/组件 API。
+
 ---
 
 ## 3. 组件库（`ui/components.rs`）
@@ -180,7 +192,7 @@ egui-lucide = "0.2.0"                                    # 依赖 egui ^0.37
 
 ### P0 基础层（页面之前）
 
-- 扩展 `theme.rs` token、字号体系；清理硬编码颜色/字号；
+- 扩展 `theme.rs` token、字号体系；**清理硬编码颜色/字号 = 等价替换为命名 token/组件参数，不改变任何数值**（页面特有值以具名 token 保留，详见 §2.4）；
 - 建立 `ui/components.rs` 与 `icon()`；
 - 接入 `egui_extras` svg + `egui-lucide`；
 - 验收：组件 gallery 页面（临时示例）可查看全部变体；无裸 hex/emoji/硬编码 FontId（脚本检查）。
