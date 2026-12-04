@@ -108,6 +108,25 @@
   3. P0 只改“引用方式”，不改行为；每页迁移后跑 `egui_kittest` 快照与人工对比。
 - 因此 P0 清理**不会**把页面“统一成默认 egui 风”：数值与页面差异仍保留，只是从魔法数字变为可审查的 token/组件 API。
 
+### 2.5 字体族保证（清理后仍必须是预期字体）
+
+egui 的字体选择由 `FontId` 的 `FontFamily` 决定；“清理”只改变引用方式，**不改变 family 映射**：
+
+1. **注册与重定向**（`fonts.rs`）：启动时注册
+   - Proportional：`IBM Plex Sans 400/500/600/700`（按字重分别注册为 `FontFamily::Name`），CJK 追加 `Noto Sans SC 400/500`；
+   - Monospace：`JetBrains Mono 400/500`，CJK 追加 `Noto Sans SC`；
+   - 同时把 `FontFamily::Proportional` / `Monospace` 的首位分别指向 IBM Plex / JetBrains。
+2. **token 化引用**：`theme.rs` 只暴露角色级字体 token（如 `UI_400/500/600/700`、`MONO_400/500`），页面与组件不得直接写 `FontFamily::Name(...)` 或 `FontId::proportional(..)`；`TextStyle` 统一映射到这些族。
+3. **默认族仍安全**：只要 `fonts.rs` 的重定向存在，`FontId::proportional/monospace` 也会落到 IBM Plex / JetBrains；但页面代码仍要求用 token，便于后续替换。
+4. **启动/测试校验**：
+   - 单测断言 `families[Proportional][0]` 是 IBM Plex 400、`Monospace[0]` 是 JetBrains Mono 400、`font_data` 含 Noto SC；
+   - 用 `ctx.fonts_mut(|f| f.has_glyphs(&FontFamily::Name("IBM Plex Sans 500"), "CanScope"))` 与 Noto SC 的常用中文样本（如“信号曲线”）验证可渲染；
+   - `egui_kittest` 快照在测试中加载真实字体验证字形（缺失字体时测试失败）。
+5. **缺失字体策略**：开发期缺失时 `fonts.rs` 记录警告并回退 egui 默认字体（仅开发）；**发布构建必须让缺失字体成为构建/启动错误**（与 N5 §4.4 的嵌入/资源校验一致），不允许静默使用 Ubuntu/Hack。
+6. **字重**：中文不回调到 Mono；数据列若含中文使用 Sans；标题/正文按 400/500/600/700 映射，不使用伪粗体。
+
+> 结论：清理后字体族由 `fonts.rs` 的注册/重定向 + 角色 token + 启动/快照校验共同保证；P0 的脚本检查（禁止页面直接写 `FontFamily::Name`/`FontId::proportional`）进一步防止绕过 token。
+
 ---
 
 ## 3. 组件库（`ui/components.rs`）
@@ -195,7 +214,7 @@ egui-lucide = "0.2.0"                                    # 依赖 egui ^0.37
 - 扩展 `theme.rs` token、字号体系；**清理硬编码颜色/字号 = 等价替换为命名 token/组件参数，不改变任何数值**（页面特有值以具名 token 保留，详见 §2.4）；
 - 建立 `ui/components.rs` 与 `icon()`；
 - 接入 `egui_extras` svg + `egui-lucide`；
-- 验收：组件 gallery 页面（临时示例）可查看全部变体；无裸 hex/emoji/硬编码 FontId（脚本检查）。
+- 验收：组件 gallery 页面（临时示例）可查看全部变体；无裸 hex/emoji/硬编码 FontId（脚本检查）；字体族单测通过（Proportional=IBM Plex、Monospace=JetBrains、CJK 样本可渲染）。
 
 ### P1 启动页（Welcome）
 
