@@ -1,8 +1,8 @@
 use std::collections::BTreeSet;
 
 use canscope_app_core::{
-    AppState, ChannelBinding, Command, DbcCommand, DbcResource, Event, LoopScope, PlaybackCommand,
-    PlaybackMode, PlaybackSnapshot, PlaybackStatus, PlaylistEntrySnapshot, SourceChannelMapping,
+    AppState, Command, Event, LoopScope, PlaybackCommand, PlaybackMode, PlaybackSnapshot,
+    PlaybackStatus, PlaylistEntrySnapshot, SourceChannelMapping,
 };
 use egui::Ui;
 
@@ -39,8 +39,6 @@ pub fn render(
     playback: &PlaybackSnapshot,
     playback_mode: PlaybackMode,
     loop_scope: LoopScope,
-    dbc_resources: &[DbcResource],
-    channel_bindings: &[ChannelBinding],
     playlist_entries: &[PlaylistEntrySnapshot],
 ) -> Vec<Event> {
     let mut events = Vec::new();
@@ -407,48 +405,6 @@ pub fn render(
             events.push(state.apply(Command::Playback(PlaybackCommand::Seek { timestamp })));
         }
     }
-    root.separator();
-    egui::CollapsingHeader::new("通道 DBC 绑定")
-        .default_open(false)
-        .show(root, |ui| {
-            if dbc_resources.is_empty() {
-                ui.label("没有已加载的 DBC（可通过命令行传入 .dbc 文件）");
-            }
-            for bus_id in 0..16 {
-                egui::CollapsingHeader::new(format!("CAN {}", bus_id + 1))
-                    .default_open(false)
-                    .show(ui, |ui| {
-                        let binding = channel_bindings
-                            .iter()
-                            .find(|binding| binding.bus_id == bus_id);
-                        let mut enabled = binding.is_none_or(|binding| binding.enabled);
-                        let mut paths = binding
-                            .map(|binding| binding.dbc_paths.clone())
-                            .unwrap_or_default();
-                        let mut changed = ui.checkbox(&mut enabled, "启用解码").changed();
-                        for resource in dbc_resources {
-                            let mut selected = paths.contains(&resource.path);
-                            if ui.checkbox(&mut selected, &resource.name).changed() {
-                                changed = true;
-                                if selected {
-                                    paths.push(resource.path.clone());
-                                } else {
-                                    paths.retain(|path| path != &resource.path);
-                                }
-                            }
-                        }
-                        if changed {
-                            events.push(state.apply(Command::Dbc(
-                                DbcCommand::SetChannelBindings {
-                                    bus_id,
-                                    enabled,
-                                    paths,
-                                },
-                            )));
-                        }
-                    });
-            }
-        });
     events
 }
 
@@ -524,8 +480,6 @@ mod tests {
                 &PlaybackSnapshot::default(),
                 PlaybackMode::Continuous,
                 LoopScope::All,
-                &[],
-                &[],
                 &playlist,
             ));
         });
@@ -553,8 +507,6 @@ mod tests {
                 &PlaybackSnapshot::default(),
                 PlaybackMode::Continuous,
                 LoopScope::All,
-                &[],
-                &[],
                 &[],
             ));
         });
@@ -594,8 +546,6 @@ mod tests {
                 &PlaybackSnapshot::default(),
                 PlaybackMode::Continuous,
                 LoopScope::All,
-                &[],
-                &[],
                 &playlist,
             );
         });
@@ -615,8 +565,6 @@ mod tests {
                 &PlaybackSnapshot::default(),
                 PlaybackMode::Continuous,
                 LoopScope::All,
-                &[],
-                &[],
                 &playlist,
             ));
         });

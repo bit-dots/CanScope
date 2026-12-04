@@ -36,6 +36,17 @@ pub struct ChannelBinding {
     pub dbc_paths: Vec<PathBuf>,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct DbcSignalGroup {
+    pub bus_id: u8,
+    pub dbc_name: String,
+    pub message_name: String,
+    pub sender: String,
+    pub can_id: u32,
+    pub is_extended: bool,
+    pub signals: Vec<ChartSignalRef>,
+}
+
 impl ChannelBinding {
     pub fn new(bus_id: u8) -> Self {
         Self {
@@ -54,6 +65,8 @@ pub enum DbcRegistryError {
     InvalidChannel(u8),
     #[error("DBC resource is not loaded: {0}")]
     ResourceNotLoaded(PathBuf),
+    #[error("logical channel {0} still has DBC bindings")]
+    ChannelHasBindings(u8),
 }
 
 #[derive(Clone, Debug, Default)]
@@ -143,6 +156,25 @@ impl DbcRegistry {
         Ok(())
     }
 
+    pub fn remove_channel(&mut self, bus_id: u8) -> Result<(), DbcRegistryError> {
+        validate_channel(bus_id)?;
+        if self
+            .channels
+            .iter()
+            .find(|channel| channel.bus_id == bus_id)
+            .is_some_and(|channel| !channel.dbc_paths.is_empty())
+        {
+            return Err(DbcRegistryError::ChannelHasBindings(bus_id));
+        }
+        let before = self.channels.len();
+        self.channels.retain(|channel| channel.bus_id != bus_id);
+        if self.channels.len() != before {
+            self.rebuild()?;
+            self.revision = self.revision.saturating_add(1);
+        }
+        Ok(())
+    }
+
     pub fn set_conflict_policy(
         &mut self,
         policy: DbcConflictPolicy,
@@ -211,6 +243,73 @@ impl DbcRegistry {
             }
         }
         signals
+    }
+
+    pub fn bound_signal_groups(&self, bus_id: u8) -> Vec<DbcSignalGroup> {
+        let Some(channel) = self
+            .channels
+            .iter()
+            .find(|channel| channel.bus_id == bus_id && channel.enabled)
+        else {
+            return Vec::new();
+        };
+        let active_signals: HashMap<_, _> = self
+            .chart_signals(bus_id)
+            .into_iter()
+            .map(|signal| (signal.key.clone(), signal))
+            .collect();
+        let mut paths: Vec<_> = channel.dbc_paths.iter().collect();
+        if self.conflict == DbcConflictPolicy::LastWins {
+            paths.reverse();
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        let mut groups = Vec::new();
+        for path in paths {
+            let Some(dbc) = self.resources_by_path.get(path) else {
+                continue;
+            };
+            let dbc_name = self
+                .resources
+                .iter()
+                .find(|resource| &resource.path == path)
+                .map_or_else(
+                    || path.display().to_string(),
+                    |resource| resource.name.clone(),
+                );
+            for message in &dbc.messages {
+                let signals = message
+                    .signals
+                    .iter()
+                    .filter_map(|signal| {
+                        let key = canscope_chartdata::SeriesKey {
+                            bus_id,
+                            can_id: message.can_id,
+                            is_extended: message.is_extended,
+                            signal_name: signal.name.clone().into_boxed_str(),
+                        };
+                        if !seen.insert(key.clone()) {
+                            return None;
+                        }
+                        active_signals.get(&key).cloned()
+                    })
+                    .collect::<Vec<_>>();
+                if !signals.is_empty() {
+                    groups.push(DbcSignalGroup {
+                        bus_id,
+                        dbc_name: dbc_name.clone(),
+                        message_name: message.name.clone(),
+                        sender: message.sender.clone(),
+                        can_id: message.can_id,
+                        is_extended: message.is_extended,
+                        signals,
+                    });
+                }
+            }
+        }
+        if self.conflict == DbcConflictPolicy::LastWins {
+            groups.reverse();
+        }
+        groups
     }
 
     pub fn has_loaded_resource(&self, path: impl AsRef<Path>) -> bool {
@@ -355,5 +454,59 @@ mod tests {
         assert!(registry.chart_signals(0).is_empty());
         fs::remove_file(unbound_path).ok();
         fs::remove_file(bound_path).ok();
+    }
+
+    #[test]
+    fn channel_removal_requires_unbound_channel() {
+        let path = temp_dbc(
+            "remove_channel",
+            "BO_ 256 Engine: 1 ECU\n SG_ Speed : 0|8@1+ (1,0) [0|255] \"km/h\" ECU\n",
+        );
+        let mut registry = DbcRegistry::default();
+        registry.import(&path).unwrap();
+        registry
+            .set_channel_bindings(0, true, vec![path.clone()])
+            .unwrap();
+
+        assert!(matches!(
+            registry.remove_channel(0),
+            Err(DbcRegistryError::ChannelHasBindings(0))
+        ));
+        registry.set_channel_bindings(0, true, Vec::new()).unwrap();
+        registry.remove_channel(0).unwrap();
+        assert!(registry.channels.is_empty());
+        fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn bound_signal_groups_are_scoped_to_enabled_channel_resources() {
+        let bound_path = temp_dbc(
+            "group_bound",
+            "BO_ 256 Engine: 1 ECU\n SG_ Speed : 0|8@1+ (1,0) [0|255] \"km/h\" ECU\n",
+        );
+        let unbound_path = temp_dbc(
+            "group_unbound",
+            "BO_ 512 Other: 1 ECU\n SG_ Gear : 0|8@1+ (1,0) [0|255] \"\" ECU\n",
+        );
+        let mut registry = DbcRegistry::default();
+        registry.import(&bound_path).unwrap();
+        registry.import(&unbound_path).unwrap();
+        registry
+            .set_channel_bindings(0, true, vec![bound_path.clone()])
+            .unwrap();
+
+        let groups = registry.bound_signal_groups(0);
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].dbc_name, registry.resources[0].name);
+        assert_eq!(groups[0].message_name, "Engine");
+        assert_eq!(groups[0].signals[0].name, "Speed");
+        assert!(registry.bound_signal_groups(1).is_empty());
+
+        registry
+            .set_channel_bindings(0, false, vec![bound_path.clone()])
+            .unwrap();
+        assert!(registry.bound_signal_groups(0).is_empty());
+        fs::remove_file(bound_path).ok();
+        fs::remove_file(unbound_path).ok();
     }
 }

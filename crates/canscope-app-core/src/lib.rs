@@ -20,7 +20,9 @@ pub use chart::{
     format_time, pan_range, pan_y, zoom_range, zoom_y,
 };
 pub use command::{Command, DbcCommand, Event, PlaybackCommand};
-pub use dbc::{ChannelBinding, DbcConflictPolicy, DbcRegistry, DbcRegistryError, DbcResource};
+pub use dbc::{
+    ChannelBinding, DbcConflictPolicy, DbcRegistry, DbcRegistryError, DbcResource, DbcSignalGroup,
+};
 pub use frames::{
     FrameDirection, FrameFilter, FramePage, FrameRow, FrameTimeFormat, FrameType,
     format_frame_time, logical_bus_id, matches_frame_filter, parse_can_id,

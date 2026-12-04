@@ -45,6 +45,14 @@ pub fn render(root: &mut Ui, state: &mut AppState) -> Vec<Event> {
                     }
                 });
                 ui.separator();
+                ui.vertical(|ui| {
+                    ui.label(RichText::new("工程").size(11.0).strong());
+                    let response = ui.add(egui::Button::new("资源").min_size([72.0, 30.0].into()));
+                    if response.clicked() {
+                        events.push(state.apply(Command::OpenPanel(PanelKind::Resource)));
+                    }
+                });
+                ui.separator();
                 for (title, label) in [("分析", "分析"), ("工具", "工具")] {
                     ui.vertical(|ui| {
                         ui.label(RichText::new(title).size(11.0).strong());
@@ -84,5 +92,20 @@ mod tests {
         assert_eq!(state.panels.len(), 1);
         assert_eq!(state.panels[0].kind, PanelKind::Chart);
         assert!(state.chart.is_some());
+    }
+
+    #[test]
+    fn clicking_resource_opens_the_resource_panel() {
+        let mut state = AppState::default();
+        let mut harness = Harness::builder().allow_missing_glyphs().build_ui(|ui| {
+            render(ui, &mut state);
+        });
+
+        harness.get_by_label("资源").click();
+        harness.run();
+        drop(harness);
+
+        assert_eq!(state.panels.len(), 1);
+        assert_eq!(state.panels[0].kind, PanelKind::Resource);
     }
 }

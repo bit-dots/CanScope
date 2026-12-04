@@ -294,6 +294,16 @@ impl PlaybackDriver {
         Ok(())
     }
 
+    pub fn remove_channel(&mut self, bus_id: u8) -> Result<(), PlaybackDriverError> {
+        self.session.dbc.remove_channel(bus_id)?;
+        if let Some(engine) = &mut self.session.engine {
+            engine.set_dbcs(self.session.dbc.merged_dbcs())?;
+        }
+        self.session.revision = self.session.revision.saturating_add(1);
+        self.bump_source_query_revision();
+        Ok(())
+    }
+
     pub fn set_conflict_policy(
         &mut self,
         policy: DbcConflictPolicy,
