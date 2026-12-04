@@ -839,6 +839,7 @@ dependencies = [
  "canscope-app-core",
  "canscope-chartdata",
  "canscope-core",
+ "canscope-dbc",
  "directories",
  "eframe",
  "egui",

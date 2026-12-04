@@ -283,6 +283,22 @@ impl PlaybackDriver {
     pub fn import_dbc(&mut self, path: impl AsRef<Path>) -> Result<(), PlaybackDriverError> {
         self.ensure_playlist_stopped()?;
         self.session.dbc.import(path)?;
+        self.refresh_dbcs_after_import()?;
+        Ok(())
+    }
+
+    pub fn import_parsed_dbc(
+        &mut self,
+        path: impl AsRef<Path>,
+        dbc: canscope_dbc::Dbc,
+    ) -> Result<(), PlaybackDriverError> {
+        self.ensure_playlist_stopped()?;
+        self.session.dbc.import_parsed(path, dbc)?;
+        self.refresh_dbcs_after_import()?;
+        Ok(())
+    }
+
+    fn refresh_dbcs_after_import(&mut self) -> Result<(), PlaybackDriverError> {
         if let Some(engine) = &mut self.session.engine {
             engine.set_dbcs(self.session.dbc.merged_dbcs())?;
         }

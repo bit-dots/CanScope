@@ -91,6 +91,23 @@ impl DbcRegistry {
         }
 
         let dbc = parse_dbc(&path)?;
+        self.import_parsed(path, dbc)
+    }
+
+    pub fn import_parsed(
+        &mut self,
+        path: impl AsRef<Path>,
+        dbc: Dbc,
+    ) -> Result<&DbcResource, DbcRegistryError> {
+        let path = canonical_or_original(path.as_ref());
+        if self.resources_by_path.contains_key(&path) {
+            return Ok(self
+                .resources
+                .iter()
+                .find(|resource| resource.path == path)
+                .expect("loaded DBC resources have a resource entry"));
+        }
+
         let name = path
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
@@ -422,6 +439,23 @@ mod tests {
         );
         registry.remove(&path);
         assert!(registry.decode_frame(0, &frame).unwrap().is_none());
+        fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn parsed_resources_register_without_reparsing_or_duplicating() {
+        let path = temp_dbc(
+            "parsed_import",
+            "BO_ 256 Engine: 1 ECU\n SG_ Speed : 0|8@1+ (1,0) [0|255] \"km/h\" ECU\n",
+        );
+        let parsed = parse_dbc(&path).unwrap();
+        let mut registry = DbcRegistry::default();
+
+        registry.import_parsed(&path, parsed.clone()).unwrap();
+        registry.import_parsed(&path, parsed).unwrap();
+
+        assert_eq!(registry.resources.len(), 1);
+        assert!(registry.has_loaded_resource(&path));
         fs::remove_file(path).ok();
     }
 

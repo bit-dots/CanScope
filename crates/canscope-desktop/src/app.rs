@@ -4,16 +4,22 @@ use canscope_app_core::{
     UI_LAYOUT_VERSION, UiLayout, UiLayoutJson,
 };
 use canscope_chartdata::SeriesKey;
+use canscope_dbc::{Dbc, parse_dbc};
 use eframe::{App, CreationContext, Frame};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, TryRecvError};
 use std::time::Instant;
-use std::{collections::VecDeque, ffi::OsString, path::PathBuf, time::Duration};
+use std::{
+    collections::{BTreeSet, HashSet, VecDeque},
+    ffi::OsString,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 use wgpu::TextureFormat;
 
 use crate::bench::{BenchConfig, BenchRun};
 use crate::data::client::ChartDataClient;
-use crate::data::session_runtime::SessionRuntime;
+use crate::data::session_runtime::{SessionRuntime, resolve_project_path};
 use crate::data::synthetic::SyntheticRuntime;
 use crate::ui::frame_table::FrameTableState;
 use crate::ui::playback::PlaybackPanelState;
@@ -73,8 +79,13 @@ pub struct CanScopeApp {
     new_project_dialog_receiver: Receiver<Option<PathBuf>>,
     project_save_dialog_sender: Sender<Option<PathBuf>>,
     project_save_dialog_receiver: Receiver<Option<PathBuf>>,
-    project_open_dialog_sender: Sender<Result<Option<(PathBuf, ProjectConfig)>, String>>,
-    project_open_dialog_receiver: Receiver<Result<Option<(PathBuf, ProjectConfig)>, String>>,
+    project_open_dialog_sender: Sender<Result<Option<LoadedProject>, String>>,
+    project_open_dialog_receiver: Receiver<Result<Option<LoadedProject>, String>>,
+    dbc_import_sender: Sender<(u64, Vec<(PathBuf, Result<Dbc, String>)>)>,
+    dbc_import_receiver: Receiver<(u64, Vec<(PathBuf, Result<Dbc, String>)>)>,
+    dbc_import_generation: u64,
+    pending_dbc_imports: HashSet<(u64, PathBuf)>,
+    ready_dbc_imports: VecDeque<(u64, PathBuf, Result<Dbc, String>)>,
     pending_project_switch: Option<PendingProjectSwitch>,
     recent_projects: Vec<RecentProjectEntry>,
     restoring_last_project: bool,
@@ -90,8 +101,14 @@ enum Screen {
 
 enum PendingProjectSwitch {
     New,
-    Open(PathBuf, ProjectConfig),
+    Open(LoadedProject),
     Close,
+}
+
+struct LoadedProject {
+    path: PathBuf,
+    project: ProjectConfig,
+    parsed_dbcs: Vec<(PathBuf, Dbc)>,
 }
 
 #[derive(Clone, Copy)]
@@ -196,17 +213,7 @@ impl CanScopeApp {
         session.configure_cache(&state.settings.cache);
         let mut startup_traces: VecDeque<_> = startup_files.traces.into();
         let startup_dbc_paths = startup_files.dbcs;
-        let mut startup_dbc_errors = Vec::new();
-        for dbc_path in &startup_dbc_paths {
-            match session.import_dbc(dbc_path) {
-                Ok(()) => {}
-                Err(error) => {
-                    tracing::error!(path = %dbc_path.display(), error = %error, "failed to load startup DBC");
-                    startup_dbc_errors.push(format!("{}: {error}", dbc_path.display()));
-                }
-            }
-        }
-        let dbc_error = (!startup_dbc_errors.is_empty()).then(|| startup_dbc_errors.join("\n"));
+        let dbc_error = None;
         if !startup_traces.is_empty() {
             if let Some(cache_dir) = config::cache_dir() {
                 if let Some(path) = startup_traces.pop_front() {
@@ -242,6 +249,7 @@ impl CanScopeApp {
         let (file_dialog_sender, file_dialog_receiver) = std::sync::mpsc::channel();
         let (project_open_dialog_sender, project_open_dialog_receiver) = std::sync::mpsc::channel();
         let (dbc_file_dialog_sender, dbc_file_dialog_receiver) = std::sync::mpsc::channel();
+        let (dbc_import_sender, dbc_import_receiver) = std::sync::mpsc::channel();
         let (new_project_dialog_sender, new_project_dialog_receiver) = std::sync::mpsc::channel();
         let (project_save_dialog_sender, project_save_dialog_receiver) = std::sync::mpsc::channel();
         let available_signal_groups = collect_available_signal_groups(&session);
@@ -250,7 +258,7 @@ impl CanScopeApp {
             (Some(_), error) => (error, true),
             (None, error) => (error, false),
         };
-        let app = Self {
+        let mut app = Self {
             screen,
             state,
             synthetic,
@@ -277,12 +285,18 @@ impl CanScopeApp {
             project_save_dialog_receiver,
             project_open_dialog_sender,
             project_open_dialog_receiver,
+            dbc_import_sender,
+            dbc_import_receiver,
+            dbc_import_generation: 0,
+            pending_dbc_imports: HashSet::new(),
+            ready_dbc_imports: VecDeque::new(),
             pending_project_switch: None,
             recent_projects,
             restoring_last_project,
             settings_draft: None,
             project_error,
         };
+        app.begin_dbc_import(startup_dbc_paths);
         if let Some(path) = restore_path {
             app.open_project_path_async(path);
         }
@@ -293,6 +307,7 @@ impl CanScopeApp {
 impl App for CanScopeApp {
     fn ui(&mut self, root: &mut egui::Ui, frame: &mut Frame) {
         self.poll_file_dialog_results();
+        self.poll_dbc_import_results();
         self.poll_dbc_file_dialog_results();
         self.poll_project_save_dialog_result();
         self.poll_project_open_dialog_result();
@@ -445,7 +460,7 @@ impl App for CanScopeApp {
             .as_ref()
             .map(|pending| match pending {
                 PendingProjectSwitch::New => "新建",
-                PendingProjectSwitch::Open(_, _) => "打开",
+                PendingProjectSwitch::Open(_) => "打开",
                 PendingProjectSwitch::Close => "关闭",
             })
         {
@@ -515,10 +530,7 @@ impl CanScopeApp {
             let result = rfd::FileDialog::new()
                 .add_filter("CanScope project", &["canscope"])
                 .pick_file()
-                .map(|path| {
-                    let project = config::load_project(&path).map_err(|error| error.to_string())?;
-                    Ok((path, project))
-                })
+                .map(load_project_bundle)
                 .transpose();
             if sender.send(result).is_err() {
                 tracing::debug!("project open dialog result receiver closed");
@@ -530,9 +542,9 @@ impl CanScopeApp {
     fn poll_project_open_dialog_result(&mut self) {
         loop {
             match self.project_open_dialog_receiver.try_recv() {
-                Ok(Ok(Some((path, project)))) => {
+                Ok(Ok(Some(project))) => {
                     self.restoring_last_project = false;
-                    self.request_project_open(path, project);
+                    self.request_project_open(project);
                 }
                 Ok(Ok(None)) => self.restoring_last_project = false,
                 Ok(Err(error)) => {
@@ -552,9 +564,7 @@ impl CanScopeApp {
         let sender = self.project_open_dialog_sender.clone();
         let ctx = self.egui_ctx.clone();
         std::thread::spawn(move || {
-            let result = config::load_project(&path)
-                .map(|project| Some((path, project)))
-                .map_err(|error| error.to_string());
+            let result = load_project_bundle(path).map(Some);
             if sender.send(result).is_err() {
                 tracing::debug!("project path load receiver closed");
             }
@@ -562,11 +572,11 @@ impl CanScopeApp {
         });
     }
 
-    fn request_project_open(&mut self, path: PathBuf, project: ProjectConfig) {
+    fn request_project_open(&mut self, project: LoadedProject) {
         if self.state.session.project.dirty {
-            self.pending_project_switch = Some(PendingProjectSwitch::Open(path, project));
+            self.pending_project_switch = Some(PendingProjectSwitch::Open(project));
         } else {
-            self.load_project(path, project);
+            self.load_project(project);
         }
     }
 
@@ -581,7 +591,7 @@ impl CanScopeApp {
     fn apply_pending_project_switch(&mut self) {
         match self.pending_project_switch.take() {
             Some(PendingProjectSwitch::New) => self.open_new_project_file_dialog(),
-            Some(PendingProjectSwitch::Open(path, project)) => self.load_project(path, project),
+            Some(PendingProjectSwitch::Open(project)) => self.load_project(project),
             Some(PendingProjectSwitch::Close) => {
                 self.egui_ctx
                     .send_viewport_cmd(egui::ViewportCommand::Close);
@@ -625,21 +635,36 @@ impl CanScopeApp {
         let mut project = empty_project_for_path(&path);
         project.chart_view = Some(self.state.settings.chart.clone());
         match config::save_project(&path, &project) {
-            Ok(()) => self.load_project(path, project),
+            Ok(()) => self.load_project(LoadedProject {
+                path,
+                project,
+                parsed_dbcs: Vec::new(),
+            }),
             Err(error) => self.show_project_error(error.to_string()),
         }
     }
 
-    fn load_project(&mut self, path: PathBuf, project: ProjectConfig) {
+    fn load_project(&mut self, loaded: LoadedProject) {
         let Some(cache_dir) = config::cache_dir() else {
             self.show_project_error("无法获取缓存目录".into());
             return;
         };
-        if let Err(error) = self.session.load_project(project, &path, cache_dir) {
+        let LoadedProject {
+            path,
+            project,
+            parsed_dbcs,
+        } = loaded;
+        if let Err(error) = self
+            .session
+            .load_project(project, &path, cache_dir, parsed_dbcs)
+        {
             self.show_project_error(error.to_string());
             return;
         }
 
+        self.dbc_import_generation = self.dbc_import_generation.saturating_add(1);
+        self.pending_dbc_imports.clear();
+        self.ready_dbc_imports.clear();
         self.screen = Screen::Workspace;
         self.restoring_last_project = false;
         self.frame_table_state = FrameTableState::default();
@@ -957,30 +982,94 @@ impl CanScopeApp {
         }
     }
 
+    fn begin_dbc_import(&mut self, paths: impl IntoIterator<Item = PathBuf>) {
+        let generation = self.dbc_import_generation;
+        let loaded_paths = self
+            .session
+            .dbc_resources()
+            .into_iter()
+            .map(|resource| canonical_or_original(&resource.path))
+            .collect::<BTreeSet<_>>();
+        let paths = paths
+            .into_iter()
+            .map(|path| canonical_or_original(&path))
+            .filter(|path| {
+                !loaded_paths.contains(path)
+                    && self.pending_dbc_imports.insert((generation, path.clone()))
+            })
+            .collect::<Vec<_>>();
+        if paths.is_empty() {
+            return;
+        }
+
+        self.dbc_error = None;
+        let sender = self.dbc_import_sender.clone();
+        let ctx = self.egui_ctx.clone();
+        std::thread::spawn(move || {
+            let results = paths
+                .into_iter()
+                .map(|path| {
+                    let result = parse_dbc(&path).map_err(|error| error.to_string());
+                    (path, result)
+                })
+                .collect();
+            if sender.send((generation, results)).is_err() {
+                tracing::debug!("DBC import result receiver closed");
+            }
+            ctx.request_repaint();
+        });
+    }
+
+    fn poll_dbc_import_results(&mut self) {
+        loop {
+            match self.dbc_import_receiver.try_recv() {
+                Ok((generation, results)) => {
+                    for (path, result) in results {
+                        if generation == self.dbc_import_generation {
+                            self.ready_dbc_imports.push_back((generation, path, result));
+                        } else {
+                            self.pending_dbc_imports.remove(&(generation, path));
+                        }
+                    }
+                }
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    tracing::error!("DBC import worker result channel disconnected");
+                    break;
+                }
+            }
+        }
+
+        if self.session.snapshot().playback.state != canscope_app_core::PlaybackStatus::Stopped {
+            return;
+        }
+
+        let mut errors = Vec::new();
+        while let Some((generation, path, result)) = self.ready_dbc_imports.pop_front() {
+            self.pending_dbc_imports.remove(&(generation, path.clone()));
+            if generation != self.dbc_import_generation {
+                continue;
+            }
+            let result = result.and_then(|dbc| {
+                self.session
+                    .import_parsed_dbc(&path, dbc)
+                    .map_err(|error| error.to_string())
+            });
+            if let Err(error) = result {
+                let message = format!("{}: {error}", path.display());
+                tracing::error!(error = %message, "failed to import DBC");
+                errors.push(message);
+            }
+        }
+        if !errors.is_empty() {
+            self.dbc_error = Some(errors.join("\n"));
+        }
+    }
+
     fn poll_dbc_file_dialog_results(&mut self) {
         loop {
             match self.dbc_file_dialog_receiver.try_recv() {
-                Ok(paths) => {
-                    if paths.is_empty() {
-                        continue;
-                    }
-                    let mut errors = Vec::new();
-                    for path in paths {
-                        match self.session.import_dbc(&path) {
-                            Ok(()) => {}
-                            Err(error) => {
-                                let message = format!("{}: {error}", path.display());
-                                tracing::error!(error = %message, "failed to import DBC");
-                                errors.push(message);
-                            }
-                        }
-                    }
-                    self.dbc_error = if errors.is_empty() {
-                        None
-                    } else {
-                        Some(errors.join("\n"))
-                    };
-                }
+                Ok(paths) => self.begin_dbc_import(paths),
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => {
                     tracing::error!("DBC file dialog result channel disconnected");
@@ -1077,7 +1166,10 @@ impl CanScopeApp {
                             self.open_dbc_file_dialog();
                             Ok(())
                         }
-                        DbcCommand::Import(path) => self.session.import_dbc(path).map(|_| ()),
+                        DbcCommand::Import(path) => {
+                            self.begin_dbc_import([path]);
+                            Ok(())
+                        }
                         DbcCommand::Remove(path) => self.session.remove_dbc(path).map(|_| ()),
                         DbcCommand::SetChannelBindings {
                             bus_id,
@@ -1158,6 +1250,32 @@ fn collect_trace_files(folder: PathBuf) -> Result<Vec<PathBuf>, String> {
     }
     files.sort();
     Ok(files)
+}
+
+fn load_project_bundle(path: PathBuf) -> Result<LoadedProject, String> {
+    let project = config::load_project(&path).map_err(|error| error.to_string())?;
+    let project_parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let mut parsed_dbcs = Vec::new();
+    let mut seen_dbcs = BTreeSet::new();
+    for dbc_path in &project.dbc_resources {
+        let dbc_path = resolve_project_path(project_parent, dbc_path);
+        if !dbc_path.is_file() || !seen_dbcs.insert(dbc_path.clone()) {
+            continue;
+        }
+        let dbc = parse_dbc(&dbc_path)
+            .map_err(|error| format!("解析 DBC {} 失败：{error}", dbc_path.display()))?;
+        parsed_dbcs.push((dbc_path, dbc));
+    }
+
+    Ok(LoadedProject {
+        path,
+        project,
+        parsed_dbcs,
+    })
+}
+
+fn canonical_or_original(path: &Path) -> PathBuf {
+    path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
 }
 
 fn with_project_extension(path: PathBuf) -> PathBuf {
@@ -1324,6 +1442,40 @@ mod tests {
             with_project_extension(PathBuf::from("/tmp/sample.canscope")),
             PathBuf::from("/tmp/sample.canscope")
         );
+    }
+
+    #[test]
+    fn project_bundle_preparses_relative_dbc_resources() {
+        let directory = std::env::temp_dir().join(format!(
+            "canscope_project_dbc_bundle_{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&directory).unwrap();
+        let dbc_path = directory.join("signals.dbc");
+        let project_path = directory.join("session.canscope");
+        std::fs::write(
+            &dbc_path,
+            "BO_ 256 Engine: 1 ECU\n SG_ Speed : 0|8@1+ (1,0) [0|255] \"km/h\" ECU\n",
+        )
+        .unwrap();
+        config::save_project(
+            &project_path,
+            &ProjectConfig {
+                dbc_resources: vec!["signals.dbc".into()],
+                ..ProjectConfig::default()
+            },
+        )
+        .unwrap();
+
+        let loaded = load_project_bundle(project_path.clone()).unwrap();
+        assert_eq!(loaded.path, project_path);
+        assert_eq!(loaded.parsed_dbcs.len(), 1);
+        assert_eq!(
+            loaded.parsed_dbcs[0].0,
+            std::fs::canonicalize(&dbc_path).unwrap()
+        );
+        assert_eq!(loaded.parsed_dbcs[0].1.messages[0].name, "Engine");
+        std::fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]
