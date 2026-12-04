@@ -101,11 +101,88 @@ pub struct AppSettings {
 
 impl AppSettings {
     pub fn from_json(json: &str) -> Result<Self, serde_json::Error> {
-        serde_json::from_str(json)
+        let mut settings: Self = serde_json::from_str(json)?;
+        settings.normalize();
+        Ok(settings)
     }
 
     pub fn to_json(&self) -> Result<String, serde_json::Error> {
         serde_json::to_string_pretty(self)
+    }
+
+    pub fn normalize(&mut self) {
+        let defaults = FrameSettings::default();
+        self.frame.monitor_refresh_rate = self.frame.monitor_refresh_rate.clamp(1, 30);
+        let mut unique_columns = Vec::with_capacity(self.frame.visible_columns.len());
+        self.frame.visible_columns.retain(|column| {
+            if unique_columns.contains(column) {
+                false
+            } else {
+                unique_columns.push(*column);
+                true
+            }
+        });
+        if self.frame.visible_columns.is_empty() {
+            self.frame.visible_columns = defaults.visible_columns;
+        }
+        while self.frame.column_widths.len() < defaults.column_widths.len() {
+            let index = self.frame.column_widths.len();
+            self.frame.column_widths.push(defaults.column_widths[index]);
+        }
+        self.frame.column_widths.truncate(9);
+        for (index, width) in self.frame.column_widths.iter_mut().enumerate() {
+            if !width.is_finite() {
+                *width = defaults.column_widths[index];
+            }
+            *width = width.clamp(32.0, 600.0);
+        }
+        if !matches!(self.frame.can_id_format.as_str(), "0x" | "no-prefix") {
+            self.frame.can_id_format = defaults.can_id_format;
+        }
+
+        self.cache.memory_limit_mb = self
+            .cache
+            .memory_limit_mb
+            .map(|limit| limit.clamp(16, 65_536));
+        if !matches!(
+            self.cache.full_policy.as_str(),
+            "evict-oldest" | "clear-all" | "stop-measurement"
+        ) {
+            self.cache.full_policy = CacheSettings::default().full_policy;
+        }
+        self.log.max_rows = self.log.max_rows.clamp(100, 1_000_000);
+        if !matches!(self.log.time_format.as_str(), "relative" | "absolute") {
+            self.log.time_format = LogSettings::default().time_format;
+        }
+        self.log.levels.retain(|level| {
+            matches!(
+                level.as_str(),
+                "error" | "warn" | "info" | "debug" | "trace"
+            )
+        });
+        let mut unique_levels = Vec::with_capacity(self.log.levels.len());
+        self.log.levels.retain(|level| {
+            if unique_levels.contains(level) {
+                false
+            } else {
+                unique_levels.push(level.clone());
+                true
+            }
+        });
+        if !matches!(
+            self.chart.time_format.as_str(),
+            "relative-seconds" | "relative-days" | "absolute"
+        ) {
+            self.chart.time_format = crate::ChartViewJson::default().time_format;
+        }
+        if !matches!(self.chart.view_mode.as_str(), "overlay" | "stacked") {
+            self.chart.view_mode = crate::ChartViewJson::default().view_mode;
+        }
+        if !self.chart.y_axis_viewport_width.is_finite() {
+            self.chart.y_axis_viewport_width =
+                crate::ChartViewJson::default().y_axis_viewport_width;
+        }
+        self.chart.y_axis_viewport_width = self.chart.y_axis_viewport_width.clamp(40.0, 160.0);
     }
 }
 
@@ -148,5 +225,35 @@ mod tests {
             settings.frame.visible_columns
         );
         assert_eq!(restored.frame.column_widths[2], 144.0);
+    }
+
+    #[test]
+    fn invalid_settings_are_normalized_before_ui_use() {
+        let settings = AppSettings::from_json(
+            r#"{
+                "frame":{"visibleColumns":[],"columnWidths":[12],"monitorRefreshRate":0},
+                "cache":{"memoryLimitMb":1,"fullPolicy":"unknown"},
+                "log":{"maxRows":1,"timeFormat":"unknown","levels":["verbose"]},
+                "chart":{"timeFormat":"unknown","viewMode":"unknown","yAxisViewportWidth":999}
+            }"#,
+        )
+        .unwrap();
+
+        assert_eq!(
+            settings.frame.visible_columns,
+            FrameSettings::default().visible_columns
+        );
+        assert_eq!(settings.frame.column_widths.len(), 9);
+        assert_eq!(settings.frame.column_widths[0], 32.0);
+        assert_eq!(settings.frame.column_widths[1], 76.0);
+        assert_eq!(settings.frame.monitor_refresh_rate, 1);
+        assert_eq!(settings.cache.memory_limit_mb, Some(16));
+        assert_eq!(settings.cache.full_policy, "evict-oldest");
+        assert_eq!(settings.log.max_rows, 100);
+        assert_eq!(settings.log.time_format, "relative");
+        assert!(settings.log.levels.is_empty());
+        assert_eq!(settings.chart.time_format, "relative-seconds");
+        assert_eq!(settings.chart.view_mode, "overlay");
+        assert_eq!(settings.chart.y_axis_viewport_width, 160.0);
     }
 }

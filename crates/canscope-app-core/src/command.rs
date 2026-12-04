@@ -162,6 +162,7 @@ pub enum Event {
     OpenProjectRequested,
     SaveProjectRequested,
     SaveProjectAsRequested,
+    SettingsRequested,
     SettingsChanged,
     FrameFilterChanged(FrameFilter),
     PlaybackCommandRequested(PlaybackCommand),

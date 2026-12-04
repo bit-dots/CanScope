@@ -6,6 +6,7 @@ use std::path::PathBuf;
 pub enum WelcomeAction {
     NewProject,
     OpenProject,
+    OpenSettings,
     OpenRecent(PathBuf),
     RemoveRecent(PathBuf),
     RestoreLastProjectOnStartupChanged(bool),
@@ -34,6 +35,9 @@ pub fn render(
                 }
                 if ui.button("打开工程").clicked() {
                     actions.push(WelcomeAction::OpenProject);
+                }
+                if ui.button("设置").clicked() {
+                    actions.push(WelcomeAction::OpenSettings);
                 }
             });
             if ui
