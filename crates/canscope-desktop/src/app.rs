@@ -417,6 +417,7 @@ impl App for CanScopeApp {
                 &self.recent_projects,
                 &mut self.state.settings.restore_last_project_on_startup,
                 self.restoring_last_project,
+                self.project_error.as_deref(),
             );
             self.dispatch_welcome_actions(actions);
         } else {
@@ -463,7 +464,9 @@ impl App for CanScopeApp {
                 ui::settings::SettingsAction::Cancel => self.settings_draft = None,
             }
         }
-        if let Some(error) = &self.project_error {
+        if self.screen != Screen::Welcome
+            && let Some(error) = &self.project_error
+        {
             let mut close = false;
             egui::Window::new("工程操作失败")
                 .collapsible(false)
@@ -859,6 +862,7 @@ impl CanScopeApp {
                         }
                     }
                 }
+                WelcomeAction::DismissError => self.project_error = None,
             }
         }
     }
