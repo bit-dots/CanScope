@@ -490,9 +490,14 @@ impl SessionRuntime {
         &self.driver.session.project.config
     }
 
-    pub fn set_project(&mut self, project: ProjectConfig) -> Result<(), SessionRuntimeError> {
+    #[cfg(test)]
+    fn set_project(&mut self, project: ProjectConfig) -> Result<(), SessionRuntimeError> {
         self.driver.set_project(project)?;
         Ok(())
+    }
+
+    pub fn update_project_editor_fields(&mut self, project: &ProjectConfig) {
+        self.driver.update_project_editor_fields(project);
     }
 
     pub fn latest_timestamp(&self) -> Option<f64> {

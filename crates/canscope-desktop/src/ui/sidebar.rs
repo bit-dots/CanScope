@@ -1,8 +1,10 @@
 use std::collections::BTreeSet;
 
-use crate::data::client::ChartDataClient;
+use crate::data::client::{ChartDataClient, SignalSummary};
 use canscope_app_core::{AppState, ChartSignalRef, Command, DbcSignalGroup, Event, PanelKind};
 use egui::Ui;
+
+const SIGNAL_SUMMARY_REFRESH_SECONDS: f64 = 0.1;
 
 #[derive(Default)]
 pub struct SidebarState {
@@ -10,6 +12,27 @@ pub struct SidebarState {
     search: String,
     selected: BTreeSet<canscope_chartdata::SeriesKey>,
     range_anchor: Option<canscope_chartdata::SeriesKey>,
+    summary_cache: Option<SignalSummaryCache>,
+}
+
+struct SignalSummaryCache {
+    keys: Vec<canscope_chartdata::SeriesKey>,
+    cursor_active: bool,
+    refreshed_at: f64,
+    result: Result<Vec<SignalSummary>, String>,
+}
+
+impl SignalSummaryCache {
+    fn needs_refresh(
+        &self,
+        keys: &[canscope_chartdata::SeriesKey],
+        cursor_active: bool,
+        now: f64,
+    ) -> bool {
+        self.keys != keys
+            || self.cursor_active != cursor_active
+            || now - self.refreshed_at >= SIGNAL_SUMMARY_REFRESH_SECONDS
+    }
 }
 
 pub fn render(
@@ -53,12 +76,27 @@ pub fn render(
                     .chart
                     .as_ref()
                     .map_or((0.0, latest), |chart| chart.view.x_range(latest));
-                let value_time = state
-                    .chart
+                let cursor = state.chart.as_ref().and_then(|chart| chart.view.cursor);
+                let now = ui.input(|input| input.time);
+                let refresh_summaries = sidebar_state
+                    .summary_cache
                     .as_ref()
-                    .and_then(|chart| chart.view.cursor)
-                    .unwrap_or(latest);
-                let summaries = chart_client.signal_summaries(&keys, range.0, range.1, value_time);
+                    .is_none_or(|cache| cache.needs_refresh(&keys, cursor.is_some(), now));
+                if refresh_summaries {
+                    let result = chart_client
+                        .signal_summaries(&keys, range.0, range.1, cursor.unwrap_or(latest))
+                        .map_err(|error| format!("{error:?}"));
+                    sidebar_state.summary_cache = Some(SignalSummaryCache {
+                        keys: keys.clone(),
+                        cursor_active: cursor.is_some(),
+                        refreshed_at: now,
+                        result,
+                    });
+                }
+                let summaries = sidebar_state
+                    .summary_cache
+                    .as_ref()
+                    .map(|cache| &cache.result);
                 for index in rows {
                     let signal = &signals[index];
                     let visible = state
@@ -105,7 +143,7 @@ pub fn render(
                             signal.key.bus_id + 1,
                             signal.key.can_id
                         ));
-                        if let Ok(summaries) = &summaries {
+                        if let Some(Ok(summaries)) = summaries {
                             if let Some(summary) = summaries.get(index - row_start) {
                                 let value_label = summary
                                     .value
@@ -134,10 +172,10 @@ pub fn render(
                         }
                     });
                 }
-                if let Err(error) = summaries {
+                if let Some(Err(error)) = summaries {
                     ui.colored_label(
                         egui::Color32::LIGHT_RED,
-                        format!("信号数据查询失败：{error:?}"),
+                        format!("信号数据查询失败：{error}"),
                     );
                 }
             });
@@ -486,5 +524,21 @@ mod tests {
         assert!(matches!(rows[2], SignalChoiceRow::Message(0)));
         assert!(matches!(rows[3], SignalChoiceRow::Signal(0, 0)));
         assert_eq!(rows.len(), 4);
+    }
+
+    #[test]
+    fn signal_summary_cache_refreshes_at_ten_hz_and_on_view_changes() {
+        let key = signal("Speed", 0, 0x100).key;
+        let cache = SignalSummaryCache {
+            keys: vec![key.clone()],
+            cursor_active: false,
+            refreshed_at: 1.0,
+            result: Ok(Vec::new()),
+        };
+
+        assert!(!cache.needs_refresh(&[key.clone()], false, 1.05));
+        assert!(cache.needs_refresh(&[key.clone()], false, 1.11));
+        assert!(cache.needs_refresh(&[], false, 1.05));
+        assert!(cache.needs_refresh(&[key], true, 1.05));
     }
 }

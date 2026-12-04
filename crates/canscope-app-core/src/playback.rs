@@ -835,6 +835,18 @@ impl PlaybackDriver {
         Ok(())
     }
 
+    pub fn update_project_editor_fields(&mut self, editor: &ProjectConfig) {
+        let current = &mut self.session.project.config;
+        let mut updated = current.clone();
+        updated.merge_editor_owned_fields_from(editor);
+        if *current == updated {
+            return;
+        }
+        *current = updated;
+        self.session.project.dirty = true;
+        self.session.revision = self.session.revision.saturating_add(1);
+    }
+
     pub fn play(&mut self) -> Result<(), PlaybackDriverError> {
         self.session
             .engine
@@ -1242,6 +1254,29 @@ mod tests {
         assert!(driver.session.project.config.dbc_resources.is_empty());
         assert!(driver.session.project.config.dbc_bindings.is_empty());
         std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn editor_project_updates_preserve_runtime_owned_fields() {
+        let mut driver = PlaybackDriver::default();
+        driver.session.project.config.dbc_resources = vec!["engine.dbc".into()];
+        driver.session.project.config.channel_ids = vec![1];
+        let editor = ProjectConfig {
+            name: "work".into(),
+            dbc_resources: vec!["stale.dbc".into()],
+            channel_ids: vec![9],
+            ..ProjectConfig::default()
+        };
+
+        driver.update_project_editor_fields(&editor);
+
+        assert_eq!(driver.session.project.config.name, "work");
+        assert_eq!(
+            driver.session.project.config.dbc_resources,
+            vec!["engine.dbc"]
+        );
+        assert_eq!(driver.session.project.config.channel_ids, vec![1]);
+        assert!(driver.session.project.dirty);
     }
 
     #[test]

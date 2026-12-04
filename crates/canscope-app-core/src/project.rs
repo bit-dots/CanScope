@@ -187,6 +187,29 @@ impl Default for ProjectConfig {
 }
 
 impl ProjectConfig {
+    pub(crate) fn merge_runtime_owned_fields_from(&mut self, runtime: &Self) {
+        self.can_log_path.clone_from(&runtime.can_log_path);
+        self.dbc_bindings.clone_from(&runtime.dbc_bindings);
+        self.dbc_conflict_policy = runtime.dbc_conflict_policy;
+        self.dbc_resources.clone_from(&runtime.dbc_resources);
+        self.channel_ids.clone_from(&runtime.channel_ids);
+        self.disabled_channel_ids
+            .clone_from(&runtime.disabled_channel_ids);
+        self.channel_mappings.clone_from(&runtime.channel_mappings);
+        self.last_position = runtime.last_position;
+        self.playlist.clone_from(&runtime.playlist);
+    }
+
+    pub(crate) fn merge_editor_owned_fields_from(&mut self, editor: &Self) {
+        self.name.clone_from(&editor.name);
+        self.filters.clone_from(&editor.filters);
+        self.chart_signals.clone_from(&editor.chart_signals);
+        self.ui_layout.clone_from(&editor.ui_layout);
+        self.created_at.clone_from(&editor.created_at);
+        self.modified_at.clone_from(&editor.modified_at);
+        self.chart_view.clone_from(&editor.chart_view);
+    }
+
     pub fn normalize(&mut self) {
         if self.channel_ids.is_empty() {
             self.channel_ids = self
@@ -282,5 +305,36 @@ mod tests {
             ProjectConfig::from_json(&project.to_json().unwrap()).unwrap(),
             project
         );
+    }
+
+    #[test]
+    fn project_field_merges_preserve_the_other_owner() {
+        let runtime = ProjectConfig {
+            dbc_resources: vec!["engine.dbc".into()],
+            channel_ids: vec![2],
+            playlist: Some(vec![PlaylistEntryJson {
+                file_path: "trace.asc".into(),
+                ..PlaylistEntryJson::default()
+            }]),
+            ..ProjectConfig::default()
+        };
+        let editor = ProjectConfig {
+            name: "work".into(),
+            filters: FilterConfigJson {
+                can_id: "0x100".into(),
+                ..FilterConfigJson::default()
+            },
+            ..ProjectConfig::default()
+        };
+        let mut merged = editor.clone();
+
+        merged.merge_runtime_owned_fields_from(&runtime);
+        merged.merge_editor_owned_fields_from(&editor);
+
+        assert_eq!(merged.name, "work");
+        assert_eq!(merged.filters.can_id, "0x100");
+        assert_eq!(merged.dbc_resources, vec!["engine.dbc"]);
+        assert_eq!(merged.channel_ids, vec![2]);
+        assert_eq!(merged.playlist.as_ref().unwrap()[0].file_path, "trace.asc");
     }
 }

@@ -129,6 +129,7 @@ pub fn render(
                 }
             });
             ui.label(format!("工程：{}", state.session.project.config.name));
+            ui.small("移除 DBC 会立即生效并解除绑定；取消通道草稿不会恢复已移除的资源。");
             let filtered_resources: Vec<_> = resources
                 .iter()
                 .filter(|resource| {
