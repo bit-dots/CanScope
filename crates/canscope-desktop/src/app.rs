@@ -353,8 +353,8 @@ impl App for CanScopeApp {
         if !config::save_layout(&layout) {
             tracing::warn!("failed to save UI layout");
         }
-        if !config::save_settings(&self.state.settings) {
-            tracing::warn!("failed to save application settings");
+        if let Err(error) = config::save_settings(&self.state.settings) {
+            tracing::warn!(error = %error, "failed to save application settings");
         }
     }
 }
