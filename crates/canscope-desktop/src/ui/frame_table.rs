@@ -1656,6 +1656,152 @@ fn time_format_label(format: FrameTimeFormat) -> &'static str {
     }
 }
 
+pub(crate) fn benchmark_source_query_latency(
+    session: &SessionRuntime,
+    sample_count: usize,
+) -> Result<serde_json::Value, String> {
+    let filter = FrameFilter {
+        can_id: "0x100".into(),
+        data_hex: "00".into(),
+        ..FrameFilter::default()
+    };
+    let mut state = FrameTableState::default();
+    state.prepare_source_query(session.source_query_revision(), &filter);
+    let context = egui::Context::default();
+    let mut samples_ms = Vec::with_capacity(sample_count);
+
+    for sample in 0..sample_count {
+        let offset = match sample % 3 {
+            0 => 0,
+            1 => 50_000,
+            _ => 99_000,
+        };
+        if sample > 0 {
+            state.request_source_page(offset);
+        }
+        let started = std::time::Instant::now();
+        let deadline = started + Duration::from_secs(5);
+        loop {
+            let _ = context.run_ui(egui::RawInput::default(), |context| {
+                egui::CentralPanel::default().show(context, |ui| {
+                    state.load_requested_source_page(ui, session, &filter);
+                });
+            });
+            if state
+                .source_page
+                .as_ref()
+                .is_some_and(|page| page.offset == offset)
+                && state.requested_source_page.is_none()
+            {
+                break;
+            }
+            if std::time::Instant::now() >= deadline {
+                return Err(format!("SourceQuery timed out for offset {offset}"));
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+        let page = state
+            .source_page
+            .as_ref()
+            .ok_or_else(|| format!("SourceQuery returned no page for offset {offset}"))?;
+        if page.total != 100_000 || page.rows.len() != SOURCE_PAGE_SIZE {
+            return Err(format!(
+                "SourceQuery returned unexpected page shape: total={}, rows={}",
+                page.total,
+                page.rows.len()
+            ));
+        }
+        samples_ms.push(started.elapsed().as_secs_f64() * 1000.0);
+    }
+
+    samples_ms.sort_by(f64::total_cmp);
+    Ok(serde_json::json!({
+        "requests": sample_count,
+        "p50_ms": benchmark_percentile(&samples_ms, 0.50),
+        "p95_ms": benchmark_percentile(&samples_ms, 0.95),
+        "harness_poll_ms": 1,
+        "includes_debounce": false,
+    }))
+}
+
+pub(crate) fn benchmark_scroll_p95() -> Result<serde_json::Value, String> {
+    let mut log = FrameLog::default();
+    for index in 0..100_000 {
+        log.append_benchmark_row(FrameRow {
+            frame: canscope_core::CanFrame {
+                timestamp: index as f64 * 0.01,
+                bus_id: 0,
+                can_id: 0x100,
+                is_extended: false,
+                is_remote: false,
+                is_fd: false,
+                is_brs: false,
+                is_error: false,
+                is_tx: false,
+                dlc: 8,
+                data: [0; 64],
+            },
+            message_name: None,
+            time_origin: 0.0,
+            start_time: None,
+        });
+    }
+
+    let session = SessionRuntime::default();
+    let mut state = FrameTableState::default();
+    let mut app_state = AppState::default();
+    app_state.settings.frame.highlight_changes = false;
+    app_state.settings.frame.auto_scroll = false;
+    let context = egui::Context::default();
+    let _ = context.run_ui(egui::RawInput::default(), |context| {
+        egui::CentralPanel::default().show(context, |ui| {
+            render(ui, &mut state, &mut app_state, &log, &session, 0, None);
+        });
+    });
+
+    let mut frame_times_ms = Vec::with_capacity(100);
+    for _ in 0..100 {
+        let mut input = egui::RawInput::default();
+        input.screen_rect = Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1280.0, 800.0),
+        ));
+        input.events = vec![
+            egui::Event::PointerMoved(egui::Pos2::new(400.0, 400.0)),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, -56.0),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Unknown,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ];
+        let started = std::time::Instant::now();
+        let _ = context.run_ui(input, |context| {
+            egui::CentralPanel::default().show(context, |ui| {
+                render(ui, &mut state, &mut app_state, &log, &session, 0, None);
+            });
+        });
+        frame_times_ms.push(started.elapsed().as_secs_f64() * 1000.0);
+    }
+    frame_times_ms.sort_by(f64::total_cmp);
+    let p95 = benchmark_percentile(&frame_times_ms, 0.95);
+    Ok(serde_json::json!({
+        "rows": 100_000,
+        "frames": frame_times_ms.len(),
+        "p95_ms": p95,
+        "budget_55fps_ms": 1000.0 / 55.0,
+    }))
+}
+
+fn benchmark_percentile(samples: &[f64], quantile: f64) -> f64 {
+    if samples.is_empty() {
+        return 0.0;
+    }
+    let index = (samples.len() as f64 * quantile).ceil() as usize - 1;
+    samples[index.min(samples.len() - 1)]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

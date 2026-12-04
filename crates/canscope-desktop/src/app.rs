@@ -21,6 +21,7 @@ use crate::bench::{BenchConfig, BenchRun};
 use crate::data::client::ChartDataClient;
 use crate::data::session_runtime::{SessionRuntime, resolve_project_path};
 use crate::data::synthetic::SyntheticRuntime;
+use crate::logging::RuntimeLogFilter;
 use crate::ui::frame_table::FrameTableState;
 use crate::ui::playback::PlaybackPanelState;
 use crate::ui::resource::ResourcePanelState;
@@ -91,6 +92,7 @@ pub struct CanScopeApp {
     restoring_last_project: bool,
     settings_draft: Option<canscope_app_core::AppSettings>,
     project_error: Option<String>,
+    runtime_log_filter: RuntimeLogFilter,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -102,6 +104,9 @@ enum Screen {
 enum PendingProjectSwitch {
     New,
     Open(LoadedProject),
+    StopAndNew,
+    StopAndLoad(LoadedProject),
+    StopAndOpen(LoadedProject),
     Close,
 }
 
@@ -138,6 +143,7 @@ impl CanScopeApp {
         cc: &CreationContext<'_>,
         bench_config: Option<BenchConfig>,
         startup_files: StartupFiles,
+        runtime_log_filter: RuntimeLogFilter,
     ) -> Self {
         theme::apply_theme(&cc.egui_ctx);
         cc.egui_ctx.set_fonts(fonts::load_font_definitions());
@@ -145,6 +151,7 @@ impl CanScopeApp {
         if let Some(settings) = config::load_settings() {
             state.settings = settings;
         }
+        runtime_log_filter.update(&state.settings.log);
         if let Some(layout) = config::load_layout() {
             state.ui = layout.sidebar;
             state.panels = layout.panels;
@@ -162,7 +169,8 @@ impl CanScopeApp {
                     .then(ChartWindowState::default)
             });
         }
-        let bench = bench_config.map(BenchRun::new);
+        let bench =
+            bench_config.map(|config| BenchRun::new_with_extended(config, cc.egui_ctx.clone()));
         if bench.is_some()
             && !state
                 .panels
@@ -295,6 +303,7 @@ impl CanScopeApp {
             restoring_last_project,
             settings_draft: None,
             project_error,
+            runtime_log_filter,
         };
         app.begin_dbc_import(startup_dbc_paths);
         if let Some(path) = restore_path {
@@ -455,14 +464,59 @@ impl App for CanScopeApp {
                 self.project_error = None;
             }
         }
-        if let Some(action) = self
-            .pending_project_switch
-            .as_ref()
-            .map(|pending| match pending {
-                PendingProjectSwitch::New => "新建",
-                PendingProjectSwitch::Open(_) => "打开",
-                PendingProjectSwitch::Close => "关闭",
-            })
+        if matches!(
+            self.pending_project_switch,
+            Some(
+                PendingProjectSwitch::StopAndNew
+                    | PendingProjectSwitch::StopAndLoad(_)
+                    | PendingProjectSwitch::StopAndOpen(_)
+            )
+        ) {
+            let mut decision = None;
+            egui::Window::new("回放正在进行")
+                .collapsible(false)
+                .resizable(false)
+                .show(root.ctx(), |ui| {
+                    ui.label("切换工程前需要停止当前回放。是否停止并继续？");
+                    ui.horizontal(|ui| {
+                        if ui.button("停止并继续").clicked() {
+                            decision = Some(true);
+                        }
+                        if ui.button("取消").clicked() {
+                            decision = Some(false);
+                        }
+                    });
+                });
+            match decision {
+                Some(true) => match self.pending_project_switch.take() {
+                    Some(PendingProjectSwitch::StopAndOpen(project)) => {
+                        self.session.stop();
+                        self.request_project_open(project);
+                    }
+                    Some(PendingProjectSwitch::StopAndLoad(project)) => {
+                        self.session.stop();
+                        self.load_project(project);
+                    }
+                    Some(PendingProjectSwitch::StopAndNew) => {
+                        self.session.stop();
+                        self.request_new_project();
+                    }
+                    _ => {}
+                },
+                Some(false) => self.pending_project_switch = None,
+                None => {}
+            }
+        } else if let Some(action) =
+            self.pending_project_switch
+                .as_ref()
+                .map(|pending| match pending {
+                    PendingProjectSwitch::New => "新建",
+                    PendingProjectSwitch::Open(_) => "打开",
+                    PendingProjectSwitch::StopAndNew => "新建",
+                    PendingProjectSwitch::StopAndLoad(_) => "新建",
+                    PendingProjectSwitch::StopAndOpen(_) => "打开",
+                    PendingProjectSwitch::Close => "关闭",
+                })
         {
             let mut decision = None;
             egui::Window::new("未保存的工程")
@@ -573,15 +627,24 @@ impl CanScopeApp {
     }
 
     fn request_project_open(&mut self, project: LoadedProject) {
-        if self.state.session.project.dirty {
-            self.pending_project_switch = Some(PendingProjectSwitch::Open(project));
-        } else {
-            self.load_project(project);
+        match project_open_gate(
+            self.session.snapshot().playback.state == canscope_app_core::PlaybackStatus::Playing,
+            self.state.session.project.dirty,
+        ) {
+            ProjectOpenGate::ConfirmStop => {
+                self.pending_project_switch = Some(PendingProjectSwitch::StopAndOpen(project));
+            }
+            ProjectOpenGate::ConfirmUnsaved => {
+                self.pending_project_switch = Some(PendingProjectSwitch::Open(project));
+            }
+            ProjectOpenGate::Load => self.load_project(project),
         }
     }
 
     fn request_new_project(&mut self) {
-        if self.state.session.project.dirty {
+        if self.session.snapshot().playback.state == canscope_app_core::PlaybackStatus::Playing {
+            self.pending_project_switch = Some(PendingProjectSwitch::StopAndNew);
+        } else if self.state.session.project.dirty {
             self.pending_project_switch = Some(PendingProjectSwitch::New);
         } else {
             self.open_new_project_file_dialog();
@@ -591,7 +654,24 @@ impl CanScopeApp {
     fn apply_pending_project_switch(&mut self) {
         match self.pending_project_switch.take() {
             Some(PendingProjectSwitch::New) => self.open_new_project_file_dialog(),
-            Some(PendingProjectSwitch::Open(project)) => self.load_project(project),
+            Some(PendingProjectSwitch::Open(project)) => {
+                if self.session.snapshot().playback.state
+                    == canscope_app_core::PlaybackStatus::Playing
+                {
+                    self.pending_project_switch = Some(PendingProjectSwitch::StopAndOpen(project));
+                } else {
+                    self.load_project(project);
+                }
+            }
+            Some(PendingProjectSwitch::StopAndNew) => {
+                self.pending_project_switch = Some(PendingProjectSwitch::StopAndNew);
+            }
+            Some(PendingProjectSwitch::StopAndLoad(project)) => {
+                self.pending_project_switch = Some(PendingProjectSwitch::StopAndLoad(project));
+            }
+            Some(PendingProjectSwitch::StopAndOpen(project)) => {
+                self.pending_project_switch = Some(PendingProjectSwitch::StopAndOpen(project));
+            }
             Some(PendingProjectSwitch::Close) => {
                 self.egui_ctx
                     .send_viewport_cmd(egui::ViewportCommand::Close);
@@ -635,11 +715,20 @@ impl CanScopeApp {
         let mut project = empty_project_for_path(&path);
         project.chart_view = Some(self.state.settings.chart.clone());
         match config::save_project(&path, &project) {
-            Ok(()) => self.load_project(LoadedProject {
-                path,
-                project,
-                parsed_dbcs: Vec::new(),
-            }),
+            Ok(()) => {
+                let loaded = LoadedProject {
+                    path,
+                    project,
+                    parsed_dbcs: Vec::new(),
+                };
+                if self.session.snapshot().playback.state
+                    == canscope_app_core::PlaybackStatus::Playing
+                {
+                    self.pending_project_switch = Some(PendingProjectSwitch::StopAndLoad(loaded));
+                } else {
+                    self.load_project(loaded);
+                }
+            }
             Err(error) => self.show_project_error(error.to_string()),
         }
     }
@@ -771,6 +860,7 @@ impl CanScopeApp {
         match config::save_settings(&settings) {
             Ok(()) => {
                 self.session.configure_cache(&settings.cache);
+                self.runtime_log_filter.update(&settings.log);
                 self.state.settings = settings;
                 self.settings_draft = None;
             }
@@ -1322,6 +1412,23 @@ fn cancel_close_for_dirty_project(ctx: &egui::Context, project_dirty: bool) -> b
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ProjectOpenGate {
+    ConfirmStop,
+    ConfirmUnsaved,
+    Load,
+}
+
+fn project_open_gate(playing: bool, project_dirty: bool) -> ProjectOpenGate {
+    if playing {
+        ProjectOpenGate::ConfirmStop
+    } else if project_dirty {
+        ProjectOpenGate::ConfirmUnsaved
+    } else {
+        ProjectOpenGate::Load
+    }
+}
+
 fn empty_project_for_path(path: &std::path::Path) -> ProjectConfig {
     let name = path
         .file_stem()
@@ -1542,6 +1649,17 @@ mod tests {
             sent_cancel_close,
             "dirty close requests must be cancelled before showing confirmation"
         );
+    }
+
+    #[test]
+    fn project_open_prompts_to_stop_before_checking_unsaved_changes() {
+        assert_eq!(project_open_gate(true, false), ProjectOpenGate::ConfirmStop);
+        assert_eq!(project_open_gate(true, true), ProjectOpenGate::ConfirmStop);
+        assert_eq!(
+            project_open_gate(false, true),
+            ProjectOpenGate::ConfirmUnsaved
+        );
+        assert_eq!(project_open_gate(false, false), ProjectOpenGate::Load);
     }
 
     #[test]

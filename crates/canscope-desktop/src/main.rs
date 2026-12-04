@@ -1,20 +1,17 @@
 mod app;
 mod bench;
+mod bench_scenarios;
 mod chart;
 pub mod config;
 mod data;
 mod fonts;
+mod logging;
 mod theme;
 mod ui;
 mod workspace;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
-        )
-        .init();
+    let runtime_log_filter = logging::initialize();
     let bench = bench::BenchConfig::from_args_and_env()?;
     let startup_files = app::StartupFiles::from_args(std::env::args_os());
 
@@ -30,7 +27,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     eframe::run_native(
         "CanScope",
         native_options,
-        Box::new(move |cc| Ok(Box::new(app::CanScopeApp::new(cc, bench, startup_files)))),
+        Box::new(move |cc| {
+            Ok(Box::new(app::CanScopeApp::new(
+                cc,
+                bench,
+                startup_files,
+                runtime_log_filter.clone(),
+            )))
+        }),
     )?;
+    if bench::exit_code() != 0 {
+        return Err("one or more --bench measurements failed".into());
+    }
     Ok(())
 }

@@ -145,6 +145,10 @@ impl FrameLog {
         self.append_row(row);
     }
 
+    pub(crate) fn append_benchmark_row(&mut self, row: FrameRow) {
+        self.append_row(row);
+    }
+
     fn append(&mut self, frame: &PlaybackFrame, driver: &PlaybackDriver) {
         let can_frame = CanFrame {
             timestamp: frame.timestamp,
