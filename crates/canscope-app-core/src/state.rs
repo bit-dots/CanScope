@@ -379,11 +379,12 @@ impl AppState {
                 base_range,
                 anchor_frac,
                 factor,
-            } => self.update_chart_view(panel, |view| {
+            } => self.update_persisted_chart_view(panel, |view| {
                 let base = view.y.0.get(&key).copied().unwrap_or(base_range);
                 let (lo, hi) = zoom_y(base, anchor_frac, factor);
                 let next = (lo, hi);
-                let changed = view.y.0.get(&key) != Some(&next);
+                let changed = view.y_auto_fit || view.y.0.get(&key) != Some(&next);
+                view.y_auto_fit = false;
                 view.y.0.insert(key, next);
                 (changed, changed)
             }),
@@ -392,28 +393,67 @@ impl AppState {
                 key,
                 base_range,
                 delta_frac,
-            } => self.update_chart_view(panel, |view| {
+            } => self.update_persisted_chart_view(panel, |view| {
                 let base = view.y.0.get(&key).copied().unwrap_or(base_range);
                 let (lo, hi) = pan_y(base, delta_frac);
                 let next = (lo, hi);
-                let changed = view.y.0.get(&key) != Some(&next);
+                let changed = view.y_auto_fit || view.y.0.get(&key) != Some(&next);
+                view.y_auto_fit = false;
                 view.y.0.insert(key, next);
                 (changed, changed)
             }),
-            Command::ClearYOverride { panel, key } => self.update_chart_view(panel, |view| {
-                let changed = match key {
-                    Some(key) => view.y.0.remove(&key).is_some(),
-                    None if !view.y.0.is_empty() => {
-                        view.y.0.clear();
-                        true
+            Command::ClearYOverride { panel, key } => {
+                self.update_persisted_chart_view(panel, |view| {
+                    let clear_all = key.is_none();
+                    let changed = match key {
+                        Some(key) => view.y.0.remove(&key).is_some(),
+                        None if !view.y.0.is_empty() => {
+                            view.y.0.clear();
+                            true
+                        }
+                        None => false,
+                    };
+                    let can_auto_fit = clear_all || view.y.0.is_empty();
+                    let changed = changed || (can_auto_fit && !view.y_auto_fit);
+                    if can_auto_fit {
+                        view.y_auto_fit = true;
                     }
-                    None => false,
+                    (changed, changed)
+                })
+            }
+            Command::SetLaneMode { panel, mode } => {
+                self.update_persisted_chart_view(panel, |view| {
+                    let changed = view.lanes != mode;
+                    view.lanes = mode;
+                    (changed, changed)
+                })
+            }
+            Command::SetChartDisplayOptions {
+                panel,
+                grid_enabled,
+                sample_markers,
+                snap_to_samples,
+                y_auto_fit,
+                y_axis_viewport_width,
+            } => self.update_persisted_chart_view(panel, |view| {
+                let y_axis_viewport_width = if y_axis_viewport_width.is_finite() {
+                    y_axis_viewport_width.clamp(40.0, 160.0)
+                } else {
+                    56.0
                 };
-                (changed, changed)
-            }),
-            Command::SetLaneMode { panel, mode } => self.update_chart_view(panel, |view| {
-                let changed = view.lanes != mode;
-                view.lanes = mode;
+                let changed = view.grid_enabled != grid_enabled
+                    || view.sample_markers != sample_markers
+                    || view.snap_to_samples != snap_to_samples
+                    || view.y_auto_fit != y_auto_fit
+                    || view.y_axis_viewport_width != y_axis_viewport_width;
+                if y_auto_fit && !view.y_auto_fit {
+                    view.y.0.clear();
+                }
+                view.grid_enabled = grid_enabled;
+                view.sample_markers = sample_markers;
+                view.snap_to_samples = snap_to_samples;
+                view.y_auto_fit = y_auto_fit;
+                view.y_axis_viewport_width = y_axis_viewport_width;
                 (changed, changed)
             }),
             Command::SetPrimarySignal { panel, key } => {
@@ -467,12 +507,36 @@ impl AppState {
                 view.measurements.clear();
                 (changed, false)
             }),
-            Command::SetTimeFormat { panel, format } => self.update_chart_view(panel, |view| {
-                let changed = view.time_format != format;
-                view.time_format = format;
-                (changed, false)
-            }),
+            Command::SetTimeFormat { panel, format } => {
+                self.update_persisted_chart_view(panel, |view| {
+                    let changed = view.time_format != format;
+                    view.time_format = format;
+                    (changed, false)
+                })
+            }
         }
+    }
+
+    fn update_persisted_chart_view(
+        &mut self,
+        panel: PanelId,
+        update: impl FnOnce(&mut ChartViewState) -> (bool, bool),
+    ) -> Event {
+        let revision = self.revision;
+        let event = self.update_chart_view(panel, update);
+        if self.revision != revision {
+            if let Some(chart) = &self.chart {
+                self.session
+                    .project
+                    .config
+                    .chart_view
+                    .get_or_insert_with(Default::default)
+                    .update_from_state(&chart.view);
+            }
+            self.session.project.dirty = true;
+            self.project.dirty = true;
+        }
+        event
     }
 
     fn update_chart_view(
@@ -849,6 +913,53 @@ mod tests {
             }
         );
         assert_eq!(chart.view.revision, 2);
+    }
+
+    #[test]
+    fn chart_display_options_update_the_view_and_mark_project_dirty() {
+        let mut state = AppState::default();
+        state.apply(Command::OpenPanel(PanelKind::Chart));
+        let id = state.panels[0].id;
+
+        state.apply(Command::SetChartDisplayOptions {
+            panel: id,
+            grid_enabled: false,
+            sample_markers: true,
+            snap_to_samples: false,
+            y_auto_fit: false,
+            y_axis_viewport_width: 120.0,
+        });
+
+        let view = &state.chart.as_ref().unwrap().view;
+        assert!(!view.grid_enabled);
+        assert!(view.sample_markers);
+        assert!(!view.snap_to_samples);
+        assert!(!view.y_auto_fit);
+        assert_eq!(view.y_axis_viewport_width, 120.0);
+        assert_eq!(view.revision, 1);
+        assert!(state.session.project.dirty);
+        assert!(state.project.dirty);
+
+        let project_view = state
+            .session
+            .project
+            .config
+            .chart_view
+            .as_ref()
+            .unwrap()
+            .clone();
+        assert!(!project_view.grid_enabled);
+        assert!(project_view.sample_markers);
+        assert!(!project_view.snap_to_samples);
+        assert!(!project_view.y_auto_fit);
+        assert_eq!(project_view.y_axis_viewport_width, 120.0);
+
+        state.apply(Command::ClosePanel(id));
+        assert!(state.chart.is_none());
+        assert_eq!(
+            state.session.project.config.chart_view.as_ref().unwrap(),
+            &project_view
+        );
     }
 
     #[test]

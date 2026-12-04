@@ -1,6 +1,6 @@
 use canscope_app_core::{
     AppState, ChartSignalJson, ChartWindowState, Command, DbcCommand, Event, FilterConfigJson,
-    PanelKind, PanelLayoutJson, PlaybackCommand, ProjectConfig, RecentProjectEntry, TimeFormat,
+    PanelKind, PanelLayoutJson, PlaybackCommand, ProjectConfig, RecentProjectEntry,
     UI_LAYOUT_VERSION, UiLayout, UiLayoutJson,
 };
 use canscope_chartdata::SeriesKey;
@@ -676,17 +676,7 @@ impl CanScopeApp {
         if self.state.chart.is_some() {
             self.state.apply(Command::SetChartSignals(signals.clone()));
             if let Some(chart) = &mut self.state.chart {
-                let view = &chart_view_defaults;
-                chart.view.lanes = if view.view_mode == "stacked" {
-                    canscope_app_core::LaneMode::Split
-                } else {
-                    canscope_app_core::LaneMode::Overlay
-                };
-                chart.view.time_format = match view.time_format.as_str() {
-                    "absolute" => TimeFormat::Clock,
-                    "relative-days" => TimeFormat::RelativeMmSs,
-                    _ => TimeFormat::RelativeSecs,
-                };
+                chart_view_defaults.apply_to_state(&mut chart.view);
             }
             let saved_signals = self.state.session.project.config.chart_signals.clone();
             for saved in &saved_signals {
@@ -861,16 +851,7 @@ impl CanScopeApp {
             .clone()
             .unwrap_or_else(|| self.state.settings.chart.clone());
         if let Some(chart) = &self.state.chart {
-            chart_view.view_mode = match chart.view.lanes {
-                canscope_app_core::LaneMode::Overlay => "overlay",
-                canscope_app_core::LaneMode::Split => "stacked",
-            }
-            .into();
-            chart_view.time_format = match chart.view.time_format {
-                TimeFormat::Clock => "absolute",
-                TimeFormat::RelativeSecs | TimeFormat::RelativeMmSs => "relative-seconds",
-            }
-            .into();
+            chart_view.update_from_state(&chart.view);
         }
         project.chart_view = Some(chart_view);
         project.ui_layout = UiLayoutJson {
@@ -1285,6 +1266,37 @@ fn apply_bench_x_range_change(state: &mut AppState, latest_secs: f64, delta_frac
 #[cfg(test)]
 mod tests {
     use super::*;
+    use canscope_app_core::ChartViewJson;
+
+    #[test]
+    fn chart_view_json_restores_and_saves_every_display_option() {
+        let settings = ChartViewJson {
+            time_format: "relative-days".into(),
+            view_mode: "stacked".into(),
+            grid_enabled: false,
+            sample_markers: true,
+            snap_to_samples: false,
+            y_auto_fit: false,
+            y_axis_viewport_width: 144.0,
+        };
+        let mut view = canscope_app_core::ChartViewState::default();
+
+        settings.apply_to_state(&mut view);
+        assert_eq!(view.lanes, canscope_app_core::LaneMode::Split);
+        assert_eq!(
+            view.time_format,
+            canscope_app_core::TimeFormat::RelativeMmSs
+        );
+        assert!(!view.grid_enabled);
+        assert!(view.sample_markers);
+        assert!(!view.snap_to_samples);
+        assert!(!view.y_auto_fit);
+        assert_eq!(view.y_axis_viewport_width, 144.0);
+
+        let mut restored = ChartViewJson::default();
+        restored.update_from_state(&view);
+        assert_eq!(restored, settings);
+    }
 
     #[test]
     fn startup_files_routes_trace_and_dbc_paths() {

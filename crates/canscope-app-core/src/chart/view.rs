@@ -37,6 +37,16 @@ pub struct ChartViewState {
     pub y: YOverride,
     #[serde(default)]
     pub primary_signal: Option<SeriesKey>,
+    #[serde(default = "default_y_axis_viewport_width")]
+    pub y_axis_viewport_width: f32,
+    #[serde(default = "default_true")]
+    pub grid_enabled: bool,
+    #[serde(default)]
+    pub sample_markers: bool,
+    #[serde(default = "default_true")]
+    pub snap_to_samples: bool,
+    #[serde(default = "default_true")]
+    pub y_auto_fit: bool,
     pub time_format: super::TimeFormat,
     #[serde(skip)]
     pub paused: bool,
@@ -55,6 +65,11 @@ impl Default for ChartViewState {
             lanes: LaneMode::Overlay,
             y: YOverride::default(),
             primary_signal: None,
+            y_axis_viewport_width: default_y_axis_viewport_width(),
+            grid_enabled: true,
+            sample_markers: false,
+            snap_to_samples: true,
+            y_auto_fit: true,
             time_format: super::TimeFormat::default(),
             paused: false,
             cursor: None,
@@ -62,6 +77,14 @@ impl Default for ChartViewState {
             revision: 0,
         }
     }
+}
+
+fn default_y_axis_viewport_width() -> f32 {
+    56.0
+}
+
+fn default_true() -> bool {
+    true
 }
 
 impl ChartViewState {
@@ -303,6 +326,11 @@ mod tests {
             is_extended: false,
             signal_name: "test".into(),
         });
+        view.grid_enabled = false;
+        view.sample_markers = true;
+        view.snap_to_samples = false;
+        view.y_auto_fit = false;
+        view.y_axis_viewport_width = 120.0;
         let json = serde_json::to_string(&view).unwrap();
         let restored: ChartViewState = serde_json::from_str(&json).unwrap();
         assert!(!restored.paused);
@@ -311,13 +339,26 @@ mod tests {
         assert_eq!(restored.revision, 0);
         assert_eq!(restored.primary_signal, view.primary_signal);
         assert_eq!(restored.x, view.x);
+        assert_eq!(restored.grid_enabled, view.grid_enabled);
+        assert_eq!(restored.sample_markers, view.sample_markers);
+        assert_eq!(restored.snap_to_samples, view.snap_to_samples);
+        assert_eq!(restored.y_auto_fit, view.y_auto_fit);
+        assert_eq!(restored.y_axis_viewport_width, view.y_axis_viewport_width);
 
         let mut legacy_json = serde_json::to_value(view).unwrap();
-        legacy_json
-            .as_object_mut()
-            .unwrap()
-            .remove("primary_signal");
+        let legacy_object = legacy_json.as_object_mut().unwrap();
+        legacy_object.remove("primary_signal");
+        legacy_object.remove("grid_enabled");
+        legacy_object.remove("sample_markers");
+        legacy_object.remove("snap_to_samples");
+        legacy_object.remove("y_auto_fit");
+        legacy_object.remove("y_axis_viewport_width");
         let legacy: ChartViewState = serde_json::from_value(legacy_json).unwrap();
         assert_eq!(legacy.primary_signal, None);
+        assert!(legacy.grid_enabled);
+        assert!(!legacy.sample_markers);
+        assert!(legacy.snap_to_samples);
+        assert!(legacy.y_auto_fit);
+        assert_eq!(legacy.y_axis_viewport_width, 56.0);
     }
 }

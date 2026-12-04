@@ -187,7 +187,12 @@ impl ChartDataClient {
             return Ok(Arc::clone(self.scene.as_ref().unwrap()));
         }
 
-        let lanes = build_lanes(view, &visible_keys, &self.query_series);
+        let lanes = build_lanes(
+            view,
+            &visible_keys,
+            &self.query_series,
+            self.scene.as_deref(),
+        );
         if scene_mapping_changed {
             self.next_revision = self.next_revision.saturating_add(1);
         }
@@ -387,6 +392,7 @@ fn build_lanes(
     view: &ChartViewState,
     visible_keys: &[SeriesKey],
     query_series: &[SeriesScene],
+    previous_scene: Option<&ChartScene>,
 ) -> Vec<crate::chart::scene::LaneScene> {
     let mut series: Vec<_> = query_series
         .iter()
@@ -397,6 +403,21 @@ fn build_lanes(
                 .0
                 .get(&series.key)
                 .copied()
+                .or_else(|| {
+                    (!view.y_auto_fit)
+                        .then(|| {
+                            previous_scene
+                                .and_then(|scene| {
+                                    scene
+                                        .lanes
+                                        .iter()
+                                        .flat_map(|lane| &lane.series)
+                                        .find(|previous| previous.key == series.key)
+                                })
+                                .map(|previous| previous.y_range)
+                        })
+                        .flatten()
+                })
                 .unwrap_or(series.auto_y_range);
             series
         })
@@ -504,6 +525,47 @@ mod tests {
     fn client() -> (ChartDataClient, SeriesKey) {
         let (client, mut keys) = client_with_count(1);
         (client, keys.pop().unwrap())
+    }
+
+    #[test]
+    fn disabled_y_auto_fit_keeps_the_previous_visible_range() {
+        let (_, key) = client();
+        let series = SeriesScene {
+            key: key.clone(),
+            color: [255, 0, 0, 255],
+            auto_y_range: (0.0, 10.0),
+            y_range: (0.0, 10.0),
+            lod: Vec::new().into(),
+            raw: Vec::new().into(),
+        };
+        let previous_scene = ChartScene {
+            x_range: (0.0, 1000.0),
+            plot_size: (400.0, 200.0),
+            lanes: vec![crate::chart::scene::LaneScene {
+                key: key.clone(),
+                y_range: (-2.0, 4.0),
+                series: vec![SeriesScene {
+                    y_range: (-2.0, 4.0),
+                    ..series.clone()
+                }],
+            }],
+            revision: 1,
+            layout_revision: 1,
+        };
+
+        let mut view = ChartViewState::default();
+        view.y_auto_fit = false;
+        let lanes = build_lanes(
+            &view,
+            &[key.clone()],
+            &[series.clone()],
+            Some(&previous_scene),
+        );
+        assert_eq!(lanes[0].y_range, (-2.0, 4.0));
+
+        view.y_auto_fit = true;
+        let lanes = build_lanes(&view, &[key], &[series], Some(&previous_scene));
+        assert_eq!(lanes[0].y_range, (0.0, 10.0));
     }
 
     #[test]

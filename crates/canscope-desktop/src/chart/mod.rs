@@ -38,6 +38,13 @@ pub fn render(
     render_toolbar(ui, toolbar_rect, state, panel_id, latest);
 
     let plot_height = (rect.height() - toolbar_height - 24.0).max(80.0);
+    let axis_width = state
+        .chart
+        .as_ref()
+        .map_or(layout::Y_AXIS_WIDTH, |chart| {
+            chart.view.y_axis_viewport_width
+        })
+        .clamp(40.0, 160.0);
     let area = (
         rect.left(),
         rect.top() + toolbar_height,
@@ -45,8 +52,8 @@ pub fn render(
         plot_height,
     );
     let initial_plot = Rect::from_min_size(
-        egui::pos2(area.0 + layout::Y_AXIS_WIDTH, area.1),
-        egui::vec2((area.2 - layout::Y_AXIS_WIDTH).max(1.0), area.3),
+        egui::pos2(area.0 + axis_width, area.1),
+        egui::vec2((area.2 - axis_width).max(1.0), area.3),
     );
     let plot_response = ui.interact(
         initial_plot,
@@ -69,10 +76,22 @@ pub fn render(
         .ctx()
         .data(|data| data.get_temp::<f32>(scroll_id))
         .unwrap_or_default();
-    let mut lane_layout = layout::compute_lanes(area, &ordered_visible, view.lanes, saved_scroll);
+    let mut lane_layout = layout::compute_lanes_with_axis_width(
+        area,
+        &ordered_visible,
+        view.lanes,
+        saved_scroll,
+        view.y_axis_viewport_width,
+    );
     let scroll_offset = handle_lane_scrollbar(ui, panel_id, &lane_layout);
     if scroll_offset != lane_layout.scroll_offset {
-        lane_layout = layout::compute_lanes(area, &ordered_visible, view.lanes, scroll_offset);
+        lane_layout = layout::compute_lanes_with_axis_width(
+            area,
+            &ordered_visible,
+            view.lanes,
+            scroll_offset,
+            view.y_axis_viewport_width,
+        );
     }
     ui.ctx()
         .data_mut(|data| data.insert_temp(scroll_id, lane_layout.scroll_offset));
@@ -105,7 +124,13 @@ pub fn render(
     };
 
     let y_axes = create_y_axis_interactions(ui, panel_id, &lane_layout, &scene);
-    let snap_key = cursor_snap_key(&plot_response, view.lanes, &lane_layout, &scene).cloned();
+    let snap_key = chart_snap_key(
+        view.snap_to_samples,
+        &plot_response,
+        view.lanes,
+        &lane_layout,
+        &scene,
+    );
     let measurement_dragging = handle_measurement_input(MeasurementInputContext {
         ui,
         state,
@@ -170,7 +195,13 @@ pub fn render(
         egui::Stroke::new(1.0, BORDER),
         egui::StrokeKind::Inside,
     );
-    layout::draw_x_grid(ui, plot_rect, scene.x_range, view.time_format);
+    layout::draw_x_grid(
+        ui,
+        plot_rect,
+        scene.x_range,
+        view.time_format,
+        view.grid_enabled,
+    );
     let plot_painter = ui.painter().with_clip_rect(plot_rect);
 
     let mut lod_instances = Vec::new();
@@ -186,6 +217,7 @@ pub fn render(
             plot_rect,
             lane_axis_viewport(&lane_layout),
             lane_scene.y_range,
+            view.grid_enabled,
         );
         let lane_painter = plot_painter.with_clip_rect(lane_plot);
         for series in &lane_scene.series {
@@ -217,7 +249,9 @@ pub fn render(
             }
             for raw in series.raw.iter() {
                 let mut previous: Option<egui::Pos2> = None;
-                for (x_ms, value) in raw {
+                let marker_stride =
+                    ((raw.len() as f32 / lane_plot.width().max(1.0)).ceil() as usize).max(1);
+                for (index, (x_ms, value)) in raw.iter().enumerate() {
                     let point = egui::pos2(
                         layout::map_x(*x_ms, scene.x_range, plot_rect.left(), plot_rect.width()),
                         layout::map_y(
@@ -238,6 +272,19 @@ pub fn render(
                                     series.color[2],
                                     series.color[3],
                                 ),
+                            ),
+                        );
+                    }
+                    if view.sample_markers && (index % marker_stride == 0 || index + 1 == raw.len())
+                    {
+                        lane_painter.circle_filled(
+                            point,
+                            2.5,
+                            Color32::from_rgba_unmultiplied(
+                                series.color[0],
+                                series.color[1],
+                                series.color[2],
+                                series.color[3],
                             ),
                         );
                     }
@@ -384,6 +431,44 @@ fn render_toolbar(ui: &mut Ui, rect: Rect, state: &mut AppState, panel_id: Panel
                 LaneMode::Overlay => LaneMode::Split,
                 LaneMode::Split => LaneMode::Overlay,
             },
+        });
+    }
+
+    let display_rect = Rect::from_min_size(
+        Pos2::new(rect.left() + 310.0, button_y),
+        egui::vec2(56.0, 24.0),
+    );
+    let mut display_options = (
+        view.grid_enabled,
+        view.sample_markers,
+        view.snap_to_samples,
+        view.y_auto_fit,
+        view.y_axis_viewport_width,
+    );
+    let mut display_options_changed = false;
+    ui.scope_builder(egui::UiBuilder::new().max_rect(display_rect), |ui| {
+        ui.menu_button("显示", |ui| {
+            display_options_changed |= ui.checkbox(&mut display_options.0, "显示网格").changed();
+            display_options_changed |= ui.checkbox(&mut display_options.1, "显示采样点").changed();
+            display_options_changed |= ui
+                .checkbox(&mut display_options.2, "吸附到采样点")
+                .changed();
+            display_options_changed |= ui
+                .checkbox(&mut display_options.3, "Y 轴自动适配")
+                .changed();
+            display_options_changed |= ui
+                .add(egui::Slider::new(&mut display_options.4, 40.0..=160.0).text("Y 轴宽度"))
+                .changed();
+        });
+    });
+    if display_options_changed {
+        state.apply(Command::SetChartDisplayOptions {
+            panel: panel_id,
+            grid_enabled: display_options.0,
+            sample_markers: display_options.1,
+            snap_to_samples: display_options.2,
+            y_auto_fit: display_options.3,
+            y_axis_viewport_width: display_options.4,
         });
     }
 }
@@ -651,6 +736,18 @@ fn cursor_snap_key<'a>(
             .and_then(|lane| scene_lane_for(scene, &lane.key).map(|scene_lane| &scene_lane.key));
     }
     scene.lanes.first().map(|lane| &lane.key)
+}
+
+fn chart_snap_key(
+    enabled: bool,
+    response: &egui::Response,
+    mode: LaneMode,
+    lane_layout: &layout::LaneLayout,
+    scene: &ChartScene,
+) -> Option<SeriesKey> {
+    enabled
+        .then(|| cursor_snap_key(response, mode, lane_layout, scene).cloned())
+        .flatten()
 }
 
 fn lane_y_ndc(lane_top: f32, lane_height: f32, value_fraction: f32) -> f32 {
@@ -1718,6 +1815,25 @@ mod tests {
         drop(harness);
 
         assert!(state.chart.as_ref().unwrap().view.paused);
+    }
+
+    #[test]
+    fn chart_display_menu_updates_persisted_options() {
+        let (mut state, panel_id) = chart_state();
+        let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(400.0, 32.0));
+        let mut harness = Harness::builder()
+            .allow_missing_glyphs()
+            .with_accessibility_check(false)
+            .build_ui(|ui| render_toolbar(ui, rect, &mut state, panel_id, 120.0));
+
+        harness.get_by_label("显示").click();
+        harness.run();
+        harness.get_by_label("显示网格").click();
+        harness.run();
+        drop(harness);
+
+        assert!(!state.chart.as_ref().unwrap().view.grid_enabled);
+        assert!(state.session.project.dirty);
     }
 
     #[test]

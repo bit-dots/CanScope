@@ -140,6 +140,52 @@ impl Default for ChartViewJson {
     }
 }
 
+impl ChartViewJson {
+    pub fn apply_to_state(&self, view: &mut crate::ChartViewState) {
+        view.lanes = if self.view_mode == "stacked" {
+            crate::LaneMode::Split
+        } else {
+            crate::LaneMode::Overlay
+        };
+        view.time_format = match self.time_format.as_str() {
+            "absolute" => crate::TimeFormat::Clock,
+            "relative-days" => crate::TimeFormat::RelativeMmSs,
+            _ => crate::TimeFormat::RelativeSecs,
+        };
+        view.grid_enabled = self.grid_enabled;
+        view.sample_markers = self.sample_markers;
+        view.snap_to_samples = self.snap_to_samples;
+        view.y_auto_fit = self.y_auto_fit;
+        view.y_axis_viewport_width = if self.y_axis_viewport_width.is_finite() {
+            self.y_axis_viewport_width.clamp(40.0, 160.0)
+        } else {
+            Self::default().y_axis_viewport_width
+        };
+        if view.y_auto_fit {
+            view.y.0.clear();
+        }
+    }
+
+    pub fn update_from_state(&mut self, view: &crate::ChartViewState) {
+        self.view_mode = match view.lanes {
+            crate::LaneMode::Overlay => "overlay",
+            crate::LaneMode::Split => "stacked",
+        }
+        .into();
+        self.time_format = match view.time_format {
+            crate::TimeFormat::Clock => "absolute",
+            crate::TimeFormat::RelativeSecs => "relative-seconds",
+            crate::TimeFormat::RelativeMmSs => "relative-days",
+        }
+        .into();
+        self.grid_enabled = view.grid_enabled;
+        self.sample_markers = view.sample_markers;
+        self.snap_to_samples = view.snap_to_samples;
+        self.y_auto_fit = view.y_auto_fit;
+        self.y_axis_viewport_width = view.y_axis_viewport_width;
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ProjectConfig {
