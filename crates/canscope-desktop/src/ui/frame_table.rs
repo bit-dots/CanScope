@@ -35,6 +35,13 @@ struct SourcePageResponse {
     result: Result<FramePage, String>,
 }
 
+#[derive(Clone)]
+struct PausedSourceQuery {
+    filter: FrameFilter,
+    revision: u64,
+    snapshot: Option<Arc<SourceQuerySnapshot>>,
+}
+
 struct SourceQueryWorker {
     requests: SyncSender<SourcePageRequest>,
     responses: Receiver<SourcePageResponse>,
@@ -123,6 +130,7 @@ pub struct FrameTableState {
     source_error: Option<String>,
     table_paused: bool,
     paused_snapshot: Option<FrameLog>,
+    paused_source_query: Option<PausedSourceQuery>,
     paused_highlight_sequences: BTreeSet<u64>,
     clear_confirm_until: Option<f64>,
     search: String,
@@ -152,6 +160,29 @@ pub struct FrameTableState {
 }
 
 impl FrameTableState {
+    fn freeze_source_query(&mut self, current_revision: u64) {
+        let filter = self
+            .source_filter
+            .clone()
+            .filter(|filter| *filter != FrameFilter::default())
+            .unwrap_or_else(|| self.applied_filter.clone());
+        self.paused_source_query = (filter != FrameFilter::default()).then(|| {
+            let revision = if self.source_filter.as_ref() == Some(&filter) {
+                self.source_revision
+            } else {
+                current_revision
+            };
+            let snapshot = (self.source_revision == revision)
+                .then(|| self.source_query_snapshot.clone())
+                .flatten();
+            PausedSourceQuery {
+                filter,
+                revision,
+                snapshot,
+            }
+        });
+    }
+
     fn freeze_highlights(&mut self, now: f64) {
         self.paused_highlight_sequences = self
             .changed_by_sequence
@@ -428,6 +459,21 @@ impl FrameTableState {
     }
 }
 
+fn source_query_for_display(
+    state: &FrameTableState,
+    current_revision: u64,
+) -> Option<PausedSourceQuery> {
+    if state.table_paused {
+        return state.paused_source_query.clone();
+    }
+
+    (state.applied_filter != FrameFilter::default()).then(|| PausedSourceQuery {
+        filter: state.applied_filter.clone(),
+        revision: current_revision,
+        snapshot: None,
+    })
+}
+
 pub fn render(
     ui: &mut Ui,
     state: &mut FrameTableState,
@@ -556,9 +602,11 @@ pub fn render(
             state.table_paused = !state.table_paused;
             if state.table_paused {
                 state.paused_snapshot = Some(log.clone());
+                state.freeze_source_query(revision);
                 state.freeze_highlights(now);
             } else {
                 state.paused_snapshot = None;
+                state.paused_source_query = None;
                 state.paused_highlight_sequences.clear();
             }
         }
@@ -574,6 +622,7 @@ pub fn render(
             if state.clear_confirm_until.take().is_some() {
                 state.clear_requested = true;
                 state.paused_snapshot = None;
+                state.paused_source_query = None;
                 state.table_paused = false;
                 state.paused_highlight_sequences.clear();
                 state.selected_indices.clear();
@@ -677,11 +726,18 @@ pub fn render(
         ui.ctx()
             .request_repaint_after(Duration::from_secs_f64(remaining));
     }
-    let active_filter = state.applied_filter.clone();
-    let source_mode = active_filter != FrameFilter::default() && !state.table_paused;
-    if source_mode {
-        state.prepare_source_query(revision, &active_filter);
-        state.load_requested_source_page(ui, session, &active_filter);
+    let source_query = source_query_for_display(state, revision);
+    let source_mode = source_query.is_some();
+    if let Some(source_query) = source_query {
+        if state.source_filter.as_ref() != Some(&source_query.filter)
+            || state.source_revision != source_query.revision
+        {
+            state.prepare_source_query(source_query.revision, &source_query.filter);
+        }
+        if state.source_query_snapshot.is_none() {
+            state.source_query_snapshot = source_query.snapshot;
+        }
+        state.load_requested_source_page(ui, session, &source_query.filter);
     } else {
         let paused_snapshot = state.paused_snapshot.take();
         let display_log = paused_snapshot.as_ref().unwrap_or(log);
@@ -704,6 +760,9 @@ pub fn render(
     } else {
         format!("{} / {}", state.matching_sequences.len(), display_log.len())
     });
+    if source_mode && state.table_paused {
+        ui.small("已冻结当前源过滤结果；筛选变更在继续后生效");
+    }
     if !state.search.trim().is_empty() && !source_mode {
         let current = state.search_result_index.map_or(0, |index| index + 1);
         ui.label(format!("查找 {current}/{}", state.search_matches.len()));
@@ -1627,6 +1686,34 @@ mod tests {
         assert_eq!(state.applied_filter.can_id, "0x100");
         assert!(state.update_debounced_filter(2.21).is_none());
         assert_eq!(state.applied_filter.can_id, "0x200");
+    }
+
+    #[test]
+    fn paused_source_query_keeps_its_filter_and_revision_frozen() {
+        let frozen_filter = FrameFilter {
+            can_id: "0x100".into(),
+            ..FrameFilter::default()
+        };
+        let mut state = FrameTableState::default();
+        state.applied_filter = frozen_filter.clone();
+        state.source_filter = Some(frozen_filter.clone());
+        state.source_revision = 7;
+        state.table_paused = true;
+        state.freeze_source_query(9);
+        state.applied_filter.can_id = "0x200".into();
+
+        let query = source_query_for_display(&state, 10).unwrap();
+        assert_eq!(query.filter, frozen_filter);
+        assert_eq!(query.revision, 7);
+    }
+
+    #[test]
+    fn paused_playback_log_does_not_switch_to_source_mode_after_filter_edit() {
+        let mut state = FrameTableState::default();
+        state.table_paused = true;
+        state.applied_filter.can_id = "0x100".into();
+
+        assert!(source_query_for_display(&state, 1).is_none());
     }
 
     #[test]
