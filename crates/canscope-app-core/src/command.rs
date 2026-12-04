@@ -128,6 +128,14 @@ pub enum Command {
         panel: PanelId,
         mode: LaneMode,
     },
+    SetChartDisplayOptions {
+        panel: PanelId,
+        grid_enabled: bool,
+        sample_markers: bool,
+        snap_to_samples: bool,
+        y_auto_fit: bool,
+        y_axis_viewport_width: f32,
+    },
     SetPrimarySignal {
         panel: PanelId,
         key: SeriesKey,

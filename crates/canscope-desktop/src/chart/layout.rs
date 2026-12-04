@@ -27,17 +27,33 @@ pub struct LaneLayout {
     pub max_scroll: f32,
 }
 
+#[cfg(test)]
 pub fn compute_lanes(
     area: (f32, f32, f32, f32),
     visible: &[SeriesKey],
     mode: LaneMode,
     scroll_offset: f32,
 ) -> LaneLayout {
+    compute_lanes_with_axis_width(area, visible, mode, scroll_offset, Y_AXIS_WIDTH)
+}
+
+pub fn compute_lanes_with_axis_width(
+    area: (f32, f32, f32, f32),
+    visible: &[SeriesKey],
+    mode: LaneMode,
+    scroll_offset: f32,
+    axis_width: f32,
+) -> LaneLayout {
     let (x, y, width, height) = area;
     let width = width.max(0.0);
     let height = height.max(0.0);
-    let plot = (x + Y_AXIS_WIDTH, y, (width - Y_AXIS_WIDTH).max(0.0), height);
-    let y_axis = (x, y, width.min(Y_AXIS_WIDTH), height);
+    let axis_width = if axis_width.is_finite() {
+        axis_width.clamp(40.0, 160.0)
+    } else {
+        Y_AXIS_WIDTH
+    };
+    let plot = (x + axis_width, y, (width - axis_width).max(0.0), height);
+    let y_axis = (x, y, width.min(axis_width), height);
 
     if mode == LaneMode::Overlay {
         return LaneLayout {
@@ -117,15 +133,23 @@ pub fn map_y(value: f64, range: (f64, f64), bottom: f32, height: f32) -> f32 {
     bottom - ((value - range.0) / span * height as f64) as f32
 }
 
-pub fn draw_x_grid(ui: &Ui, plot: Rect, x_range: (f64, f64), time_format: TimeFormat) {
+pub fn draw_x_grid(
+    ui: &Ui,
+    plot: Rect,
+    x_range: (f64, f64),
+    time_format: TimeFormat,
+    grid_enabled: bool,
+) {
     let grid = egui::Stroke::new(1.0, BORDER.gamma_multiply(0.55));
     for index in 0..=5 {
         let fraction = index as f32 / 5.0;
         let x = plot.left() + plot.width() * fraction;
-        ui.painter().line_segment(
-            [egui::pos2(x, plot.top()), egui::pos2(x, plot.bottom())],
-            grid,
-        );
+        if grid_enabled {
+            ui.painter().line_segment(
+                [egui::pos2(x, plot.top()), egui::pos2(x, plot.bottom())],
+                grid,
+            );
+        }
         let seconds = x_range.0 + (x_range.1 - x_range.0) * fraction as f64;
         ui.painter().text(
             egui::pos2(x, plot.bottom() + 4.0),
@@ -144,6 +168,7 @@ pub fn draw_lane_grid(
     plot_viewport: Rect,
     axis_viewport: Rect,
     y_range: (f64, f64),
+    grid_enabled: bool,
 ) {
     let grid = egui::Stroke::new(1.0, BORDER.gamma_multiply(0.55));
     let plot_painter = ui.painter().with_clip_rect(plot_viewport);
@@ -152,10 +177,12 @@ pub fn draw_lane_grid(
     for index in 0..=tick_divisions {
         let fraction = index as f32 / tick_divisions as f32;
         let y = plot.bottom() - plot.height() * fraction;
-        plot_painter.line_segment(
-            [egui::pos2(plot.left(), y), egui::pos2(plot.right(), y)],
-            grid,
-        );
+        if grid_enabled {
+            plot_painter.line_segment(
+                [egui::pos2(plot.left(), y), egui::pos2(plot.right(), y)],
+                grid,
+            );
+        }
         let value = y_range.0 + (y_range.1 - y_range.0) * fraction as f64;
         axis_painter.text(
             egui::pos2(y_axis.right() - 6.0, y),
@@ -202,6 +229,21 @@ mod tests {
         assert_eq!(layout.lanes.len(), 1);
         assert_eq!(layout.lanes[0].key, visible[0]);
         assert_eq!(layout.scroll_offset, 0.0);
+    }
+
+    #[test]
+    fn axis_width_changes_the_plot_viewport() {
+        let visible = keys(1);
+        let layout = compute_lanes_with_axis_width(
+            (10.0, 20.0, 400.0, 180.0),
+            &visible,
+            LaneMode::Overlay,
+            0.0,
+            120.0,
+        );
+
+        assert_eq!(layout.plot, (130.0, 20.0, 280.0, 180.0));
+        assert_eq!(layout.y_axis, (10.0, 20.0, 120.0, 180.0));
     }
 
     #[test]

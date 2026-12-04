@@ -94,9 +94,7 @@ pub fn render(root: &mut Ui, draft: &mut Option<AppSettings>) -> Option<Settings
                     }
                 });
                 ui.collapsing("图表默认值（新工程）", |ui| {
-                    ui.label(
-                        "时间格式与布局会应用于新工程；其余显示选项目前仅保存，尚未接入绘制。",
-                    );
+                    ui.label("这些显示默认值会应用于新工程，也可在图表工具栏中单独调整。");
                     ui.horizontal(|ui| {
                         ui.label("时间格式");
                         egui::ComboBox::from_id_salt("settings-chart-time-format")
