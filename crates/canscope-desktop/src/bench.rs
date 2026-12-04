@@ -408,11 +408,11 @@ mod tests {
         let row_storage_mb =
             std::mem::size_of::<(u64, FrameRow)>() as f64 * 200_000.0 / (1024.0 * 1024.0);
         println!(
-            "FrameLog pause clone at 200k rows: p95={p95:.3}ms, inline row storage={row_storage_mb:.1}MiB (excluding String allocations)"
+            "FrameLog shallow pause snapshot clone at 200k rows: p95={p95:.3}ms, inline row storage={row_storage_mb:.1}MiB (excluding String allocations)"
         );
         assert!(
             p95 < 1000.0 / 55.0,
-            "FrameLog pause snapshot clone p95 {p95:.3}ms exceeds the 55fps budget"
+            "FrameLog shallow pause snapshot clone p95 {p95:.3}ms exceeds the 55fps budget"
         );
     }
 }
