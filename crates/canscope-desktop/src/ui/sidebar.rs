@@ -106,6 +106,15 @@ pub fn render(
                         .is_some_and(|chart| chart.visible.contains(&signal.key));
                     let mut checked = visible;
                     ui.horizontal(|ui| {
+                        let color = egui::Color32::from_rgba_unmultiplied(
+                            signal.color[0],
+                            signal.color[1],
+                            signal.color[2],
+                            signal.color[3],
+                        );
+                        let dot_size = egui::vec2(8.0, 8.0);
+                        let (dot_rect, _) = ui.allocate_exact_size(dot_size, egui::Sense::hover());
+                        ui.painter().circle_filled(dot_rect.center(), 3.5, color);
                         let response = ui.checkbox(&mut checked, &signal.name);
                         if response.changed() {
                             state.apply(Command::ToggleSignalVisible(signal.key.clone()));

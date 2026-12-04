@@ -1,7 +1,9 @@
 use egui::{CornerRadius, Response, Ui, WidgetText};
 use egui_lucide::{Lucide, LucideIcon};
 
-use crate::theme::{ACCENT, BG_SECONDARY, BG_TERTIARY, ERROR, FOCUS_RING, TEXT_PRIMARY};
+use crate::theme::{
+    ACCENT, ACCENT_HOVER, BG_SECONDARY, BG_TERTIARY, ERROR, FOCUS_RING, TEXT_PRIMARY,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[allow(dead_code)]
@@ -10,6 +12,7 @@ pub enum ButtonVariant {
     Default,
     Accent,
     Icon,
+    Toggle,
     Danger,
 }
 
@@ -26,6 +29,10 @@ pub fn button(ui: &mut Ui, text: impl Into<WidgetText>, variant: ButtonVariant) 
             .sense(egui::Sense::click()),
         ButtonVariant::Default => button.fill(BG_TERTIARY).stroke(egui::Stroke::NONE),
         ButtonVariant::Accent => button.fill(ACCENT).stroke(egui::Stroke::NONE),
+        ButtonVariant::Toggle => button
+            .fill(ACCENT)
+            .stroke(egui::Stroke::new(1.0, ACCENT_HOVER))
+            .sense(egui::Sense::click()),
         ButtonVariant::Icon => button
             .fill(BG_SECONDARY)
             .stroke(egui::Stroke::NONE)
@@ -62,6 +69,8 @@ pub fn render_gallery(ui: &mut Ui) {
         button(ui, "Muted", ButtonVariant::Muted);
         button(ui, "Default", ButtonVariant::Default);
         button(ui, "Accent", ButtonVariant::Accent);
+        button(ui, "Toggle", ButtonVariant::Toggle);
+        button(ui, "Icon", ButtonVariant::Icon);
         button(ui, "Danger", ButtonVariant::Danger);
         if ui.add(icon(Lucide::X, 16.0)).clicked() {}
     });
@@ -134,6 +143,8 @@ mod tests {
                 "○",
                 "▾",
                 "▸",
+                "↑",
+                "↓",
             ] {
                 if source.contains(forbidden) {
                     offenders.push(format!("{}: {}", path.display(), forbidden));

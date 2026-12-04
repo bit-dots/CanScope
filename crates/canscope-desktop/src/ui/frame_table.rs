@@ -1050,7 +1050,7 @@ pub fn render(
                                 let label = if signals.is_empty() {
                                     "无".to_string()
                                 } else if expanded {
-                                    format!("展开 {} 信号", signals.len())
+                                    format!("收起 {} 信号", signals.len())
                                 } else {
                                     let summary = signals
                                         .iter()
@@ -1063,7 +1063,7 @@ pub fn render(
                                         })
                                         .collect::<Vec<_>>()
                                         .join(" ");
-                                    format!("收起 {summary}")
+                                    format!("展开 {summary}")
                                 };
                                 let response = ui.add_sized(
                                     egui::vec2(width, ROW_HEIGHT),
