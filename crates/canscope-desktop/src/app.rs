@@ -1,6 +1,7 @@
 use canscope_app_core::{
-    AppState, ChartWindowState, Command, DbcCommand, Event, PanelKind, PlaybackCommand,
-    UI_LAYOUT_VERSION, UiLayout,
+    AppState, ChartSignalJson, ChartWindowState, Command, DbcCommand, Event, FilterConfigJson,
+    PanelKind, PanelLayoutJson, PlaybackCommand, TimeFormat, UI_LAYOUT_VERSION, UiLayout,
+    UiLayoutJson,
 };
 use eframe::{App, CreationContext, Frame};
 use std::sync::Arc;
@@ -65,6 +66,9 @@ pub struct CanScopeApp {
     file_dialog_receiver: Receiver<Result<Vec<PathBuf>, String>>,
     dbc_file_dialog_sender: Sender<Vec<PathBuf>>,
     dbc_file_dialog_receiver: Receiver<Vec<PathBuf>>,
+    project_save_dialog_sender: Sender<Option<PathBuf>>,
+    project_save_dialog_receiver: Receiver<Option<PathBuf>>,
+    project_error: Option<String>,
 }
 
 impl CanScopeApp {
@@ -191,6 +195,7 @@ impl CanScopeApp {
             .target_format;
         let (file_dialog_sender, file_dialog_receiver) = std::sync::mpsc::channel();
         let (dbc_file_dialog_sender, dbc_file_dialog_receiver) = std::sync::mpsc::channel();
+        let (project_save_dialog_sender, project_save_dialog_receiver) = std::sync::mpsc::channel();
         let available_signal_groups = collect_available_signal_groups(&session);
         let available_signals_revision = session.dbc_revision();
         Self {
@@ -213,6 +218,9 @@ impl CanScopeApp {
             file_dialog_receiver,
             dbc_file_dialog_sender,
             dbc_file_dialog_receiver,
+            project_save_dialog_sender,
+            project_save_dialog_receiver,
+            project_error: None,
         }
     }
 }
@@ -221,6 +229,7 @@ impl App for CanScopeApp {
     fn ui(&mut self, root: &mut egui::Ui, frame: &mut Frame) {
         self.poll_file_dialog_results();
         self.poll_dbc_file_dialog_results();
+        self.poll_project_save_dialog_result();
         if let Some(bench) = &self.bench
             && bench.complete()
         {
@@ -329,6 +338,19 @@ impl App for CanScopeApp {
             latest,
             self.target_format,
         ));
+        if let Some(error) = &self.project_error {
+            let mut close = false;
+            egui::Window::new("工程操作失败")
+                .collapsible(false)
+                .resizable(false)
+                .show(root.ctx(), |ui| {
+                    ui.label(error);
+                    close = ui.button("关闭").clicked();
+                });
+            if close {
+                self.project_error = None;
+            }
+        }
         if self.frame_table_state.clear_requested {
             self.session.clear_frame_log();
             self.frame_table_state.clear_requested = false;
@@ -360,6 +382,158 @@ impl App for CanScopeApp {
 }
 
 impl CanScopeApp {
+    fn open_project_save_dialog(&self) {
+        let sender = self.project_save_dialog_sender.clone();
+        let ctx = self.egui_ctx.clone();
+        let project_name = self.state.session.project.config.name.clone();
+        std::thread::spawn(move || {
+            let path = rfd::FileDialog::new()
+                .add_filter("CanScope project", &["canscope"])
+                .set_file_name(format!("{project_name}.canscope"))
+                .save_file();
+            if sender.send(path).is_err() {
+                tracing::debug!("project save dialog result receiver closed");
+            }
+            ctx.request_repaint();
+        });
+    }
+
+    fn poll_project_save_dialog_result(&mut self) {
+        loop {
+            match self.project_save_dialog_receiver.try_recv() {
+                Ok(Some(path)) => self.save_project_to(path),
+                Ok(None) => {}
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    tracing::error!("project save dialog channel disconnected");
+                    break;
+                }
+            }
+        }
+    }
+
+    fn save_project(&mut self, save_as: bool) {
+        if !save_as && let Some(path) = self.state.session.project.path.clone() {
+            self.save_project_to(path);
+        } else {
+            self.open_project_save_dialog();
+        }
+    }
+
+    fn save_project_to(&mut self, path: PathBuf) {
+        let path = with_project_extension(path);
+        let name = path
+            .file_stem()
+            .map(|stem| stem.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "未命名工程".into());
+        let now = config::current_timestamp();
+        let mut project = self.state.session.project.config.clone();
+        project.merge_runtime_owned_fields_from(self.session.project_config());
+        project.name = name;
+        if project.created_at.is_empty() {
+            project.created_at.clone_from(&now);
+        }
+        project.modified_at = now;
+        project.last_position = self
+            .session
+            .snapshot()
+            .playback
+            .current_time
+            .unwrap_or_default();
+        project.filters = FilterConfigJson {
+            can_id: self.frame_table_state.filter.can_id.clone(),
+            time_start: self
+                .frame_table_state
+                .filter
+                .time_start
+                .map_or_else(String::new, |time| time.to_string()),
+            time_end: self
+                .frame_table_state
+                .filter
+                .time_end
+                .map_or_else(String::new, |time| time.to_string()),
+        };
+        project.chart_signals = self.state.chart.as_ref().map_or_else(Vec::new, |chart| {
+            chart
+                .signals
+                .iter()
+                .map(|signal| ChartSignalJson {
+                    bus_id: signal.key.bus_id,
+                    can_id: signal.key.can_id,
+                    is_extended: signal.key.is_extended,
+                    signal_name: signal.key.signal_name.to_string(),
+                    unit: signal.unit.clone(),
+                    visible: chart.visible.contains(&signal.key),
+                    ..ChartSignalJson::default()
+                })
+                .collect()
+        });
+        let mut chart_view = project
+            .chart_view
+            .clone()
+            .unwrap_or_else(|| self.state.settings.chart.clone());
+        if let Some(chart) = &self.state.chart {
+            chart_view.view_mode = match chart.view.lanes {
+                canscope_app_core::LaneMode::Overlay => "overlay",
+                canscope_app_core::LaneMode::Split => "stacked",
+            }
+            .into();
+            chart_view.time_format = match chart.view.time_format {
+                TimeFormat::Clock => "absolute",
+                TimeFormat::RelativeSecs | TimeFormat::RelativeMmSs => "relative-seconds",
+            }
+            .into();
+        }
+        project.chart_view = Some(chart_view);
+        project.ui_layout = UiLayoutJson {
+            panel_width: f64::from(self.state.ui.sidebar_width),
+            chart_height: self
+                .state
+                .panels
+                .iter()
+                .find(|panel| panel.kind == PanelKind::Chart)
+                .map_or(200.0, |panel| f64::from(panel.rect.height)),
+            panels: self
+                .state
+                .panels
+                .iter()
+                .map(|panel| PanelLayoutJson {
+                    id: panel.id.0.to_string(),
+                    visible: panel.visible,
+                    minimized: panel.minimized,
+                    x: f64::from(panel.rect.x),
+                    y: f64::from(panel.rect.y),
+                    width: f64::from(panel.rect.width),
+                    height: f64::from(panel.rect.height),
+                    z_index: panel.z.max(0) as u32,
+                })
+                .collect(),
+        };
+
+        match config::save_project(&path, &project) {
+            Ok(()) => {
+                self.session.mark_project_saved(path.clone(), project);
+                self.state.apply(Command::SetSessionSnapshot(Box::new(
+                    self.session.snapshot(),
+                )));
+                self.project_error = match config::record_recent_project(
+                    &path,
+                    &self.state.session.project.config.name,
+                ) {
+                    Ok(_) => None,
+                    Err(error) => {
+                        tracing::error!(error = %error, "failed to update recent projects");
+                        Some(format!("工程已保存，但更新最近工程列表失败：{error}"))
+                    }
+                };
+            }
+            Err(error) => {
+                tracing::error!(error = %error, "failed to save project");
+                self.project_error = Some(error.to_string());
+            }
+        }
+    }
+
     fn open_trace_file_dialog(&self) {
         let sender = self.file_dialog_sender.clone();
         let ctx = self.egui_ctx.clone();
@@ -568,6 +742,8 @@ impl CanScopeApp {
                     self.session
                         .update_project_editor_fields(&self.state.session.project.config);
                 }
+                Event::SaveProjectRequested => self.save_project(false),
+                Event::SaveProjectAsRequested => self.save_project(true),
                 _ => {}
             }
         }
@@ -603,6 +779,17 @@ fn collect_trace_files(folder: PathBuf) -> Result<Vec<PathBuf>, String> {
     }
     files.sort();
     Ok(files)
+}
+
+fn with_project_extension(path: PathBuf) -> PathBuf {
+    if path
+        .extension()
+        .is_some_and(|extension| extension == "canscope")
+    {
+        path
+    } else {
+        path.with_extension("canscope")
+    }
 }
 
 fn collect_available_signal_groups(
@@ -667,6 +854,18 @@ mod tests {
         ]);
         assert_eq!(files.traces, vec![PathBuf::from("trace.ASC")]);
         assert_eq!(files.dbcs, vec![PathBuf::from("signals.dbc")]);
+    }
+
+    #[test]
+    fn project_save_path_gets_canscope_extension() {
+        assert_eq!(
+            with_project_extension(PathBuf::from("/tmp/sample")),
+            PathBuf::from("/tmp/sample.canscope")
+        );
+        assert_eq!(
+            with_project_extension(PathBuf::from("/tmp/sample.canscope")),
+            PathBuf::from("/tmp/sample.canscope")
+        );
     }
 
     #[test]

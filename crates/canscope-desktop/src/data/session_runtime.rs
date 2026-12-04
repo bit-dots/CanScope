@@ -500,6 +500,13 @@ impl SessionRuntime {
         self.driver.update_project_editor_fields(project);
     }
 
+    pub fn mark_project_saved(&mut self, path: std::path::PathBuf, project: ProjectConfig) {
+        self.driver.session.project.config = project;
+        self.driver.session.project.path = Some(path);
+        self.driver.session.project.dirty = false;
+        self.driver.session.revision = self.driver.session.revision.saturating_add(1);
+    }
+
     pub fn latest_timestamp(&self) -> Option<f64> {
         self.driver.session.playback.current_time
     }
@@ -716,6 +723,23 @@ mod tests {
             time_origin: 0.0,
             start_time: None,
         }
+    }
+
+    #[test]
+    fn marking_project_saved_persists_path_and_clears_dirty_state() {
+        let mut runtime = SessionRuntime::default();
+        let path = PathBuf::from("/tmp/session.canscope");
+        let project = ProjectConfig {
+            name: "session".into(),
+            ..ProjectConfig::default()
+        };
+
+        runtime.mark_project_saved(path.clone(), project.clone());
+
+        let snapshot = runtime.snapshot();
+        assert_eq!(snapshot.project.path, Some(path));
+        assert_eq!(snapshot.project.config, project);
+        assert!(!snapshot.project.dirty);
     }
 
     #[test]

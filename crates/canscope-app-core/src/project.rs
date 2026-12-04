@@ -187,7 +187,7 @@ impl Default for ProjectConfig {
 }
 
 impl ProjectConfig {
-    pub(crate) fn merge_runtime_owned_fields_from(&mut self, runtime: &Self) {
+    pub fn merge_runtime_owned_fields_from(&mut self, runtime: &Self) {
         self.can_log_path.clone_from(&runtime.can_log_path);
         self.dbc_bindings.clone_from(&runtime.dbc_bindings);
         self.dbc_conflict_policy = runtime.dbc_conflict_policy;
@@ -200,7 +200,7 @@ impl ProjectConfig {
         self.playlist.clone_from(&runtime.playlist);
     }
 
-    pub(crate) fn merge_editor_owned_fields_from(&mut self, editor: &Self) {
+    pub fn merge_editor_owned_fields_from(&mut self, editor: &Self) {
         self.name.clone_from(&editor.name);
         self.filters.clone_from(&editor.filters);
         self.chart_signals.clone_from(&editor.chart_signals);
