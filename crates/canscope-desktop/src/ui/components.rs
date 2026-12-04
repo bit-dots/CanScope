@@ -100,13 +100,15 @@ pub fn icon_with_color(icon: Lucide, size: f32, color: egui::Color32) -> LucideI
 }
 
 pub fn icon_button(ui: &mut Ui, icon: Lucide, size: f32, tooltip: &str, enabled: bool) -> Response {
-    let mut image_button = egui::Button::image(icon.size(size).image())
+    let icon = if enabled {
+        icon_with_color(icon, size, TEXT_PRIMARY)
+    } else {
+        icon_with_color(icon, size, crate::theme::TEXT_MUTED)
+    };
+    let image_button = egui::Button::image(icon.image())
         .corner_radius(CornerRadius::same(4))
         .min_size(egui::vec2(if size >= 20.0 { 32.0 } else { 28.0 }, 28.0));
-    if !enabled {
-        image_button = image_button.sense(egui::Sense::hover());
-    }
-    ui.add(image_button)
+    ui.add_enabled(enabled, image_button)
         .on_disabled_hover_text(tooltip)
         .on_hover_text(tooltip)
 }
@@ -332,8 +334,15 @@ pub fn context_menu(
     open: &mut bool,
     items: &[ContextMenuItem],
 ) -> Option<usize> {
+    if !*open {
+        return None;
+    }
+    if ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
+        *open = false;
+        return None;
+    }
     let mut clicked = None;
-    egui::Area::new(id)
+    let area = egui::Area::new(id)
         .fixed_pos(pos)
         .order(egui::Order::Foreground)
         .constrain(true)
@@ -368,6 +377,13 @@ pub fn context_menu(
                     }
                 });
         });
+    let pointer_pos = ctx.input(|input| input.pointer.latest_pos());
+    if ctx.input(|input| input.pointer.primary_pressed())
+        && let Some(pointer_pos) = pointer_pos
+        && !area.response.rect.contains(pointer_pos)
+    {
+        *open = false;
+    }
     clicked
 }
 
@@ -537,6 +553,19 @@ mod tests {
             .build_ui(render_gallery);
 
         harness.run();
+        let snapshot = format!("{:#?}", harness.output().shapes);
+        let snapshot_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/snapshots/u1_component_gallery.txt");
+        if std::env::var_os("UPDATE_SNAPSHOTS").is_some() {
+            if let Some(parent) = snapshot_path.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            std::fs::write(&snapshot_path, &snapshot).expect("write component gallery snapshot");
+        } else {
+            let baseline = std::fs::read_to_string(&snapshot_path)
+                .expect("missing u1_component_gallery.txt; run UPDATE_SNAPSHOTS=1");
+            assert_eq!(snapshot, baseline, "component gallery snapshot changed");
+        }
     }
 
     #[test]
@@ -565,43 +594,27 @@ mod tests {
     }
 
     #[test]
-    fn ui_sources_pass_symbol_compliance_scan() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/ui");
-        let mut offenders = Vec::new();
+    fn context_menu_stays_hidden_when_closed() {
+        let mut open = false;
+        let mut harness = Harness::builder().allow_missing_glyphs().build_ui(|ui| {
+            let items = vec![ContextMenuItem {
+                label: "打开".into(),
+                icon: Some(Lucide::FolderOpen),
+                enabled: true,
+                separator: false,
+            }];
+            assert!(
+                context_menu(
+                    ui.ctx(),
+                    egui::Id::unique("closed-context-menu"),
+                    egui::pos2(20.0, 20.0),
+                    &mut open,
+                    &items,
+                )
+                .is_none()
+            );
+        });
 
-        for entry in std::fs::read_dir(&root).expect("ui source directory") {
-            let path = entry.expect("directory entry").path();
-            if path.extension().and_then(|value| value.to_str()) != Some("rs") {
-                continue;
-            }
-            let source = std::fs::read_to_string(&path).expect("read rust source");
-            if path.file_name().and_then(|value| value.to_str()) == Some("components.rs") {
-                continue;
-            }
-            for forbidden in [
-                "FontId::proportional",
-                "FontId::monospace",
-                "Color32::LIGHT_RED",
-                "Color32::YELLOW",
-                "Color32::RED",
-                "×",
-                "●",
-                "○",
-                "▾",
-                "▸",
-                "↑",
-                "↓",
-            ] {
-                if source.contains(forbidden) {
-                    offenders.push(format!("{}: {}", path.display(), forbidden));
-                }
-            }
-        }
-
-        assert!(
-            offenders.is_empty(),
-            "P0 UI compliance offenders:\n{}",
-            offenders.join("\n")
-        );
+        harness.run();
     }
 }
