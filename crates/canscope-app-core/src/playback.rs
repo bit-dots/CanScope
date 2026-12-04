@@ -13,7 +13,7 @@ use canscope_playback::{
 use thiserror::Error;
 
 use crate::{
-    DbcConflictPolicy, DbcRegistryError, FrameFilter, FramePage, FrameRow, LoadState,
+    DbcBinding, DbcConflictPolicy, DbcRegistryError, FrameFilter, FramePage, FrameRow, LoadState,
     PlaybackSnapshot, PlaybackStatus, ProjectConfig, SessionState, SourceChannelMapping,
     matches_frame_filter, parse_can_id,
     source::{AscSource, FrameSource},
@@ -258,20 +258,24 @@ impl PlaybackDriver {
     }
 
     pub fn import_dbc(&mut self, path: impl AsRef<Path>) -> Result<(), PlaybackDriverError> {
+        self.ensure_playlist_stopped()?;
         self.session.dbc.import(path)?;
         if let Some(engine) = &mut self.session.engine {
             engine.set_dbcs(self.session.dbc.merged_dbcs())?;
         }
+        self.sync_dbc_project_config();
         self.session.revision = self.session.revision.saturating_add(1);
         self.bump_source_query_revision();
         Ok(())
     }
 
     pub fn remove_dbc(&mut self, path: impl AsRef<Path>) -> Result<(), PlaybackDriverError> {
+        self.ensure_playlist_stopped()?;
         self.session.dbc.remove(path);
         if let Some(engine) = &mut self.session.engine {
             engine.set_dbcs(self.session.dbc.merged_dbcs())?;
         }
+        self.sync_dbc_project_config();
         self.session.revision = self.session.revision.saturating_add(1);
         self.bump_source_query_revision();
         Ok(())
@@ -283,22 +287,26 @@ impl PlaybackDriver {
         enabled: bool,
         paths: Vec<std::path::PathBuf>,
     ) -> Result<(), PlaybackDriverError> {
+        self.ensure_playlist_stopped()?;
         self.session
             .dbc
             .set_channel_bindings(bus_id, enabled, paths)?;
         if let Some(engine) = &mut self.session.engine {
             engine.set_dbcs(self.session.dbc.merged_dbcs())?;
         }
+        self.sync_dbc_project_config();
         self.session.revision = self.session.revision.saturating_add(1);
         self.bump_source_query_revision();
         Ok(())
     }
 
     pub fn remove_channel(&mut self, bus_id: u8) -> Result<(), PlaybackDriverError> {
+        self.ensure_playlist_stopped()?;
         self.session.dbc.remove_channel(bus_id)?;
         if let Some(engine) = &mut self.session.engine {
             engine.set_dbcs(self.session.dbc.merged_dbcs())?;
         }
+        self.sync_dbc_project_config();
         self.session.revision = self.session.revision.saturating_add(1);
         self.bump_source_query_revision();
         Ok(())
@@ -308,10 +316,12 @@ impl PlaybackDriver {
         &mut self,
         policy: DbcConflictPolicy,
     ) -> Result<(), PlaybackDriverError> {
+        self.ensure_playlist_stopped()?;
         self.session.dbc.set_conflict_policy(policy)?;
         if let Some(engine) = &mut self.session.engine {
             engine.set_dbcs(self.session.dbc.merged_dbcs())?;
         }
+        self.sync_dbc_project_config();
         self.session.revision = self.session.revision.saturating_add(1);
         self.bump_source_query_revision();
         Ok(())
@@ -957,6 +967,46 @@ impl PlaybackDriver {
         Ok(())
     }
 
+    fn sync_dbc_project_config(&mut self) {
+        let config = &mut self.session.project.config;
+        config.dbc_resources = self
+            .session
+            .dbc
+            .resources
+            .iter()
+            .map(|resource| resource.path.to_string_lossy().into_owned())
+            .collect();
+        config.channel_ids = self
+            .session
+            .dbc
+            .channels
+            .iter()
+            .map(|channel| channel.bus_id)
+            .collect();
+        config.disabled_channel_ids = self
+            .session
+            .dbc
+            .channels
+            .iter()
+            .filter(|channel| !channel.enabled)
+            .map(|channel| channel.bus_id)
+            .collect();
+        config.dbc_bindings = self
+            .session
+            .dbc
+            .channels
+            .iter()
+            .flat_map(|channel| {
+                channel.dbc_paths.iter().map(|path| DbcBinding {
+                    bus_id: channel.bus_id,
+                    path: path.to_string_lossy().into_owned(),
+                })
+            })
+            .collect();
+        config.dbc_conflict_policy = self.session.dbc.conflict;
+        self.session.project.dirty = true;
+    }
+
     fn refresh_playlist_metadata(&mut self) {
         if let Some(engine) = &self.session.engine {
             self.session.source_meta.total_duration = engine.total_duration();
@@ -1144,6 +1194,57 @@ mod tests {
     }
 
     #[test]
+    fn dbc_changes_are_reflected_in_project_config() {
+        let path =
+            std::env::temp_dir().join(format!("canscope_project_dbc_{}.dbc", std::process::id()));
+        std::fs::write(
+            &path,
+            "BO_ 256 Engine: 1 ECU\n SG_ Speed : 0|8@1+ (1,0) [0|255] \"km/h\" ECU\n",
+        )
+        .unwrap();
+        let mut driver = PlaybackDriver::default();
+
+        driver.import_dbc(&path).unwrap();
+        driver
+            .set_channel_dbcs(2, false, vec![path.clone()])
+            .unwrap();
+        driver
+            .set_conflict_policy(DbcConflictPolicy::FirstWins)
+            .unwrap();
+        let canonical_path = driver.session.dbc.resources[0]
+            .path
+            .to_string_lossy()
+            .into_owned();
+
+        assert_eq!(
+            driver.session.project.config.dbc_resources,
+            vec![canonical_path.clone()]
+        );
+        assert_eq!(driver.session.project.config.channel_ids, vec![2]);
+        assert_eq!(driver.session.project.config.disabled_channel_ids, vec![2]);
+        assert_eq!(
+            driver.session.project.config.dbc_bindings,
+            vec![DbcBinding {
+                bus_id: 2,
+                path: canonical_path.clone(),
+            }]
+        );
+        assert_eq!(
+            driver.session.project.config.dbc_conflict_policy,
+            DbcConflictPolicy::FirstWins
+        );
+        assert!(driver.session.project.dirty);
+
+        driver.set_channel_dbcs(2, false, Vec::new()).unwrap();
+        driver.remove_channel(2).unwrap();
+        driver.remove_dbc(&path).unwrap();
+        assert!(driver.session.project.config.channel_ids.is_empty());
+        assert!(driver.session.project.config.dbc_resources.is_empty());
+        assert!(driver.session.project.config.dbc_bindings.is_empty());
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
     fn source_query_applies_logical_channel_mapping_and_pagination() {
         let path = std::env::temp_dir().join(format!(
             "canscope_source_query_{}_a.asc",
@@ -1313,6 +1414,27 @@ mod tests {
         driver.play().unwrap();
         assert!(matches!(
             driver.set_playlist_entry_enabled(0, false),
+            Err(PlaybackDriverError::PlaylistMustBeStopped)
+        ));
+        assert!(matches!(
+            driver.set_channel_dbcs(0, true, Vec::new()),
+            Err(PlaybackDriverError::PlaylistMustBeStopped)
+        ));
+        assert!(matches!(
+            driver.set_conflict_policy(DbcConflictPolicy::FirstWins),
+            Err(PlaybackDriverError::PlaylistMustBeStopped)
+        ));
+        assert!(matches!(
+            driver.remove_channel(0),
+            Err(PlaybackDriverError::PlaylistMustBeStopped)
+        ));
+        let dbc_path = std::env::temp_dir().join("canscope_dbc_change_while_playing.dbc");
+        assert!(matches!(
+            driver.import_dbc(&dbc_path),
+            Err(PlaybackDriverError::PlaylistMustBeStopped)
+        ));
+        assert!(matches!(
+            driver.remove_dbc(&dbc_path),
             Err(PlaybackDriverError::PlaylistMustBeStopped)
         ));
         driver.stop();

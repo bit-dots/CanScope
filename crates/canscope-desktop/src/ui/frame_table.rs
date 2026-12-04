@@ -438,6 +438,7 @@ pub fn render(
     start_time: Option<&str>,
 ) -> Vec<Event> {
     let mut events = Vec::new();
+    let initial_filter = state.filter.clone();
     if state.decoded_cache_revision != Some(revision) {
         state.decoded_cache.clear();
         state.expanded_rows.clear();
@@ -1107,6 +1108,9 @@ pub fn render(
         state.show_properties = properties_open;
     }
     state.paused_snapshot = paused_snapshot;
+    if state.filter != initial_filter {
+        events.push(app_state.apply(Command::SetFrameFilter(state.filter.clone())));
+    }
     events
 }
 

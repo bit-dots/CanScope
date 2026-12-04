@@ -315,6 +315,8 @@ impl App for CanScopeApp {
             &mut self.sidebar_state,
             &signals,
             &self.available_signal_groups,
+            &self.chart_client,
+            latest,
         ));
         events.extend(ui::workspace::render(
             root,
@@ -560,6 +562,9 @@ impl CanScopeApp {
                         tracing::error!(error = %error, "failed to register selected chart signals");
                     }
                     self.chart_client.set_signals(signals);
+                }
+                Event::FrameFilterChanged(filter) => {
+                    self.frame_table_state.filter = filter;
                 }
                 Event::ProjectChanged => {
                     if let Err(error) = self

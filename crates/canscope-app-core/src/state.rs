@@ -3,6 +3,7 @@ use crate::{
     PanelSize, PanelWindow, SessionSnapshot, SnapState, XView, clamp_range, clamp_span, pan_range,
     pan_y, zoom_range, zoom_y,
 };
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -70,11 +71,11 @@ impl AppState {
             }
             Command::SetFrameFilter(filter) => {
                 if self.session.filter != filter {
-                    self.session.filter = filter;
+                    self.session.filter.clone_from(&filter);
                     self.session.revision = self.session.revision.saturating_add(1);
                     self.revision = self.revision.saturating_add(1);
                 }
-                Event::SessionChanged
+                Event::FrameFilterChanged(filter)
             }
             Command::SetProject(project) => {
                 let project = *project;
@@ -249,8 +250,31 @@ impl AppState {
             }
             Command::SetChartSignals(signals) => {
                 if let Some(chart) = &mut self.chart {
-                    chart.visible = signals.iter().map(|signal| signal.key.clone()).collect();
-                    chart.view.primary_signal = signals.first().map(|signal| signal.key.clone());
+                    let existing: BTreeSet<_> = chart
+                        .signals
+                        .iter()
+                        .map(|signal| signal.key.clone())
+                        .collect();
+                    let previous_visible = chart.visible.clone();
+                    chart.visible = signals
+                        .iter()
+                        .filter(|signal| {
+                            !existing.contains(&signal.key)
+                                || previous_visible.contains(&signal.key)
+                        })
+                        .map(|signal| signal.key.clone())
+                        .collect();
+                    if !chart
+                        .view
+                        .primary_signal
+                        .as_ref()
+                        .is_some_and(|key| chart.visible.contains(key))
+                    {
+                        chart.view.primary_signal = signals
+                            .iter()
+                            .find(|signal| chart.visible.contains(&signal.key))
+                            .map(|signal| signal.key.clone());
+                    }
                     chart.signals = signals;
                     chart.view.bump_revision();
                     self.revision = self.revision.saturating_add(1);
@@ -609,6 +633,47 @@ mod tests {
         assert_eq!(chart.view.primary_signal, Some(key.key.clone()));
         assert_eq!(chart.view.revision, 1);
         assert!(state.revision > revision_before);
+    }
+
+    #[test]
+    fn updating_chart_signal_order_preserves_visibility() {
+        let mut state = AppState::default();
+        state.apply(Command::OpenPanel(PanelKind::Chart));
+        let signals = ["a", "b", "c"].map(|name| crate::ChartSignalRef {
+            key: canscope_chartdata::SeriesKey {
+                bus_id: 0,
+                can_id: 1,
+                is_extended: false,
+                signal_name: name.into(),
+            },
+            name: name.into(),
+            unit: String::new(),
+            color: [255, 0, 0, 255],
+        });
+        state.apply(Command::SetChartSignals(vec![
+            signals[0].clone(),
+            signals[1].clone(),
+        ]));
+        state.apply(Command::ToggleSignalVisible(signals[1].key.clone()));
+
+        state.apply(Command::SetChartSignals(vec![
+            signals[1].clone(),
+            signals[0].clone(),
+            signals[2].clone(),
+        ]));
+
+        let chart = state.chart.as_ref().unwrap();
+        assert_eq!(
+            chart
+                .signals
+                .iter()
+                .map(|signal| signal.key.signal_name.as_ref())
+                .collect::<Vec<_>>(),
+            ["b", "a", "c"]
+        );
+        assert!(!chart.visible.contains(&signals[1].key));
+        assert!(chart.visible.contains(&signals[0].key));
+        assert!(chart.visible.contains(&signals[2].key));
     }
 
     #[test]

@@ -31,6 +31,13 @@ struct SeriesSceneData {
     raw: Arc<[Vec<(f64, f64)>]>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SignalSummary {
+    pub value: Option<f64>,
+    pub min: Option<f64>,
+    pub max: Option<f64>,
+}
+
 #[derive(PartialEq)]
 struct SceneKey {
     view_revision: u64,
@@ -206,6 +213,47 @@ impl ChartDataClient {
             .value_at(key, time_secs, Direction::Nearest)
     }
 
+    pub fn signal_summaries(
+        &self,
+        keys: &[SeriesKey],
+        t0: f64,
+        t1: f64,
+        value_time: f64,
+    ) -> Result<Vec<SignalSummary>, QueryError> {
+        let request = WindowRequest {
+            series: keys,
+            t0,
+            t1,
+            max_points_per_series: 2048,
+            level: None,
+        };
+        let store = self.store.read();
+        let mut output = WindowData::default();
+        store.query_window(&request, &mut output)?;
+        Ok(keys
+            .iter()
+            .zip(output.series.iter())
+            .map(|(key, window)| {
+                let (min, max) = match window {
+                    SeriesWindow::Raw { values, .. } => finite_min_max(values.iter().copied()),
+                    SeriesWindow::Lod { buckets } => finite_min_max(
+                        buckets
+                            .iter()
+                            .flat_map(|bucket| [f64::from(bucket.min), f64::from(bucket.max)]),
+                    ),
+                    SeriesWindow::Empty => (None, None),
+                };
+                SignalSummary {
+                    value: store
+                        .value_at(key, value_time, Direction::Before)
+                        .map(|sample| sample.value),
+                    min,
+                    max,
+                }
+            })
+            .collect())
+    }
+
     pub fn sync_pause_pin(
         &mut self,
         view: &ChartViewState,
@@ -247,6 +295,17 @@ impl ChartDataClient {
     pub fn bench_metrics(&self) -> Option<Arc<BenchMetrics>> {
         self.metrics.as_ref().map(Arc::clone)
     }
+}
+
+fn finite_min_max(values: impl Iterator<Item = f64>) -> (Option<f64>, Option<f64>) {
+    values
+        .filter(|value| value.is_finite())
+        .fold((None, None), |(min, max), value| {
+            (
+                Some(min.map_or(value, |current: f64| current.min(value))),
+                Some(max.map_or(value, |current: f64| current.max(value))),
+            )
+        })
 }
 
 impl Drop for ChartDataClient {
@@ -445,6 +504,22 @@ mod tests {
     fn client() -> (ChartDataClient, SeriesKey) {
         let (client, mut keys) = client_with_count(1);
         (client, keys.pop().unwrap())
+    }
+
+    #[test]
+    fn signal_summaries_report_window_bounds_and_cursor_value() {
+        let (client, key) = client();
+
+        let summaries = client.signal_summaries(&[key], 0.0, 1.0, 1.0).unwrap();
+
+        assert_eq!(
+            summaries,
+            vec![SignalSummary {
+                value: Some(2.0),
+                min: Some(2.0),
+                max: Some(2.0),
+            }]
+        );
     }
 
     #[test]
