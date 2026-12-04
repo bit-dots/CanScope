@@ -67,12 +67,19 @@ pub struct CanScopeApp {
     file_dialog_receiver: Receiver<Result<Vec<PathBuf>, String>>,
     dbc_file_dialog_sender: Sender<Vec<PathBuf>>,
     dbc_file_dialog_receiver: Receiver<Vec<PathBuf>>,
+    new_project_dialog_sender: Sender<Option<PathBuf>>,
+    new_project_dialog_receiver: Receiver<Option<PathBuf>>,
     project_save_dialog_sender: Sender<Option<PathBuf>>,
     project_save_dialog_receiver: Receiver<Option<PathBuf>>,
     project_open_dialog_sender: Sender<Result<Option<(PathBuf, ProjectConfig)>, String>>,
     project_open_dialog_receiver: Receiver<Result<Option<(PathBuf, ProjectConfig)>, String>>,
-    pending_project_open: Option<(PathBuf, ProjectConfig)>,
+    pending_project_switch: Option<PendingProjectSwitch>,
     project_error: Option<String>,
+}
+
+enum PendingProjectSwitch {
+    New,
+    Open(PathBuf, ProjectConfig),
 }
 
 #[derive(Clone, Copy)]
@@ -207,6 +214,7 @@ impl CanScopeApp {
         let (file_dialog_sender, file_dialog_receiver) = std::sync::mpsc::channel();
         let (project_open_dialog_sender, project_open_dialog_receiver) = std::sync::mpsc::channel();
         let (dbc_file_dialog_sender, dbc_file_dialog_receiver) = std::sync::mpsc::channel();
+        let (new_project_dialog_sender, new_project_dialog_receiver) = std::sync::mpsc::channel();
         let (project_save_dialog_sender, project_save_dialog_receiver) = std::sync::mpsc::channel();
         let available_signal_groups = collect_available_signal_groups(&session);
         let available_signals_revision = session.dbc_revision();
@@ -230,11 +238,13 @@ impl CanScopeApp {
             file_dialog_receiver,
             dbc_file_dialog_sender,
             dbc_file_dialog_receiver,
+            new_project_dialog_sender,
+            new_project_dialog_receiver,
             project_save_dialog_sender,
             project_save_dialog_receiver,
             project_open_dialog_sender,
             project_open_dialog_receiver,
-            pending_project_open: None,
+            pending_project_switch: None,
             project_error: None,
         }
     }
@@ -246,6 +256,7 @@ impl App for CanScopeApp {
         self.poll_dbc_file_dialog_results();
         self.poll_project_save_dialog_result();
         self.poll_project_open_dialog_result();
+        self.poll_new_project_dialog_result();
         if let Some(bench) = &self.bench
             && bench.complete()
         {
@@ -367,18 +378,25 @@ impl App for CanScopeApp {
                 self.project_error = None;
             }
         }
-        if self.pending_project_open.is_some() {
+        if let Some(action) = self
+            .pending_project_switch
+            .as_ref()
+            .map(|pending| match pending {
+                PendingProjectSwitch::New => "新建",
+                PendingProjectSwitch::Open(_, _) => "打开",
+            })
+        {
             let mut decision = None;
             egui::Window::new("未保存的工程")
                 .collapsible(false)
                 .resizable(false)
                 .show(root.ctx(), |ui| {
-                    ui.label("当前工程有未保存的更改。是否先保存再打开？");
+                    ui.label(format!("当前工程有未保存的更改。是否先保存再{action}？"));
                     ui.horizontal(|ui| {
-                        if ui.button("保存并打开").clicked() {
+                        if ui.button(format!("保存并{action}")).clicked() {
                             decision = Some(ProjectSwitchDecision::Save);
                         }
-                        if ui.button("放弃并打开").clicked() {
+                        if ui.button(format!("放弃并{action}")).clicked() {
                             decision = Some(ProjectSwitchDecision::Discard);
                         }
                         if ui.button("取消").clicked() {
@@ -390,9 +408,9 @@ impl App for CanScopeApp {
                 Some(ProjectSwitchDecision::Save) if self.state.session.project.dirty => {
                     self.save_project(false)
                 }
-                Some(ProjectSwitchDecision::Save) => self.apply_pending_project_open(),
-                Some(ProjectSwitchDecision::Discard) => self.apply_pending_project_open(),
-                Some(ProjectSwitchDecision::Cancel) => self.pending_project_open = None,
+                Some(ProjectSwitchDecision::Save) => self.apply_pending_project_switch(),
+                Some(ProjectSwitchDecision::Discard) => self.apply_pending_project_switch(),
+                Some(ProjectSwitchDecision::Cancel) => self.pending_project_switch = None,
                 None => {}
             }
         }
@@ -463,15 +481,64 @@ impl CanScopeApp {
 
     fn request_project_open(&mut self, path: PathBuf, project: ProjectConfig) {
         if self.state.session.project.dirty {
-            self.pending_project_open = Some((path, project));
+            self.pending_project_switch = Some(PendingProjectSwitch::Open(path, project));
         } else {
             self.load_project(path, project);
         }
     }
 
-    fn apply_pending_project_open(&mut self) {
-        if let Some((path, project)) = self.pending_project_open.take() {
-            self.load_project(path, project);
+    fn request_new_project(&mut self) {
+        if self.state.session.project.dirty {
+            self.pending_project_switch = Some(PendingProjectSwitch::New);
+        } else {
+            self.open_new_project_file_dialog();
+        }
+    }
+
+    fn apply_pending_project_switch(&mut self) {
+        match self.pending_project_switch.take() {
+            Some(PendingProjectSwitch::New) => self.open_new_project_file_dialog(),
+            Some(PendingProjectSwitch::Open(path, project)) => self.load_project(path, project),
+            None => {}
+        }
+    }
+
+    fn open_new_project_file_dialog(&self) {
+        let sender = self.new_project_dialog_sender.clone();
+        let ctx = self.egui_ctx.clone();
+        std::thread::spawn(move || {
+            let path = rfd::FileDialog::new()
+                .add_filter("CanScope project", &["canscope"])
+                .set_file_name("未命名工程.canscope")
+                .save_file()
+                .map(with_project_extension);
+            if sender.send(path).is_err() {
+                tracing::debug!("new project dialog result receiver closed");
+            }
+            ctx.request_repaint();
+        });
+    }
+
+    fn poll_new_project_dialog_result(&mut self) {
+        loop {
+            match self.new_project_dialog_receiver.try_recv() {
+                Ok(Some(path)) => self.create_new_project(path),
+                Ok(None) => {}
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    tracing::error!("new project dialog channel disconnected");
+                    break;
+                }
+            }
+        }
+    }
+
+    fn create_new_project(&mut self, path: PathBuf) {
+        let path = with_project_extension(path);
+        let project = empty_project_for_path(&path);
+        match config::save_project(&path, &project) {
+            Ok(()) => self.load_project(path, project),
+            Err(error) => self.show_project_error(error.to_string()),
         }
     }
 
@@ -702,8 +769,8 @@ impl CanScopeApp {
                         Some(format!("工程已保存，但更新最近工程列表失败：{error}"))
                     }
                 };
-                if self.pending_project_open.is_some() {
-                    self.apply_pending_project_open();
+                if self.pending_project_switch.is_some() {
+                    self.apply_pending_project_switch();
                 }
             }
             Err(error) => {
@@ -922,6 +989,7 @@ impl CanScopeApp {
                         .update_project_editor_fields(&self.state.session.project.config);
                 }
                 Event::OpenProjectRequested => self.open_project_file_dialog(),
+                Event::NewProjectRequested => self.request_new_project(),
                 Event::SaveProjectRequested => self.save_project(false),
                 Event::SaveProjectAsRequested => self.save_project(true),
                 _ => {}
@@ -969,6 +1037,21 @@ fn with_project_extension(path: PathBuf) -> PathBuf {
         path
     } else {
         path.with_extension("canscope")
+    }
+}
+
+fn empty_project_for_path(path: &std::path::Path) -> ProjectConfig {
+    let name = path
+        .file_stem()
+        .map(|stem| stem.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "未命名工程".into());
+    let now = config::current_timestamp();
+    ProjectConfig {
+        name,
+        created_at: now.clone(),
+        modified_at: now,
+        playlist: Some(Vec::new()),
+        ..ProjectConfig::default()
     }
 }
 
@@ -1046,6 +1129,20 @@ mod tests {
             with_project_extension(PathBuf::from("/tmp/sample.canscope")),
             PathBuf::from("/tmp/sample.canscope")
         );
+    }
+
+    #[test]
+    fn new_project_starts_empty_and_uses_the_selected_file_name() {
+        let project = empty_project_for_path(std::path::Path::new("/tmp/drive-cycle.canscope"));
+
+        assert_eq!(project.name, "drive-cycle");
+        assert!(project.can_log_path.is_none());
+        assert!(project.dbc_resources.is_empty());
+        assert!(project.dbc_bindings.is_empty());
+        assert!(project.channel_ids.is_empty());
+        assert!(project.playlist.as_ref().unwrap().is_empty());
+        assert!(!project.created_at.is_empty());
+        assert_eq!(project.created_at, project.modified_at);
     }
 
     #[test]
