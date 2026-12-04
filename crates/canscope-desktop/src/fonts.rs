@@ -121,8 +121,8 @@ fn prepend_font_family(
                 fallback.push(name);
             }
         }
+        fonts.families.insert(family, fallback);
     }
-    fonts.families.insert(family, fallback);
 }
 
 fn register_font(fonts: &mut FontDefinitions, name: &str, path: PathBuf) -> bool {
@@ -141,5 +141,55 @@ fn register_font(fonts: &mut FontDefinitions, name: &str, path: PathBuf) -> bool
             );
             false
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{FontFamily, FontId};
+
+    #[test]
+    fn bundled_font_families_are_registered_in_priority_order() {
+        let fonts = load_font_definitions();
+
+        let proportional = fonts
+            .families
+            .get(&FontFamily::Proportional)
+            .expect("proportional family");
+        let monospace = fonts
+            .families
+            .get(&FontFamily::Monospace)
+            .expect("monospace family");
+
+        assert_eq!(
+            proportional.first().map(String::as_str),
+            Some("IBM Plex Sans 400")
+        );
+        assert_eq!(
+            monospace.first().map(String::as_str),
+            Some("JetBrains Mono 400")
+        );
+        assert!(fonts.font_data.contains_key("IBM Plex Sans 400"));
+        assert!(fonts.font_data.contains_key("JetBrains Mono 400"));
+        assert!(fonts.font_data.contains_key("Noto Sans SC 400"));
+    }
+
+    #[test]
+    fn bundled_fonts_have_latin_and_cjk_glyphs() {
+        let proportional = FontId::new(13.0, FontFamily::Proportional);
+        let monospace = FontId::new(11.0, FontFamily::Monospace);
+        let mut harness = egui_kittest::Harness::builder()
+            .allow_missing_glyphs()
+            .build_ui(|ui| {
+                ui.ctx().set_fonts(load_font_definitions());
+                ui.ctx().fonts_mut(|fonts| {
+                    assert!(fonts.has_glyphs(&proportional, "CanScope 123"));
+                    assert!(fonts.has_glyphs(&proportional, "中文信号"));
+                    assert!(fonts.has_glyphs(&monospace, "0x7E8 123 ABC"));
+                    assert!(fonts.has_glyphs(&monospace, "中文信号"));
+                });
+            });
+        harness.run();
     }
 }

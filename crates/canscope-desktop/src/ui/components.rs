@@ -54,6 +54,32 @@ pub fn icon_with_color(icon: Lucide, size: f32, color: egui::Color32) -> LucideI
     icon.size(size).color(color).stroke_width(2.0)
 }
 
+pub fn render_gallery(ui: &mut Ui) {
+    ui.heading("UI 组件 Gallery");
+    ui.add_space(8.0);
+
+    ui.horizontal(|ui| {
+        button(ui, "Muted", ButtonVariant::Muted);
+        button(ui, "Default", ButtonVariant::Default);
+        button(ui, "Accent", ButtonVariant::Accent);
+        button(ui, "Danger", ButtonVariant::Danger);
+        if ui.add(icon(Lucide::X, 16.0)).clicked() {}
+    });
+
+    ui.add_space(12.0);
+    ui.label("状态色");
+    ui.horizontal(|ui| {
+        ui.colored_label(crate::theme::SUCCESS, "Success");
+        ui.colored_label(crate::theme::WARNING, "Warning");
+        ui.colored_label(crate::theme::ERROR, "Error");
+    });
+
+    ui.add_space(12.0);
+    ui.label("文本与数据字体");
+    ui.label(egui::RichText::new("IBM Plex Sans / 中文正文").text_style(egui::TextStyle::Body));
+    ui.label(egui::RichText::new("7E8  12  FF").text_style(egui::TextStyle::Monospace));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -81,5 +107,44 @@ mod tests {
         let icon = icon(Lucide::X, 16.0);
         assert_eq!(icon.icon_id(), Lucide::X);
         assert!(icon.svg().contains("stroke-width=\"2\""));
+    }
+
+    #[test]
+    fn ui_sources_pass_symbol_compliance_scan() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/ui");
+        let mut offenders = Vec::new();
+
+        for entry in std::fs::read_dir(&root).expect("ui source directory") {
+            let path = entry.expect("directory entry").path();
+            if path.extension().and_then(|value| value.to_str()) != Some("rs") {
+                continue;
+            }
+            let source = std::fs::read_to_string(&path).expect("read rust source");
+            if path.file_name().and_then(|value| value.to_str()) == Some("components.rs") {
+                continue;
+            }
+            for forbidden in [
+                "FontId::proportional",
+                "FontId::monospace",
+                "Color32::LIGHT_RED",
+                "Color32::YELLOW",
+                "Color32::RED",
+                "×",
+                "●",
+                "○",
+                "▾",
+                "▸",
+            ] {
+                if source.contains(forbidden) {
+                    offenders.push(format!("{}: {}", path.display(), forbidden));
+                }
+            }
+        }
+
+        assert!(
+            offenders.is_empty(),
+            "P0 UI compliance offenders:\n{}",
+            offenders.join("\n")
+        );
     }
 }

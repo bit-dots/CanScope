@@ -13,14 +13,14 @@ pub const ACCENT: Color32 = Color32::from_rgb(198, 138, 74);
 pub const ACCENT_HOVER: Color32 = Color32::from_rgb(212, 154, 91);
 #[allow(dead_code)]
 pub const ACCENT_FOREGROUND: Color32 = BG_PRIMARY;
-pub const ACCENT_SELECTED_BG: Color32 = Color32::from_rgb(73, 61, 48);
-pub const ACCENT_HOVER_BG: Color32 = Color32::from_rgb(55, 49, 43);
 pub const FOCUS_RING: Color32 = ACCENT;
 pub const SUCCESS: Color32 = Color32::from_rgb(100, 167, 123);
 pub const WARNING: Color32 = Color32::from_rgb(212, 160, 76);
 pub const ERROR: Color32 = Color32::from_rgb(215, 116, 110);
 pub const CHART_CYAN: Color32 = Color32::from_rgb(83, 207, 255);
 pub const CHART_ORANGE: Color32 = Color32::from_rgb(255, 170, 95);
+pub const CHANGE_BYTE_BG: Color32 = Color32::from_rgb(170, 92, 40);
+pub const OVERLAY_BG: Color32 = Color32::from_black_alpha(190);
 
 pub fn sans_font(size: f32, weight: u16) -> FontId {
     let name = match weight {
@@ -52,7 +52,7 @@ pub fn apply_theme(ctx: &egui::Context) {
     visuals.extreme_bg_color = BG_PRIMARY;
     visuals.faint_bg_color = BG_TERTIARY;
     visuals.code_bg_color = BG_TERTIARY;
-    visuals.selection.bg_fill = ACCENT_SELECTED_BG;
+    visuals.selection.bg_fill = ACCENT;
     visuals.selection.stroke.color = ACCENT_HOVER;
     visuals.warn_fg_color = WARNING;
     visuals.error_fg_color = ERROR;
@@ -72,7 +72,6 @@ pub fn apply_theme(ctx: &egui::Context) {
     ] {
         widget.bg_stroke = egui::Stroke::new(1.0, BORDER);
     }
-    visuals.widgets.hovered.bg_fill = ACCENT_HOVER_BG;
     visuals.widgets.inactive.fg_stroke.color = TEXT_SECONDARY;
     visuals.widgets.hovered.fg_stroke.color = TEXT_PRIMARY;
     visuals.widgets.active.fg_stroke.color = TEXT_PRIMARY;
@@ -87,10 +86,19 @@ pub fn apply_theme(ctx: &egui::Context) {
     style.spacing.window_margin = egui::Margin::same(8);
     style.spacing.button_padding = egui::vec2(8.0, 6.0);
     style.text_styles = [
-        (TextStyle::Small, sans_font(12.0, 400)),
+        (
+            TextStyle::Small,
+            FontId::new(11.0, FontFamily::Name(Arc::from("IBM Plex Sans 400"))),
+        ),
         (TextStyle::Body, sans_font(13.0, 500)),
-        (TextStyle::Button, sans_font(13.0, 500)),
-        (TextStyle::Heading, sans_font(14.0, 600)),
+        (
+            TextStyle::Button,
+            FontId::new(13.0, FontFamily::Name(Arc::from("IBM Plex Sans 600"))),
+        ),
+        (
+            TextStyle::Heading,
+            FontId::new(16.0, FontFamily::Name(Arc::from("IBM Plex Sans 600"))),
+        ),
         (TextStyle::Monospace, mono_font(11.0, 400)),
         (TextStyle::Name(Arc::from("h1")), sans_font(32.0, 600)),
         (

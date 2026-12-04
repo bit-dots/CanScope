@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 
+use crate::theme::{ERROR, WARNING};
 use canscope_app_core::{
     AppState, ChannelBinding, Command, DbcCommand, DbcConflictPolicy, DbcResource, Event,
     PlaybackStatus,
@@ -86,14 +87,11 @@ pub fn render(
     });
 
     if let Some(error) = error {
-        ui.colored_label(egui::Color32::LIGHT_RED, error);
+        ui.colored_label(ERROR, error);
         ui.separator();
     }
     if !can_edit {
-        ui.colored_label(
-            egui::Color32::YELLOW,
-            "停止回放后才能修改 DBC 资源或通道配置。",
-        );
+        ui.colored_label(WARNING, "停止回放后才能修改 DBC 资源或通道配置。");
     }
 
     match panel_state.tab {
