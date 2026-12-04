@@ -12,6 +12,7 @@ use canscope_app_core::{
 use egui::Ui;
 
 use crate::data::session_runtime::{FrameLog, SessionRuntime};
+use crate::theme::{WARNING, mono_font, sans_font};
 
 const ROW_HEIGHT: f32 = 28.0;
 const SOURCE_PAGE_SIZE: usize = 512;
@@ -1006,7 +1007,7 @@ pub fn render(
                                     width = if row.frame.is_extended { 8 } else { 3 }
                                 ),
                                 FrameColumn::Name => {
-                                    row.message_name.as_deref().unwrap_or("—").to_string()
+                                    row.message_name.as_deref().unwrap_or("无").to_string()
                                 }
                                 FrameColumn::Type => frame_type_name(&row.frame),
                                 FrameColumn::Direction => {
@@ -1047,9 +1048,9 @@ pub fn render(
                                 };
                                 let expanded = state.expanded_rows.contains_key(&index);
                                 let label = if signals.is_empty() {
-                                    "—".to_string()
+                                    "无".to_string()
                                 } else if expanded {
-                                    format!("▾ {} 信号", signals.len())
+                                    format!("展开 {} 信号", signals.len())
                                 } else {
                                     let summary = signals
                                         .iter()
@@ -1062,7 +1063,7 @@ pub fn render(
                                         })
                                         .collect::<Vec<_>>()
                                         .join(" ");
-                                    format!("▸ {summary}")
+                                    format!("收起 {summary}")
                                 };
                                 let response = ui.add_sized(
                                     egui::vec2(width, ROW_HEIGHT),
@@ -1322,7 +1323,7 @@ fn render_column_header(
                 rect.left_center() + egui::vec2(4.0, 0.0),
                 egui::Align2::LEFT_CENTER,
                 column_label(*column),
-                egui::FontId::proportional(12.0),
+                sans_font(12.0, 400),
                 ui.visuals().text_color(),
             );
             let resize_rect = egui::Rect::from_center_size(
@@ -1411,13 +1412,13 @@ fn render_data_cell(
                         && (!animate || (now * 4.0) as u64 % 2 == 0)
                     {
                         ui.painter()
-                            .rect_filled(rect, 2.0, egui::Color32::from_rgb(170, 92, 40));
+                            .rect_filled(rect, 2.0, WARNING.gamma_multiply(0.85));
                     }
                     ui.painter().text(
                         rect.center(),
                         egui::Align2::CENTER_CENTER,
                         format!("{byte:02X}"),
-                        egui::FontId::monospace(11.0),
+                        mono_font(11.0, 400),
                         ui.visuals().text_color(),
                     );
                 }

@@ -10,7 +10,10 @@ use egui::{Align2, Color32, Id, Pos2, Rect, Sense, Ui};
 use crate::chart::renderer::{ChartRenderer, LodInstance};
 use crate::chart::scene::ChartScene;
 use crate::data::client::ChartDataClient;
-use crate::theme::{BG_PRIMARY, BORDER, TEXT_PRIMARY, TEXT_SECONDARY};
+use crate::theme::{
+    BG_PRIMARY, BORDER, CHART_CYAN, CHART_ORANGE, TEXT_PRIMARY, TEXT_SECONDARY, mono_font,
+    sans_font,
+};
 use canscope_chartdata::SeriesKey;
 use wgpu::TextureFormat;
 
@@ -356,7 +359,7 @@ fn render_toolbar(ui: &mut Ui, rect: Rect, state: &mut AppState, panel_id: Panel
         rect.left_center() + egui::vec2(8.0, 0.0),
         Align2::LEFT_CENTER,
         "合成曲线",
-        egui::FontId::proportional(13.0),
+        sans_font(13.0, 500),
         TEXT_PRIMARY,
     );
 
@@ -618,8 +621,12 @@ fn render_signal_legend(
         painter.text(
             row.left_top(),
             Align2::LEFT_TOP,
-            format!("{} {}", if is_primary { "●" } else { "○" }, signal.name),
-            egui::FontId::proportional(11.0),
+            if is_primary {
+                format!("主信号 {}", signal.name)
+            } else {
+                signal.name.clone()
+            },
+            sans_font(11.0, 400),
             Color32::from_rgba_unmultiplied(
                 signal.color[0],
                 signal.color[1],
@@ -665,7 +672,7 @@ fn render_lane_titles(
                 title_rect.left_top(),
                 Align2::LEFT_TOP,
                 &signal.name,
-                egui::FontId::proportional(11.0),
+                sans_font(11.0, 400),
                 if primary == Some(&lane.key) {
                     TEXT_PRIMARY
                 } else {
@@ -1022,10 +1029,7 @@ fn paint_measurements(
         return;
     }
 
-    let colors = [
-        Color32::from_rgb(83, 207, 255),
-        Color32::from_rgb(255, 170, 95),
-    ];
+    let colors = [CHART_CYAN, CHART_ORANGE];
     let painter = ui.painter().with_clip_rect(plot);
     for (index, time) in view.measurements.iter().enumerate() {
         let x = layout::map_x(*time * 1000.0, scene.x_range, plot.left(), plot.width());
@@ -1046,7 +1050,7 @@ fn paint_measurements(
                 index + 1,
                 format_time(*time, view.time_format, None)
             ),
-            egui::FontId::monospace(10.0),
+            mono_font(10.0, 400),
             colors[index],
         );
     }
@@ -1059,7 +1063,7 @@ fn paint_measurements(
                 "ΔT {:.3}s",
                 (view.measurements[1] - view.measurements[0]).abs()
             ),
-            egui::FontId::monospace(11.0),
+            mono_font(11.0, 400),
             TEXT_PRIMARY,
         );
     }
@@ -1067,7 +1071,7 @@ fn paint_measurements(
         plot.left_bottom() + egui::vec2(8.0, -6.0),
         Align2::LEFT_BOTTOM,
         "右键清除测量",
-        egui::FontId::monospace(9.0),
+        mono_font(9.0, 400),
         TEXT_SECONDARY,
     );
 }
@@ -1108,7 +1112,7 @@ fn paint_cursor(
         let value = client
             .read_at(&signal.key, time)
             .map(|sample| format!("{:.3} {}", sample.value, signal.unit))
-            .unwrap_or_else(|| "—".to_string());
+            .unwrap_or_else(|| "无".to_string());
         lines.push(format!("{}: {value}", signal.name));
         rendered += 1;
     }
@@ -1137,7 +1141,7 @@ fn paint_cursor(
         background.left_top() + egui::vec2(5.0, 4.0),
         Align2::LEFT_TOP,
         text,
-        egui::FontId::monospace(10.0),
+        mono_font(10.0, 400),
         TEXT_SECONDARY,
     );
 }
@@ -1147,7 +1151,7 @@ fn paint_query_error(ui: &mut Ui, rect: Rect, plot_rect: Rect) {
         plot_rect.center(),
         Align2::CENTER_CENTER,
         "图表数据查询失败",
-        egui::FontId::proportional(14.0),
+        sans_font(14.0, 400),
         TEXT_PRIMARY,
     );
     ui.advance_cursor_after_rect(rect);

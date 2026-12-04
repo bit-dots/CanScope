@@ -147,6 +147,7 @@ impl CanScopeApp {
     ) -> Self {
         theme::apply_theme(&cc.egui_ctx);
         cc.egui_ctx.set_fonts(fonts::load_font_definitions());
+        egui_extras::install_image_loaders(&cc.egui_ctx);
         let mut state = AppState::default();
         if let Some(settings) = config::load_settings() {
             state.settings = settings;

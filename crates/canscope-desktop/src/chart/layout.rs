@@ -2,7 +2,7 @@ use canscope_app_core::{LaneMode, TimeFormat, format_axis_tick};
 use canscope_chartdata::SeriesKey;
 use egui::{Align2, Rect, Ui};
 
-use crate::theme::{BORDER, TEXT_MUTED};
+use crate::theme::{BORDER, TEXT_MUTED, mono_font};
 
 pub const Y_AXIS_WIDTH: f32 = 56.0;
 pub const LANE_GAP: f32 = 6.0;
@@ -155,7 +155,7 @@ pub fn draw_x_grid(
             egui::pos2(x, plot.bottom() + 4.0),
             Align2::CENTER_TOP,
             format_axis_tick(seconds / 1000.0, time_format, None),
-            egui::FontId::monospace(10.0),
+            mono_font(10.0, 400),
             TEXT_MUTED,
         );
     }
@@ -188,7 +188,7 @@ pub fn draw_lane_grid(
             egui::pos2(y_axis.right() - 6.0, y),
             Align2::RIGHT_CENTER,
             format!("{value:.1}"),
-            egui::FontId::monospace(10.0),
+            mono_font(10.0, 400),
             TEXT_MUTED,
         );
     }

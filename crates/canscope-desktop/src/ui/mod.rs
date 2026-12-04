@@ -1,3 +1,4 @@
+pub mod components;
 pub mod frame_table;
 pub mod playback;
 pub mod resource;
