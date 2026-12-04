@@ -34,6 +34,8 @@ pub struct SessionRuntime {
     frame_log: FrameLog,
     playback_mode: PlaybackMode,
     loop_scope: LoopScope,
+    project_loading: bool,
+    project_seek_after_index: Option<f64>,
 }
 
 #[derive(Clone, Default)]
@@ -190,6 +192,10 @@ pub enum SessionRuntimeError {
     IndexWorkerPanicked,
     #[error("ASC indexing worker disconnected before reporting a result")]
     IndexWorkerDisconnected,
+    #[error("cannot replace the project while source indexing is in progress")]
+    ProjectLoadBusy,
+    #[error("cannot replace the project while playback is running")]
+    ProjectLoadWhilePlaying,
 }
 
 impl Default for SessionRuntime {
@@ -207,6 +213,8 @@ impl Default for SessionRuntime {
             frame_log: FrameLog::default(),
             playback_mode: PlaybackMode::Continuous,
             loop_scope: LoopScope::All,
+            project_loading: false,
+            project_seek_after_index: None,
         }
     }
 }
@@ -246,6 +254,180 @@ impl SessionRuntime {
         for path in paths {
             self.begin_add_asc(path, &cache_dir);
         }
+    }
+
+    pub fn load_project(
+        &mut self,
+        mut project: ProjectConfig,
+        project_path: &Path,
+        cache_dir: impl AsRef<Path>,
+    ) -> Result<(), SessionRuntimeError> {
+        if self.pending_index.is_some() || !self.queued_indices.is_empty() {
+            return Err(SessionRuntimeError::ProjectLoadBusy);
+        }
+        if self.driver.session.playback.state == canscope_app_core::PlaybackStatus::Playing {
+            return Err(SessionRuntimeError::ProjectLoadWhilePlaying);
+        }
+
+        project.normalize();
+        let project_parent = project_path.parent().unwrap_or_else(|| Path::new("."));
+        if let Some(path) = &project.can_log_path {
+            let path = resolve_project_path(project_parent, path);
+            project.can_log_path = path.is_file().then(|| path.to_string_lossy().into_owned());
+        }
+        let resolved_dbc_resources = project
+            .dbc_resources
+            .iter()
+            .map(|path| resolve_project_path(project_parent, path))
+            .collect::<Vec<_>>();
+        let resolved_bindings = project
+            .dbc_bindings
+            .iter()
+            .map(|binding| {
+                (
+                    binding.bus_id,
+                    resolve_project_path(project_parent, &binding.path),
+                )
+            })
+            .collect::<Vec<_>>();
+
+        let mut driver = PlaybackDriver::default();
+        driver.set_conflict_policy(project.dbc_conflict_policy)?;
+        for path in &resolved_dbc_resources {
+            if path.is_file() {
+                driver.import_dbc(path)?;
+            } else {
+                tracing::warn!(path = %path.display(), "project DBC resource is missing");
+            }
+        }
+
+        let loaded_dbc_paths = driver
+            .session
+            .dbc
+            .resources
+            .iter()
+            .map(|resource| resource.path.clone())
+            .collect::<std::collections::BTreeSet<_>>();
+        project.dbc_resources = resolved_dbc_resources
+            .iter()
+            .filter(|path| loaded_dbc_paths.contains(*path))
+            .map(|path| path.to_string_lossy().into_owned())
+            .collect();
+        project.dbc_bindings = resolved_bindings
+            .iter()
+            .filter(|(_, path)| loaded_dbc_paths.contains(path))
+            .map(|(bus_id, path)| canscope_app_core::DbcBinding {
+                bus_id: *bus_id,
+                path: path.to_string_lossy().into_owned(),
+            })
+            .collect();
+
+        let mut channels = project.channel_ids.clone();
+        channels.extend(project.disabled_channel_ids.iter().copied());
+        channels.extend(project.dbc_bindings.iter().map(|binding| binding.bus_id));
+        channels.sort_unstable();
+        channels.dedup();
+        for bus_id in channels {
+            let paths = project
+                .dbc_bindings
+                .iter()
+                .filter(|binding| binding.bus_id == bus_id)
+                .map(|binding| PathBuf::from(&binding.path))
+                .collect();
+            driver.set_channel_dbcs(
+                bus_id,
+                !project.disabled_channel_ids.contains(&bus_id),
+                paths,
+            )?;
+        }
+
+        let mut trace_paths = Vec::new();
+        if let Some(playlist) = &mut project.playlist {
+            for entry in playlist.iter_mut() {
+                let path = resolve_project_path(project_parent, &entry.file_path);
+                entry.file_path = path.to_string_lossy().into_owned();
+                if path.is_file() {
+                    trace_paths.push(path);
+                } else {
+                    tracing::warn!(path = %path.display(), "project playlist source is missing");
+                }
+            }
+            playlist.retain(|entry| Path::new(&entry.file_path).is_file());
+        } else if let Some(path) = &project.can_log_path {
+            let path = resolve_project_path(project_parent, path);
+            if path.is_file() {
+                trace_paths.push(path.clone());
+                project.can_log_path = Some(path.to_string_lossy().into_owned());
+            } else {
+                tracing::warn!(path = %path.display(), "project trace source is missing");
+                project.can_log_path = None;
+            }
+        }
+        for mapping in &mut project.channel_mappings {
+            let path = resolve_project_path(project_parent, &mapping.file_path);
+            mapping.file_path = path.to_string_lossy().into_owned();
+        }
+        driver.session.project.config = project.clone();
+        driver.session.project.path = Some(project_path.to_path_buf());
+        driver.session.project.dirty = false;
+        driver.session.filter = canscope_app_core::FrameFilter {
+            can_id: project.filters.can_id.clone(),
+            time_start: project.filters.time_start.parse().ok(),
+            time_end: project.filters.time_end.parse().ok(),
+            ..canscope_app_core::FrameFilter::default()
+        };
+
+        let signals = project
+            .chart_signals
+            .iter()
+            .filter_map(|saved| {
+                let key = SeriesKey {
+                    bus_id: saved.bus_id,
+                    can_id: saved.can_id,
+                    is_extended: saved.is_extended,
+                    signal_name: saved.signal_name.clone().into_boxed_str(),
+                };
+                driver
+                    .session
+                    .dbc
+                    .chart_signals(saved.bus_id)
+                    .into_iter()
+                    .find(|signal| signal.key == key)
+            })
+            .collect::<Vec<_>>();
+        driver.set_chart_signals(signals.iter().map(|signal| signal.key.clone()));
+
+        self.store.write().clear();
+        self.frame_log.clear();
+        self.driver = driver;
+        self.signals.clear();
+        self.last_appended_timestamp = None;
+        self.chartdata_resume_floor = None;
+        self.playback_mode = PlaybackMode::Continuous;
+        self.loop_scope = LoopScope::All;
+        self.project_loading = !trace_paths.is_empty();
+        self.project_seek_after_index = self.project_loading.then_some(project.last_position);
+        self.set_signals(signals)?;
+        self.begin_add_ascs(trace_paths, cache_dir);
+        if !self.project_loading {
+            self.finish_project_load()?;
+        }
+        Ok(())
+    }
+
+    fn finish_project_load(&mut self) -> Result<(), SessionRuntimeError> {
+        if !self.project_loading {
+            return Ok(());
+        }
+        self.project_loading = false;
+        if let Some(timestamp) = self.project_seek_after_index.take()
+            && self.driver.session.engine.is_some()
+        {
+            self.driver.seek_to(timestamp)?;
+        }
+        self.driver.session.project.dirty = false;
+        self.driver.session.revision = self.driver.session.revision.saturating_add(1);
+        Ok(())
     }
 
     fn start_index_task(&mut self, path: std::path::PathBuf, cache_dir: std::path::PathBuf) {
@@ -293,6 +475,9 @@ impl SessionRuntime {
                             let result = self.driver.add_reader(reader, pending.path);
                             self.start_queued_index();
                             result?;
+                            if self.pending_index.is_none() {
+                                self.finish_project_load()?;
+                            }
                             return Ok(true);
                         }
                         Err(error) => {
@@ -300,6 +485,9 @@ impl SessionRuntime {
                                 message: error.to_string(),
                             };
                             self.start_queued_index();
+                            if self.pending_index.is_none() {
+                                self.finish_project_load()?;
+                            }
                             return Err(PlaybackDriverError::from(error).into());
                         }
                     }
@@ -317,6 +505,9 @@ impl SessionRuntime {
                         message: "ASC index worker disconnected before reporting a result".into(),
                     };
                     self.start_queued_index();
+                    if self.pending_index.is_none() {
+                        self.finish_project_load()?;
+                    }
                     return Err(SessionRuntimeError::IndexWorkerDisconnected);
                 }
             }
@@ -692,6 +883,16 @@ fn canonical_or_original(path: &Path) -> PathBuf {
     path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
 }
 
+fn resolve_project_path(project_parent: &Path, path: &str) -> PathBuf {
+    let path = PathBuf::from(path);
+    let path = if path.is_absolute() {
+        path
+    } else {
+        project_parent.join(path)
+    };
+    canonical_or_original(&path)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -699,7 +900,8 @@ mod tests {
     use crate::data::client::ChartDataClient;
     use canscope_app_core::PlaybackStatus;
     use canscope_app_core::{
-        ChartViewState, FileChannelMapping, LaneMode, ProjectConfig, SourceChannelMapping,
+        ChartSignalJson, ChartViewState, DbcBinding, FileChannelMapping, FilterConfigJson,
+        LaneMode, LoadState, PlaylistEntryJson, ProjectConfig, SourceChannelMapping,
     };
     use std::fs;
     use std::time::Duration;
@@ -740,6 +942,85 @@ mod tests {
         assert_eq!(snapshot.project.path, Some(path));
         assert_eq!(snapshot.project.config, project);
         assert!(!snapshot.project.dirty);
+    }
+
+    #[test]
+    fn loading_project_restores_dbc_bindings_filters_and_selected_signals() {
+        let directory =
+            std::env::temp_dir().join(format!("canscope_project_load_{}", std::process::id()));
+        fs::create_dir_all(&directory).unwrap();
+        let dbc_path = directory.join("engine.dbc");
+        let asc_path = directory.join("trace.asc");
+        fs::write(
+            &dbc_path,
+            "BO_ 256 Engine: 1 ECU\n SG_ Speed : 0|8@1+ (1,0) [0|255] \"km/h\" ECU\n",
+        )
+        .unwrap();
+        fs::write(
+            &asc_path,
+            "date Wed Dec 31 10:00:00 2025\n\
+             base hex timestamps absolute\n\
+             Begin Triggerblock Wed Dec 31 10:00:00 2025\n\
+             0.000000 1 100 Rx d 1 AA\n\
+             0.020000 1 100 Rx d 1 BB\n\
+             End Triggerblock\n",
+        )
+        .unwrap();
+        let project_path = directory.join("session.canscope");
+        let project = ProjectConfig {
+            dbc_resources: vec!["engine.dbc".into()],
+            dbc_bindings: vec![DbcBinding {
+                bus_id: 0,
+                path: "engine.dbc".into(),
+            }],
+            channel_ids: vec![0],
+            chart_signals: vec![ChartSignalJson {
+                bus_id: 0,
+                can_id: 256,
+                signal_name: "Speed".into(),
+                unit: "km/h".into(),
+                ..ChartSignalJson::default()
+            }],
+            filters: FilterConfigJson {
+                can_id: "0x100".into(),
+                time_start: "1.25".into(),
+                ..FilterConfigJson::default()
+            },
+            playlist: Some(vec![PlaylistEntryJson {
+                file_path: "trace.asc".into(),
+                ..PlaylistEntryJson::default()
+            }]),
+            last_position: 0.01,
+            ..ProjectConfig::default()
+        };
+        let mut runtime = SessionRuntime::default();
+
+        runtime
+            .load_project(project, &project_path, directory.join("cache"))
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while matches!(runtime.snapshot().load, LoadState::Indexing { .. }) {
+            runtime.poll_index_task().unwrap();
+            assert!(
+                Instant::now() < deadline,
+                "project source indexing timed out"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        let snapshot = runtime.snapshot();
+        assert_eq!(snapshot.project.path, Some(project_path));
+        assert!(!snapshot.project.dirty);
+        assert_eq!(snapshot.filter.can_id, "0x100");
+        assert_eq!(snapshot.filter.time_start, Some(1.25));
+        assert_eq!(runtime.dbc_resources().len(), 1);
+        assert_eq!(runtime.channel_bindings().len(), 1);
+        assert_eq!(runtime.signals().len(), 1);
+        assert_eq!(runtime.signals()[0].key.signal_name.as_ref(), "Speed");
+        assert_eq!(runtime.playlist_entries().len(), 1);
+        assert_eq!(snapshot.playback.current_time, Some(0.01));
+        assert!(!snapshot.project.dirty);
+        fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]

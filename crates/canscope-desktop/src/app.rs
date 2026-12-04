@@ -1,8 +1,9 @@
 use canscope_app_core::{
     AppState, ChartSignalJson, ChartWindowState, Command, DbcCommand, Event, FilterConfigJson,
-    PanelKind, PanelLayoutJson, PlaybackCommand, TimeFormat, UI_LAYOUT_VERSION, UiLayout,
-    UiLayoutJson,
+    PanelKind, PanelLayoutJson, PlaybackCommand, ProjectConfig, TimeFormat, UI_LAYOUT_VERSION,
+    UiLayout, UiLayoutJson,
 };
+use canscope_chartdata::SeriesKey;
 use eframe::{App, CreationContext, Frame};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, TryRecvError};
@@ -68,7 +69,17 @@ pub struct CanScopeApp {
     dbc_file_dialog_receiver: Receiver<Vec<PathBuf>>,
     project_save_dialog_sender: Sender<Option<PathBuf>>,
     project_save_dialog_receiver: Receiver<Option<PathBuf>>,
+    project_open_dialog_sender: Sender<Result<Option<(PathBuf, ProjectConfig)>, String>>,
+    project_open_dialog_receiver: Receiver<Result<Option<(PathBuf, ProjectConfig)>, String>>,
+    pending_project_open: Option<(PathBuf, ProjectConfig)>,
     project_error: Option<String>,
+}
+
+#[derive(Clone, Copy)]
+enum ProjectSwitchDecision {
+    Save,
+    Discard,
+    Cancel,
 }
 
 impl CanScopeApp {
@@ -194,6 +205,7 @@ impl CanScopeApp {
             .expect("CanScope requires the WGPU renderer")
             .target_format;
         let (file_dialog_sender, file_dialog_receiver) = std::sync::mpsc::channel();
+        let (project_open_dialog_sender, project_open_dialog_receiver) = std::sync::mpsc::channel();
         let (dbc_file_dialog_sender, dbc_file_dialog_receiver) = std::sync::mpsc::channel();
         let (project_save_dialog_sender, project_save_dialog_receiver) = std::sync::mpsc::channel();
         let available_signal_groups = collect_available_signal_groups(&session);
@@ -220,6 +232,9 @@ impl CanScopeApp {
             dbc_file_dialog_receiver,
             project_save_dialog_sender,
             project_save_dialog_receiver,
+            project_open_dialog_sender,
+            project_open_dialog_receiver,
+            pending_project_open: None,
             project_error: None,
         }
     }
@@ -230,6 +245,7 @@ impl App for CanScopeApp {
         self.poll_file_dialog_results();
         self.poll_dbc_file_dialog_results();
         self.poll_project_save_dialog_result();
+        self.poll_project_open_dialog_result();
         if let Some(bench) = &self.bench
             && bench.complete()
         {
@@ -253,7 +269,7 @@ impl App for CanScopeApp {
             }
             Ok(false) => {}
             Err(error) => {
-                tracing::error!(error = %error, "startup ASC indexing failed");
+                tracing::error!(error = %error, "ASC indexing failed");
                 self.startup_traces.clear();
             }
         }
@@ -351,6 +367,35 @@ impl App for CanScopeApp {
                 self.project_error = None;
             }
         }
+        if self.pending_project_open.is_some() {
+            let mut decision = None;
+            egui::Window::new("未保存的工程")
+                .collapsible(false)
+                .resizable(false)
+                .show(root.ctx(), |ui| {
+                    ui.label("当前工程有未保存的更改。是否先保存再打开？");
+                    ui.horizontal(|ui| {
+                        if ui.button("保存并打开").clicked() {
+                            decision = Some(ProjectSwitchDecision::Save);
+                        }
+                        if ui.button("放弃并打开").clicked() {
+                            decision = Some(ProjectSwitchDecision::Discard);
+                        }
+                        if ui.button("取消").clicked() {
+                            decision = Some(ProjectSwitchDecision::Cancel);
+                        }
+                    });
+                });
+            match decision {
+                Some(ProjectSwitchDecision::Save) if self.state.session.project.dirty => {
+                    self.save_project(false)
+                }
+                Some(ProjectSwitchDecision::Save) => self.apply_pending_project_open(),
+                Some(ProjectSwitchDecision::Discard) => self.apply_pending_project_open(),
+                Some(ProjectSwitchDecision::Cancel) => self.pending_project_open = None,
+                None => {}
+            }
+        }
         if self.frame_table_state.clear_requested {
             self.session.clear_frame_log();
             self.frame_table_state.clear_requested = false;
@@ -382,6 +427,139 @@ impl App for CanScopeApp {
 }
 
 impl CanScopeApp {
+    fn open_project_file_dialog(&self) {
+        let sender = self.project_open_dialog_sender.clone();
+        let ctx = self.egui_ctx.clone();
+        std::thread::spawn(move || {
+            let result = rfd::FileDialog::new()
+                .add_filter("CanScope project", &["canscope"])
+                .pick_file()
+                .map(|path| {
+                    let project = config::load_project(&path).map_err(|error| error.to_string())?;
+                    Ok((path, project))
+                })
+                .transpose();
+            if sender.send(result).is_err() {
+                tracing::debug!("project open dialog result receiver closed");
+            }
+            ctx.request_repaint();
+        });
+    }
+
+    fn poll_project_open_dialog_result(&mut self) {
+        loop {
+            match self.project_open_dialog_receiver.try_recv() {
+                Ok(Ok(Some((path, project)))) => self.request_project_open(path, project),
+                Ok(Ok(None)) => {}
+                Ok(Err(error)) => self.show_project_error(error),
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    tracing::error!("project open dialog channel disconnected");
+                    break;
+                }
+            }
+        }
+    }
+
+    fn request_project_open(&mut self, path: PathBuf, project: ProjectConfig) {
+        if self.state.session.project.dirty {
+            self.pending_project_open = Some((path, project));
+        } else {
+            self.load_project(path, project);
+        }
+    }
+
+    fn apply_pending_project_open(&mut self) {
+        if let Some((path, project)) = self.pending_project_open.take() {
+            self.load_project(path, project);
+        }
+    }
+
+    fn load_project(&mut self, path: PathBuf, project: ProjectConfig) {
+        let Some(cache_dir) = config::cache_dir() else {
+            self.show_project_error("无法获取缓存目录".into());
+            return;
+        };
+        if let Err(error) = self.session.load_project(project, &path, cache_dir) {
+            self.show_project_error(error.to_string());
+            return;
+        }
+
+        self.frame_table_state = FrameTableState::default();
+        let snapshot = self.session.snapshot();
+        self.frame_table_state.filter = snapshot.filter.clone();
+        self.state.session.project.dirty = false;
+        self.state
+            .apply(Command::SetSessionSnapshot(Box::new(snapshot)));
+        self.state.apply(Command::SetFrameFilter(
+            self.frame_table_state.filter.clone(),
+        ));
+
+        if self.state.chart.is_some() {
+            self.state.chart = Some(ChartWindowState::default());
+        }
+        let signals = self.session.signals().to_vec();
+        if !signals.is_empty()
+            && !self
+                .state
+                .panels
+                .iter()
+                .any(|panel| panel.kind == PanelKind::Chart)
+        {
+            self.state.apply(Command::OpenPanel(PanelKind::Chart));
+        }
+        if self.state.chart.is_some() {
+            self.state.apply(Command::SetChartSignals(signals.clone()));
+            if let Some(chart) = &mut self.state.chart
+                && let Some(view) = &self.state.session.project.config.chart_view
+            {
+                chart.view.lanes = if view.view_mode == "stacked" {
+                    canscope_app_core::LaneMode::Split
+                } else {
+                    canscope_app_core::LaneMode::Overlay
+                };
+                chart.view.time_format = match view.time_format.as_str() {
+                    "absolute" => TimeFormat::Clock,
+                    "relative-days" => TimeFormat::RelativeMmSs,
+                    _ => TimeFormat::RelativeSecs,
+                };
+            }
+            let saved_signals = self.state.session.project.config.chart_signals.clone();
+            for saved in &saved_signals {
+                if !saved.visible
+                    && signals.iter().any(|signal| {
+                        signal.key.bus_id == saved.bus_id
+                            && signal.key.can_id == saved.can_id
+                            && signal.key.is_extended == saved.is_extended
+                            && signal.key.signal_name.as_ref() == saved.signal_name
+                    })
+                {
+                    let key = SeriesKey {
+                        bus_id: saved.bus_id,
+                        can_id: saved.can_id,
+                        is_extended: saved.is_extended,
+                        signal_name: saved.signal_name.clone().into_boxed_str(),
+                    };
+                    self.state.apply(Command::ToggleSignalVisible(key));
+                }
+            }
+        }
+        self.chart_client.set_signals(signals);
+        self.available_signal_groups = collect_available_signal_groups(&self.session);
+        self.available_signals_revision = self.session.dbc_revision();
+        self.project_error = None;
+        if let Err(error) =
+            config::record_recent_project(&path, &self.state.session.project.config.name)
+        {
+            self.show_project_error(format!("工程已打开，但更新最近工程列表失败：{error}"));
+        }
+    }
+
+    fn show_project_error(&mut self, error: String) {
+        tracing::error!(error = %error, "project operation failed");
+        self.project_error = Some(error);
+    }
+
     fn open_project_save_dialog(&self) {
         let sender = self.project_save_dialog_sender.clone();
         let ctx = self.egui_ctx.clone();
@@ -512,20 +690,21 @@ impl CanScopeApp {
 
         match config::save_project(&path, &project) {
             Ok(()) => {
+                let recent_result = config::record_recent_project(&path, &project.name);
                 self.session.mark_project_saved(path.clone(), project);
                 self.state.apply(Command::SetSessionSnapshot(Box::new(
                     self.session.snapshot(),
                 )));
-                self.project_error = match config::record_recent_project(
-                    &path,
-                    &self.state.session.project.config.name,
-                ) {
+                self.project_error = match recent_result {
                     Ok(_) => None,
                     Err(error) => {
                         tracing::error!(error = %error, "failed to update recent projects");
                         Some(format!("工程已保存，但更新最近工程列表失败：{error}"))
                     }
                 };
+                if self.pending_project_open.is_some() {
+                    self.apply_pending_project_open();
+                }
             }
             Err(error) => {
                 tracing::error!(error = %error, "failed to save project");
@@ -742,6 +921,7 @@ impl CanScopeApp {
                     self.session
                         .update_project_editor_fields(&self.state.session.project.config);
                 }
+                Event::OpenProjectRequested => self.open_project_file_dialog(),
                 Event::SaveProjectRequested => self.save_project(false),
                 Event::SaveProjectAsRequested => self.save_project(true),
                 _ => {}
