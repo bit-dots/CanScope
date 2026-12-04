@@ -29,6 +29,7 @@ pub use panel::{PanelId, PanelKind, PanelRect, PanelSize, PanelWindow, SnapState
 pub use persistence::{UI_LAYOUT_VERSION, UiLayout};
 pub use playback::{
     DecodedSample, PlaybackDriver, PlaybackDriverError, PlaybackTick, PlaylistEntrySnapshot,
+    SourceQuerySnapshot,
 };
 pub use project::{
     ChartSignalJson, ChartViewJson, DbcBinding, FileChannelMapping, FilterConfigJson,

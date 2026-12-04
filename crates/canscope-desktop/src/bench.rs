@@ -295,6 +295,8 @@ fn percentile(values: &[f64], quantile: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use canscope_app_core::FrameRow;
+    use canscope_core::CanFrame;
 
     #[test]
     fn percentile_uses_nearest_rank_for_small_samples() {
@@ -367,5 +369,50 @@ mod tests {
         assert_eq!(run.report()["frames"], 300);
         assert!(run.take_report().is_some());
         assert!(run.take_report().is_none());
+    }
+
+    #[test]
+    #[ignore = "manual pause snapshot clone benchmark"]
+    fn benchmark_frame_log_pause_snapshot_clone_at_capacity() {
+        let mut log = crate::data::session_runtime::FrameLog::default();
+        for index in 0..200_000 {
+            log.append_test_row(FrameRow {
+                frame: CanFrame {
+                    timestamp: index as f64 / 1000.0,
+                    bus_id: 0,
+                    can_id: 0x100,
+                    is_extended: false,
+                    is_remote: false,
+                    is_fd: false,
+                    is_brs: false,
+                    is_error: false,
+                    is_tx: false,
+                    dlc: 8,
+                    data: [0xAA; 64],
+                },
+                message_name: Some("EngineStatus".into()),
+                time_origin: 0.0,
+                start_time: Some("2025-12-31T13:15:30".into()),
+            });
+        }
+
+        let mut samples_ms = Vec::with_capacity(30);
+        for _ in 0..30 {
+            let started = Instant::now();
+            let snapshot = std::hint::black_box(log.clone());
+            samples_ms.push(started.elapsed().as_secs_f64() * 1000.0);
+            std::hint::black_box(snapshot);
+        }
+        samples_ms.sort_by(f64::total_cmp);
+        let p95 = samples_ms[(samples_ms.len() * 95).div_ceil(100) - 1];
+        let row_storage_mb =
+            std::mem::size_of::<(u64, FrameRow)>() as f64 * 200_000.0 / (1024.0 * 1024.0);
+        println!(
+            "FrameLog pause clone at 200k rows: p95={p95:.3}ms, inline row storage={row_storage_mb:.1}MiB (excluding String allocations)"
+        );
+        assert!(
+            p95 < 1000.0 / 55.0,
+            "FrameLog pause snapshot clone p95 {p95:.3}ms exceeds the 55fps budget"
+        );
     }
 }

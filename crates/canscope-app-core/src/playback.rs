@@ -4,7 +4,7 @@ use std::sync::Mutex;
 use std::time::Instant;
 
 use canscope_chartdata::SeriesKey;
-use canscope_core::{CanFrame, CanFrameStream};
+use canscope_core::{CanFrame, CanFrameStream, StreamMetadata};
 use canscope_parser::{AscReader, FrameQuery, ParseError};
 use canscope_playback::{
     LoopScope, PlaybackEngine, PlaybackError, PlaybackFrame, PlaybackMode, PlaybackState,
@@ -26,6 +26,64 @@ struct SourceQuery {
     entry_index: usize,
     query: FrameQuery,
     candidate_count: u64,
+}
+
+pub struct SourceQuerySnapshot {
+    revision: u64,
+    entries: Vec<SourceQueryEntrySnapshot>,
+    dbc: crate::DbcRegistry,
+}
+
+struct SourceQueryEntrySnapshot {
+    index_path: PathBuf,
+    metadata: StreamMetadata,
+    timestamp_origin: f64,
+    file_name: String,
+    file_path: String,
+    enabled: bool,
+    global_start_offset: f64,
+    global_end_offset: Option<f64>,
+    play_start_offset: f64,
+    play_end_offset: Option<f64>,
+    channel_mapping: HashMap<u8, u8>,
+}
+
+impl SourceQuerySnapshot {
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    pub fn open_driver(&self) -> Result<PlaybackDriver, PlaybackDriverError> {
+        let mut engine = PlaylistEngine::new();
+        for entry in &self.entries {
+            let reader = AscReader::open_query_index(
+                &entry.index_path,
+                entry.metadata.clone(),
+                entry.timestamp_origin,
+            )?;
+            let source = AscSource::from_reader(reader, &entry.file_path);
+            engine.add_entry(PlaylistEntry {
+                engine: PlaybackEngine::new(source),
+                file_name: entry.file_name.clone(),
+                file_path: entry.file_path.clone(),
+                enabled: entry.enabled,
+                global_start_offset: entry.global_start_offset,
+                global_end_offset: entry.global_end_offset,
+                play_start_offset: entry.play_start_offset,
+                play_end_offset: entry.play_end_offset,
+            });
+            engine.set_file_channel_mapping(&entry.file_path, entry.channel_mapping.clone())?;
+        }
+
+        let mut driver = PlaybackDriver::default();
+        if !engine.entries().is_empty() {
+            engine.set_dbcs(self.dbc.merged_dbcs())?;
+            driver.session.engine = Some(engine);
+        }
+        driver.session.dbc = self.dbc.clone();
+        driver.source_query_revision = self.revision;
+        Ok(driver)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -259,6 +317,37 @@ impl PlaybackDriver {
 
     pub fn source_query_revision(&self) -> u64 {
         self.source_query_revision
+    }
+
+    pub fn source_query_snapshot(&self) -> SourceQuerySnapshot {
+        let entries = self
+            .session
+            .engine
+            .as_ref()
+            .map_or_else(Vec::new, |engine| {
+                engine
+                    .entries()
+                    .iter()
+                    .map(|entry| SourceQueryEntrySnapshot {
+                        index_path: entry.engine.stream().query_index_path().to_path_buf(),
+                        metadata: entry.engine.metadata().clone(),
+                        timestamp_origin: entry.engine.stream().timestamp_origin(),
+                        file_name: entry.file_name.clone(),
+                        file_path: entry.file_path.clone(),
+                        enabled: entry.enabled,
+                        global_start_offset: entry.global_start_offset,
+                        global_end_offset: entry.global_end_offset,
+                        play_start_offset: entry.play_start_offset,
+                        play_end_offset: entry.play_end_offset,
+                        channel_mapping: engine.file_channel_mapping(&entry.file_path),
+                    })
+                    .collect()
+            });
+        SourceQuerySnapshot {
+            revision: self.source_query_revision,
+            entries,
+            dbc: self.session.dbc.clone(),
+        }
     }
 
     pub fn playlist_entries(&self) -> Vec<PlaylistEntrySnapshot> {
@@ -1201,6 +1290,15 @@ mod tests {
         let time_page = driver.query_frame_page(&time_filter, 0, 10).unwrap();
         assert_eq!(time_page.total, 1);
         assert_eq!(time_page.rows[0].frame.can_id, 0x200);
+
+        let query_driver = driver.source_query_snapshot().open_driver().unwrap();
+        let snapshot_page = query_driver.query_frame_page(&name_filter, 1, 1).unwrap();
+        assert_eq!(snapshot_page.total, second_name_page.total);
+        assert_eq!(snapshot_page.rows, second_name_page.rows);
+        assert_eq!(
+            snapshot_page.previous_timestamp,
+            second_name_page.previous_timestamp
+        );
 
         driver.play().unwrap();
         assert!(matches!(
