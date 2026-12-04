@@ -15,6 +15,8 @@ use crate::data::session_runtime::SessionRuntime;
 use crate::data::synthetic::SyntheticRuntime;
 use crate::ui::frame_table::FrameTableState;
 use crate::ui::playback::PlaybackPanelState;
+use crate::ui::resource::ResourcePanelState;
+use crate::ui::sidebar::SidebarState;
 use crate::{config, fonts, theme, ui};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -53,12 +55,34 @@ pub struct CanScopeApp {
     startup_traces: VecDeque<PathBuf>,
     frame_table_state: FrameTableState,
     playback_panel_state: PlaybackPanelState,
+    resource_panel_state: ResourcePanelState,
+    sidebar_state: SidebarState,
+    available_signal_groups: Vec<canscope_app_core::DbcSignalGroup>,
+    available_signals_revision: u64,
+    dbc_error: Option<String>,
     egui_ctx: egui::Context,
     file_dialog_sender: Sender<Result<Vec<PathBuf>, String>>,
     file_dialog_receiver: Receiver<Result<Vec<PathBuf>, String>>,
+    dbc_file_dialog_sender: Sender<Vec<PathBuf>>,
+    dbc_file_dialog_receiver: Receiver<Vec<PathBuf>>,
 }
 
 impl CanScopeApp {
+    fn open_dbc_file_dialog(&self) {
+        let sender = self.dbc_file_dialog_sender.clone();
+        let ctx = self.egui_ctx.clone();
+        std::thread::spawn(move || {
+            let paths = rfd::FileDialog::new()
+                .add_filter("DBC files", &["dbc"])
+                .pick_files()
+                .unwrap_or_default();
+            if sender.send(paths).is_err() {
+                tracing::debug!("DBC file dialog result receiver closed");
+            }
+            ctx.request_repaint();
+        });
+    }
+
     pub fn new(
         cc: &CreationContext<'_>,
         bench_config: Option<BenchConfig>,
@@ -122,14 +146,17 @@ impl CanScopeApp {
         let mut session = SessionRuntime::default();
         let mut startup_traces: VecDeque<_> = startup_files.traces.into();
         let startup_dbc_paths = startup_files.dbcs;
+        let mut startup_dbc_errors = Vec::new();
         for dbc_path in &startup_dbc_paths {
             match session.import_dbc(dbc_path) {
                 Ok(()) => {}
                 Err(error) => {
                     tracing::error!(path = %dbc_path.display(), error = %error, "failed to load startup DBC");
+                    startup_dbc_errors.push(format!("{}: {error}", dbc_path.display()));
                 }
             }
         }
+        let dbc_error = (!startup_dbc_errors.is_empty()).then(|| startup_dbc_errors.join("\n"));
         if !startup_traces.is_empty() {
             if let Some(cache_dir) = config::cache_dir() {
                 if let Some(path) = startup_traces.pop_front() {
@@ -163,6 +190,9 @@ impl CanScopeApp {
             .expect("CanScope requires the WGPU renderer")
             .target_format;
         let (file_dialog_sender, file_dialog_receiver) = std::sync::mpsc::channel();
+        let (dbc_file_dialog_sender, dbc_file_dialog_receiver) = std::sync::mpsc::channel();
+        let available_signal_groups = collect_available_signal_groups(&session);
+        let available_signals_revision = session.dbc_revision();
         Self {
             state,
             synthetic,
@@ -173,9 +203,16 @@ impl CanScopeApp {
             startup_traces,
             frame_table_state: FrameTableState::default(),
             playback_panel_state: PlaybackPanelState::default(),
+            resource_panel_state: ResourcePanelState::default(),
+            sidebar_state: SidebarState::default(),
+            available_signal_groups,
+            available_signals_revision,
+            dbc_error,
             egui_ctx: cc.egui_ctx.clone(),
             file_dialog_sender,
             file_dialog_receiver,
+            dbc_file_dialog_sender,
+            dbc_file_dialog_receiver,
         }
     }
 }
@@ -183,6 +220,7 @@ impl CanScopeApp {
 impl App for CanScopeApp {
     fn ui(&mut self, root: &mut egui::Ui, frame: &mut Frame) {
         self.poll_file_dialog_results();
+        self.poll_dbc_file_dialog_results();
         if let Some(bench) = &self.bench
             && bench.complete()
         {
@@ -260,9 +298,10 @@ impl App for CanScopeApp {
             bench.metrics.record_interactive_x_range_change();
         }
         let mut events = ui::ribbon::render(root, &mut self.state);
-        let available_signals: Vec<_> = (0..16)
-            .flat_map(|bus_id| self.session.dbc_signals(bus_id))
-            .collect();
+        if self.available_signals_revision != self.session.dbc_revision() {
+            self.available_signal_groups = collect_available_signal_groups(&self.session);
+            self.available_signals_revision = self.session.dbc_revision();
+        }
         let time_format = self
             .state
             .chart
@@ -273,8 +312,9 @@ impl App for CanScopeApp {
         events.extend(ui::sidebar::render(
             root,
             &mut self.state,
+            &mut self.sidebar_state,
             &signals,
-            &available_signals,
+            &self.available_signal_groups,
         ));
         events.extend(ui::workspace::render(
             root,
@@ -283,6 +323,9 @@ impl App for CanScopeApp {
             &self.session,
             &mut self.frame_table_state,
             &mut self.playback_panel_state,
+            &mut self.resource_panel_state,
+            &self.available_signal_groups,
+            self.dbc_error.as_deref(),
             latest,
             self.target_format,
         ));
@@ -361,6 +404,39 @@ impl CanScopeApp {
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => {
                     tracing::error!("file dialog result channel disconnected");
+                    break;
+                }
+            }
+        }
+    }
+
+    fn poll_dbc_file_dialog_results(&mut self) {
+        loop {
+            match self.dbc_file_dialog_receiver.try_recv() {
+                Ok(paths) => {
+                    if paths.is_empty() {
+                        continue;
+                    }
+                    let mut errors = Vec::new();
+                    for path in paths {
+                        match self.session.import_dbc(&path) {
+                            Ok(()) => {}
+                            Err(error) => {
+                                let message = format!("{}: {error}", path.display());
+                                tracing::error!(error = %message, "failed to import DBC");
+                                errors.push(message);
+                            }
+                        }
+                    }
+                    self.dbc_error = if errors.is_empty() {
+                        None
+                    } else {
+                        Some(errors.join("\n"))
+                    };
+                }
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    tracing::error!("DBC file dialog result channel disconnected");
                     break;
                 }
             }
@@ -447,6 +523,10 @@ impl CanScopeApp {
                 }
                 Event::DbcCommandRequested(command) => {
                     let result = match command {
+                        DbcCommand::OpenFileDialog => {
+                            self.open_dbc_file_dialog();
+                            Ok(())
+                        }
                         DbcCommand::Import(path) => self.session.import_dbc(path).map(|_| ()),
                         DbcCommand::Remove(path) => self.session.remove_dbc(path).map(|_| ()),
                         DbcCommand::SetChannelBindings {
@@ -454,12 +534,20 @@ impl CanScopeApp {
                             enabled,
                             paths,
                         } => self.session.bind_dbc(bus_id, enabled, paths).map(|_| ()),
+                        DbcCommand::RemoveChannel(bus_id) => {
+                            self.session.remove_channel(bus_id).map(|_| ())
+                        }
                         DbcCommand::SetConflictPolicy(policy) => {
                             self.session.set_conflict_policy(policy).map(|_| ())
                         }
                     };
-                    if let Err(error) = result {
-                        tracing::error!(error = %error, "DBC command failed");
+                    match result {
+                        Ok(()) => self.dbc_error = None,
+                        Err(error) => {
+                            let message = error.to_string();
+                            tracing::error!(error = %message, "DBC command failed");
+                            self.dbc_error = Some(message);
+                        }
                     }
                 }
                 Event::ChartSignalsChanged => {
@@ -516,6 +604,14 @@ fn collect_trace_files(folder: PathBuf) -> Result<Vec<PathBuf>, String> {
     }
     files.sort();
     Ok(files)
+}
+
+fn collect_available_signal_groups(
+    session: &SessionRuntime,
+) -> Vec<canscope_app_core::DbcSignalGroup> {
+    (0..16)
+        .flat_map(|bus_id| session.dbc_signal_groups(bus_id))
+        .collect()
 }
 
 fn ensure_chart_signals(state: &mut AppState, signals: &[canscope_app_core::ChartSignalRef]) {

@@ -5,6 +5,7 @@ use crate::data::session_runtime::SessionRuntime;
 use crate::theme::{BG_SECONDARY, BG_TERTIARY, BORDER, TEXT_PRIMARY};
 use crate::ui::frame_table::FrameTableState;
 use crate::ui::playback::PlaybackPanelState;
+use crate::ui::resource::ResourcePanelState;
 use canscope_app_core::{AppState, Event, PanelKind, PanelRect};
 use egui::{Align2, Area, Id, Pos2, Sense, Ui};
 
@@ -21,6 +22,9 @@ pub fn render(
     session: &SessionRuntime,
     frame_table_state: &mut FrameTableState,
     playback_panel_state: &mut PlaybackPanelState,
+    resource_panel_state: &mut ResourcePanelState,
+    available_signal_groups: &[canscope_app_core::DbcSignalGroup],
+    dbc_error: Option<&str>,
     latest: f64,
     target_format: TextureFormat,
 ) -> Vec<Event> {
@@ -83,6 +87,7 @@ pub fn render(
     let loop_scope = session.loop_scope();
     let dbc_resources = session.dbc_resources();
     let channel_bindings = session.channel_bindings();
+    let dbc_conflict = session.dbc_conflict_policy();
     let playlist_entries = session.playlist_entries();
     let start_time = state.session.source_meta.start_time.clone();
     let source_query_revision = session.source_query_revision();
@@ -284,9 +289,19 @@ pub fn render(
                                     &playback_snapshot,
                                     playback_mode,
                                     loop_scope,
+                                    &playlist_entries,
+                                ));
+                            }
+                            PanelKind::Resource => {
+                                events.extend(crate::ui::resource::render(
+                                    ui,
+                                    state,
+                                    resource_panel_state,
                                     &dbc_resources,
                                     &channel_bindings,
-                                    &playlist_entries,
+                                    dbc_conflict,
+                                    available_signal_groups,
+                                    dbc_error,
                                 ));
                             }
                             _ => {

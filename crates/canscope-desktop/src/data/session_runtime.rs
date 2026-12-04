@@ -287,6 +287,11 @@ impl SessionRuntime {
         Ok(())
     }
 
+    pub fn remove_channel(&mut self, bus_id: u8) -> Result<(), SessionRuntimeError> {
+        self.driver.remove_channel(bus_id)?;
+        Ok(())
+    }
+
     pub fn set_conflict_policy(
         &mut self,
         policy: DbcConflictPolicy,
@@ -317,6 +322,10 @@ impl SessionRuntime {
         &self.signals
     }
 
+    pub fn dbc_signal_groups(&self, bus_id: u8) -> Vec<canscope_app_core::DbcSignalGroup> {
+        self.driver.session.dbc.bound_signal_groups(bus_id)
+    }
+
     pub fn dbc_signals(&self, bus_id: u8) -> Vec<ChartSignalRef> {
         self.driver.session.dbc.chart_signals(bus_id)
     }
@@ -327,6 +336,14 @@ impl SessionRuntime {
 
     pub fn channel_bindings(&self) -> Vec<ChannelBinding> {
         self.driver.session.dbc.channels.clone()
+    }
+
+    pub fn dbc_revision(&self) -> u64 {
+        self.driver.session.dbc.revision
+    }
+
+    pub fn dbc_conflict_policy(&self) -> DbcConflictPolicy {
+        self.driver.session.dbc.conflict
     }
 
     pub fn select_signals(

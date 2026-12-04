@@ -42,6 +42,7 @@ pub enum PlaybackCommand {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum DbcCommand {
+    OpenFileDialog,
     Import(PathBuf),
     Remove(PathBuf),
     SetChannelBindings {
@@ -49,6 +50,7 @@ pub enum DbcCommand {
         enabled: bool,
         paths: Vec<PathBuf>,
     },
+    RemoveChannel(u8),
     SetConflictPolicy(DbcConflictPolicy),
 }
 
