@@ -28,6 +28,14 @@ pub struct ResourcePanelState {
 }
 
 impl ResourcePanelState {
+    pub fn select_channels_tab(&mut self) {
+        self.tab = ResourceTab::Channels;
+    }
+
+    pub fn select_dbcs_tab(&mut self) {
+        self.tab = ResourceTab::Dbcs;
+    }
+
     pub fn discard_draft(&mut self, bindings: &[ChannelBinding], conflict: DbcConflictPolicy) {
         self.channels = bindings.to_vec();
         self.conflict = conflict;
@@ -549,6 +557,7 @@ fn conflict_label(policy: DbcConflictPolicy) -> &'static str {
 mod tests {
     use super::*;
     use canscope_app_core::FrameFilter;
+    use egui_kittest::{Harness, kittest::Queryable};
 
     #[test]
     fn discarding_resource_draft_restores_bindings_and_clears_pending_removals() {
@@ -722,5 +731,66 @@ mod tests {
             &[],
             std::slice::from_ref(&group)
         ));
+    }
+
+    #[test]
+    fn project_ribbon_shortcuts_open_the_matching_resource_tabs() {
+        for (button, expected_tab) in [
+            ("通道", ResourceTab::Channels),
+            ("数据库", ResourceTab::Dbcs),
+        ] {
+            let mut app_state = AppState::default();
+            let mut ribbon_state = crate::ui::ribbon::RibbonState::default();
+            let mut panel_state = ResourcePanelState::default();
+            let mut harness = Harness::builder().allow_missing_glyphs().build_ui(|ui| {
+                crate::ui::ribbon::render_with_state(
+                    ui,
+                    &mut app_state,
+                    &mut ribbon_state,
+                    &mut panel_state,
+                    true,
+                );
+            });
+
+            harness.get_by_label("项目").click();
+            harness.run();
+            harness.get_by_label(button).click();
+            harness.run();
+            drop(harness);
+
+            assert_eq!(panel_state.tab, expected_tab);
+            assert!(
+                app_state
+                    .panels
+                    .iter()
+                    .any(|panel| panel.kind == canscope_app_core::PanelKind::Resource)
+            );
+        }
+    }
+
+    #[test]
+    fn project_configuration_shortcuts_are_disabled_during_playback() {
+        let mut app_state = AppState::default();
+        app_state.session.playback.state = PlaybackStatus::Playing;
+        let mut ribbon_state = crate::ui::ribbon::RibbonState::default();
+        let mut panel_state = ResourcePanelState::default();
+        let mut harness = Harness::builder().allow_missing_glyphs().build_ui(|ui| {
+            crate::ui::ribbon::render_with_state(
+                ui,
+                &mut app_state,
+                &mut ribbon_state,
+                &mut panel_state,
+                true,
+            );
+        });
+
+        harness.get_by_label("项目").click();
+        harness.run();
+        harness.get_by_label("通道").click();
+        harness.run();
+        drop(harness);
+
+        assert!(app_state.panels.is_empty());
+        assert_eq!(panel_state.tab, ResourceTab::Dbcs);
     }
 }
