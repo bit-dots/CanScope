@@ -1,9 +1,11 @@
 use std::collections::BTreeSet;
 
 use crate::data::client::{ChartDataClient, SignalSummary};
-use crate::theme::{ERROR, signal_color};
+use crate::theme::{ERROR, TEXT_SECONDARY, signal_color};
+use crate::ui::components;
 use canscope_app_core::{AppState, ChartSignalRef, Command, DbcSignalGroup, Event, PanelKind};
 use egui::Ui;
+use egui_lucide::Lucide;
 
 const SIGNAL_SUMMARY_REFRESH_SECONDS: f64 = 0.1;
 
@@ -54,10 +56,24 @@ pub fn render(
         .exact_size(state.ui.sidebar_width)
         .show(root, |ui| {
             ui.horizontal(|ui| {
+                ui.add(components::icon_with_color(
+                    Lucide::Activity,
+                    18.0,
+                    TEXT_SECONDARY,
+                ));
                 ui.heading("信号");
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.label(signals.len().to_string());
-                    if ui.small_button("收起").clicked() {
+                    if ui
+                        .add(
+                            egui::Button::image(
+                                components::icon(Lucide::PanelLeftClose, 16.0).image(),
+                            )
+                            .frame_when_inactive(false),
+                        )
+                        .on_hover_text("收起信号侧栏")
+                        .clicked()
+                    {
                         state.apply(Command::ToggleSidebar);
                     }
                 });
