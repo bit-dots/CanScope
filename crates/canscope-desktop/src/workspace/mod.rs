@@ -155,10 +155,12 @@ pub fn render(
                     let frame = egui::Frame::new()
                         .fill(BG_SECONDARY)
                         .stroke(egui::Stroke::new(1.0, BORDER))
-                        .corner_radius(4.0)
-                        .inner_margin(8.0);
+                        .corner_radius(0.0)
+                        .inner_margin(0.0);
                     frame.show(ui, |ui| {
                         ui.set_min_size(rect.size());
+                        let item_spacing_y = ui.spacing().item_spacing.y;
+                        ui.spacing_mut().item_spacing.y = 0.0;
                         let title_bar = ui.allocate_rect(
                             egui::Rect::from_min_size(
                                 ui.cursor().min,
@@ -166,7 +168,12 @@ pub fn render(
                             ),
                             Sense::click_and_drag(),
                         );
-                        ui.painter().rect_filled(title_bar.rect, 4.0, BG_TERTIARY);
+                        ui.spacing_mut().item_spacing.y = item_spacing_y;
+                        ui.painter().rect_filled(title_bar.rect, 0.0, BG_SECONDARY);
+                        ui.painter().line_segment(
+                            [title_bar.rect.left_bottom(), title_bar.rect.right_bottom()],
+                            egui::Stroke::new(1.0, BORDER),
+                        );
                         let panel_icon = match panel.kind {
                             PanelKind::Chart => Lucide::ChartNoAxesCombined,
                             PanelKind::FrameMonitor => Lucide::TableProperties,
@@ -185,7 +192,7 @@ pub fn render(
                             title_bar.rect.left_center() + egui::vec2(34.0, 0.0),
                             Align2::LEFT_CENTER,
                             &title,
-                            sans_font(13.0, 500),
+                            sans_font(12.0, 600),
                             TEXT_PRIMARY,
                         );
 
@@ -196,7 +203,7 @@ pub fn render(
                         );
                         let close_response = ui.interact(close_rect, close_id, Sense::click());
                         if close_response.hovered() {
-                            ui.painter().rect_filled(close_rect, 3.0, BG_SECONDARY);
+                            ui.painter().rect_filled(close_rect, 3.0, BG_TERTIARY);
                         }
                         if close_response.has_focus() {
                             ui.painter().rect_stroke(
@@ -223,7 +230,7 @@ pub fn render(
                         let minimize_response =
                             ui.interact(minimize_rect, minimize_id, Sense::click());
                         if minimize_response.hovered() {
-                            ui.painter().rect_filled(minimize_rect, 3.0, BG_SECONDARY);
+                            ui.painter().rect_filled(minimize_rect, 3.0, BG_TERTIARY);
                         }
                         if minimize_response.has_focus() {
                             ui.painter().rect_stroke(
