@@ -155,6 +155,7 @@ pub struct FrameTableState {
     search_scanned_until: u64,
     search_result_index: Option<usize>,
     selected_indices: BTreeSet<usize>,
+    marked_indices: BTreeSet<usize>,
     selection_anchor: Option<usize>,
     selected_row: Option<FrameRow>,
     show_properties: bool,
@@ -1363,33 +1364,61 @@ pub fn render(
                                             )),
                                             egui::Sense::click(),
                                         );
-                                        if response.clicked() {
-                                            select_row(
-                                                state,
-                                                index,
-                                                ui.input(|input| input.modifiers),
-                                                total,
-                                            );
-                                            state.selected_row = Some(row.clone());
-                                            state.show_properties = true;
-                                            state.scroll_to_index = None;
-                                        }
-                                        if response.secondary_clicked() {
-                                            state.selected_indices.clear();
-                                            state.selected_indices.insert(index);
-                                            state.selection_anchor = Some(index);
-                                            state.selected_row = Some(row.clone());
-                                        }
                                         if state.scroll_to_index == Some(index) {
                                             response.scroll_to_me(Some(egui::Align::Center));
                                             state.scroll_to_index = None;
                                         }
+                                        let mut mark_clicked = false;
                                         ui.horizontal(|ui| {
                                             ui.spacing_mut().item_spacing.x = 0.0;
-                                            ui.allocate_exact_size(
+                                            let marked = state.marked_indices.contains(&index);
+                                            let mark_rect = egui::Rect::from_min_size(
+                                                ui.cursor().min,
                                                 Vec2::new(UTILITY_COLUMN_WIDTH, ROW_HEIGHT),
-                                                Sense::hover(),
                                             );
+                                            let hovered = ui.ctx().input(|input| {
+                                                input
+                                                    .pointer
+                                                    .hover_pos()
+                                                    .is_some_and(|pos| mark_rect.contains(pos))
+                                            });
+                                            let label =
+                                                if marked { "取消标记" } else { "标记" };
+                                            let mark_response = ui
+                                                .add_sized(
+                                                    Vec2::new(UTILITY_COLUMN_WIDTH, ROW_HEIGHT),
+                                                    egui::Button::image(
+                                                        crate::ui::components::icon_with_color(
+                                                            Lucide::Star,
+                                                            13.0,
+                                                            if marked || hovered {
+                                                                crate::theme::ACCENT
+                                                            } else {
+                                                                color_with_alpha(
+                                                                    crate::theme::TEXT_MUTED,
+                                                                    0.55,
+                                                                )
+                                                            },
+                                                        )
+                                                        .image(),
+                                                    )
+                                                    .frame(false)
+                                                    .min_size(Vec2::ZERO),
+                                                )
+                                                .on_hover_text(label);
+                                            mark_response.widget_info(|| {
+                                                egui::WidgetInfo::labeled(
+                                                    egui::Role::Button,
+                                                    true,
+                                                    label,
+                                                )
+                                            });
+                                            if mark_response.clicked() {
+                                                if !state.marked_indices.remove(&index) {
+                                                    state.marked_indices.insert(index);
+                                                }
+                                                mark_clicked = true;
+                                            }
                                             for column in &columns {
                                                 let width = widths[column_index(*column)];
                                                 let text = match column {
@@ -1555,6 +1584,23 @@ pub fn render(
                                                 }
                                             }
                                         });
+                                        if response.clicked() && !mark_clicked {
+                                            select_row(
+                                                state,
+                                                index,
+                                                ui.input(|input| input.modifiers),
+                                                total,
+                                            );
+                                            state.selected_row = Some(row.clone());
+                                            state.show_properties = true;
+                                            state.scroll_to_index = None;
+                                        }
+                                        if response.secondary_clicked() {
+                                            state.selected_indices.clear();
+                                            state.selected_indices.insert(index);
+                                            state.selection_anchor = Some(index);
+                                            state.selected_row = Some(row.clone());
+                                        }
                                         let painter = ui.painter();
                                         let mut divider_x = row_rect.left() + UTILITY_COLUMN_WIDTH;
                                         painter.line_segment(
@@ -3211,6 +3257,42 @@ mod tests {
         let state = state.borrow();
         assert!(state.table_paused);
         assert_eq!(state.paused_snapshot.as_ref().map(FrameLog::len), Some(1));
+    }
+
+    #[test]
+    fn row_mark_star_toggles_without_selecting_the_row() {
+        let mut log = FrameLog::default();
+        log.append_test_row(frame(1.0, 0x100));
+        let session = SessionRuntime::default();
+        let state = Rc::new(RefCell::new(FrameTableState::default()));
+        let app_state = Rc::new(RefCell::new(AppState::default()));
+        let state_for_ui = Rc::clone(&state);
+        let app_state_for_ui = Rc::clone(&app_state);
+        let mut harness = Harness::builder()
+            .with_size([900.0, 300.0])
+            .allow_missing_glyphs()
+            .with_accessibility_check(false)
+            .build_ui(|ui| {
+                render(
+                    ui,
+                    &mut state_for_ui.borrow_mut(),
+                    &mut app_state_for_ui.borrow_mut(),
+                    &log,
+                    &session,
+                    0,
+                    None,
+                );
+            });
+
+        harness.get_by_label("标记").click();
+        harness.run();
+        assert!(state.borrow().marked_indices.contains(&0));
+        assert!(state.borrow().selected_indices.is_empty());
+        assert!(!state.borrow().show_properties);
+
+        harness.get_by_label("取消标记").click();
+        harness.run();
+        assert!(!state.borrow().marked_indices.contains(&0));
     }
 
     #[test]
