@@ -1,4 +1,7 @@
 use super::*;
+use egui::{Align, Layout, RichText, Ui, Vec2};
+use egui_lucide::Lucide;
+use std::path::{Path, PathBuf};
 
 pub(super) fn render(
     ui: &mut Ui,
@@ -7,262 +10,852 @@ pub(super) fn render(
     resources: &[DbcResource],
     bindings: &[ChannelBinding],
     conflict: DbcConflictPolicy,
-    signal_groups: &[canscope_app_core::DbcSignalGroup],
     error: Option<&str>,
     close_dialog: &mut bool,
 ) -> Vec<Event> {
     let mut events = Vec::new();
     sync_channel_draft(panel_state, bindings, conflict);
-    render_edit_status(ui, state, error);
-
-    let mut search = panel_state.channel_search.clone();
-    ui.horizontal(|ui| {
-        ui.label("搜索");
-        ui.add(
-            egui::TextEdit::singleline(&mut search)
-                .hint_text("DBC、CAN、ID、信号名或单位")
-                .desired_width(240.0),
-        );
-    });
-
     let can_edit = state.session.playback.state == PlaybackStatus::Stopped;
-    let mut selected_channel = panel_state.selected_channel;
-    let mut remove_channel = None;
+    egui::Frame::new()
+        .inner_margin(egui::Margin::symmetric(12, 8))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.add(crate::ui::components::icon(Lucide::Network, 16.0));
+                ui.label(
+                    RichText::new("通道管理")
+                        .font(crate::theme::sans_font(14.0, 600))
+                        .color(crate::theme::TEXT_PRIMARY),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if crate::ui::components::icon_button(ui, Lucide::X, 15.0, "关闭", true)
+                        .clicked()
+                    {
+                        *close_dialog = true;
+                    }
+                });
+            });
+            ui.separator();
+            render_edit_status(ui, state, error);
+
+            crate::ui::components::toolbar(ui, |ui| {
+                if crate::ui::components::icon_button(
+                    ui,
+                    Lucide::Plus,
+                    16.0,
+                    "新增通道",
+                    can_edit && panel_state.channels.len() < 16,
+                )
+                .clicked()
+                {
+                    add_channel(panel_state);
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if crate::ui::components::icon_button(
+                        ui,
+                        Lucide::Settings,
+                        16.0,
+                        "通道配置设置",
+                        can_edit,
+                    )
+                    .clicked()
+                    {
+                        panel_state.channel_settings_draft = panel_state.conflict;
+                        panel_state.channel_settings_open = true;
+                    }
+                });
+            });
+
+            let main_height = (ui.available_height() - 44.0).max(80.0);
+            ui.horizontal(|ui| {
+                ui.allocate_ui_with_layout(
+                    Vec2::new(210.0, main_height),
+                    Layout::top_down(Align::Min),
+                    |sidebar| render_channel_list(sidebar, panel_state, can_edit),
+                );
+                ui.separator();
+                let detail_width = ui.available_width();
+                ui.allocate_ui_with_layout(
+                    Vec2::new(detail_width, main_height),
+                    Layout::top_down(Align::Min),
+                    |detail| {
+                        egui::ScrollArea::vertical()
+                            .id_salt("channel-config-detail")
+                            .auto_shrink([false, false])
+                            .show(detail, |detail| {
+                                render_channel_detail(detail, panel_state, resources, can_edit)
+                            });
+                    },
+                );
+            });
+
+            ui.separator();
+            ui.horizontal(|ui| {
+                if crate::ui::components::button(
+                    ui,
+                    "取消",
+                    crate::ui::components::ButtonVariant::Default,
+                )
+                .clicked()
+                {
+                    panel_state.discard_draft(bindings, conflict);
+                    *close_dialog = true;
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let confirm = ui
+                        .add_enabled_ui(can_edit, |ui| {
+                            crate::ui::components::button(
+                                ui,
+                                "确定",
+                                crate::ui::components::ButtonVariant::Accent,
+                            )
+                        })
+                        .inner;
+                    if confirm.clicked() {
+                        append_channel_changes(
+                            state,
+                            bindings,
+                            &panel_state.channels,
+                            conflict,
+                            panel_state.conflict,
+                            &mut events,
+                        );
+                        panel_state.dirty = false;
+                        *close_dialog = true;
+                    }
+
+                    let apply = ui
+                        .add_enabled_ui(can_edit && panel_state.dirty, |ui| {
+                            crate::ui::components::button(
+                                ui,
+                                "应用",
+                                crate::ui::components::ButtonVariant::Default,
+                            )
+                        })
+                        .inner;
+                    if apply.clicked() {
+                        append_channel_changes(
+                            state,
+                            bindings,
+                            &panel_state.channels,
+                            conflict,
+                            panel_state.conflict,
+                            &mut events,
+                        );
+                        panel_state.dirty = false;
+                    }
+                });
+            });
+        });
+    events
+}
+
+fn render_channel_list(ui: &mut Ui, panel_state: &mut ResourcePanelState, can_edit: bool) {
+    let mut remove_bus = None;
+    egui::ScrollArea::vertical()
+        .id_salt("channel-config-channel-list")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            if panel_state.channels.is_empty() {
+                ui.centered_and_justified(|ui| {
+                    ui.vertical_centered(|ui| {
+                        ui.add(crate::ui::components::icon(Lucide::Radio, 20.0));
+                        ui.label("尚未添加通道");
+                        ui.label(
+                            RichText::new("使用上方 + 按钮添加")
+                                .font(crate::theme::sans_font(11.0, 400))
+                                .color(crate::theme::TEXT_MUTED),
+                        );
+                    });
+                });
+                return;
+            }
+
+            for channel in &mut panel_state.channels {
+                let selected = panel_state.selected_channel == Some(channel.bus_id);
+                let bus_id = channel.bus_id;
+                egui::Frame::new()
+                    .fill(if selected {
+                        crate::theme::ACCENT.gamma_multiply(0.12)
+                    } else {
+                        crate::theme::BG_SECONDARY
+                    })
+                    .stroke(egui::Stroke::new(1.0, crate::theme::BORDER))
+                    .corner_radius(egui::CornerRadius::same(4))
+                    .inner_margin(egui::Margin::symmetric(6, 2))
+                    .show(ui, |ui| {
+                        ui.set_min_height(34.0);
+                        ui.horizontal_centered(|ui| {
+                            let mut enabled = channel.enabled;
+                            if ui
+                                .add_enabled(can_edit, egui::Checkbox::new(&mut enabled, ""))
+                                .on_hover_text(if enabled {
+                                    "参与 DBC 解析"
+                                } else {
+                                    "不参与 DBC 解析"
+                                })
+                                .changed()
+                            {
+                                channel.enabled = enabled;
+                                panel_state.dirty = true;
+                            }
+                            if ui
+                                .selectable_label(selected, format!("CAN {}", channel.bus_id + 1))
+                                .clicked()
+                            {
+                                panel_state.selected_channel = Some(bus_id);
+                                panel_state.resource_picker_open = false;
+                                panel_state.channel_error = None;
+                            }
+                            if ui
+                                .add_enabled_ui(can_edit, |ui| {
+                                    crate::ui::components::icon_button_ghost_with_color(
+                                        ui,
+                                        Lucide::Trash,
+                                        13.0,
+                                        crate::theme::TEXT_MUTED,
+                                        &format!("删除 CAN {}", bus_id + 1),
+                                        crate::theme::BG_TERTIARY,
+                                        egui::Stroke::NONE,
+                                    )
+                                })
+                                .inner
+                                .clicked()
+                            {
+                                remove_bus = Some(bus_id);
+                            }
+                        });
+                    });
+                ui.add_space(2.0);
+            }
+        });
+    if let Some(bus_id) = remove_bus {
+        remove_channel(panel_state, bus_id);
+    }
+}
+
+fn render_channel_detail(
+    ui: &mut Ui,
+    panel_state: &mut ResourcePanelState,
+    resources: &[DbcResource],
+    can_edit: bool,
+) {
+    let Some(bus_id) = panel_state.selected_channel else {
+        ui.centered_and_justified(|ui| {
+            ui.label("选择或添加一个通道以查看配置。");
+        });
+        return;
+    };
+    let Some(channel_index) = panel_state
+        .channels
+        .iter()
+        .position(|channel| channel.bus_id == bus_id)
+    else {
+        return;
+    };
+    let paths = panel_state.channels[channel_index].dbc_paths.clone();
+
+    ui.add_space(10.0);
     ui.horizontal(|ui| {
-        ui.heading("逻辑通道");
-        if ui
-            .add_enabled(can_edit, egui::Button::new("新增通道"))
-            .clicked()
+        ui.add(crate::ui::components::icon(Lucide::Network, 15.0));
+        ui.label(
+            RichText::new("硬件映射")
+                .font(crate::theme::sans_font(12.0, 500))
+                .color(crate::theme::TEXT_MUTED),
+        );
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.label(
+                RichText::new("暂未支持")
+                    .font(crate::theme::sans_font(10.0, 400))
+                    .color(crate::theme::TEXT_MUTED),
+            );
+        });
+    });
+    ui.add_space(4.0);
+
+    ui.horizontal(|ui| {
+        if crate::ui::components::icon_button_ghost_with_color(
+            ui,
+            if panel_state.database_expanded {
+                Lucide::ChevronDown
+            } else {
+                Lucide::ChevronRight
+            },
+            14.0,
+            crate::theme::TEXT_SECONDARY,
+            if panel_state.database_expanded {
+                "折叠数据库节点"
+            } else {
+                "展开数据库节点"
+            },
+            crate::theme::BG_TERTIARY,
+            egui::Stroke::NONE,
+        )
+        .clicked()
         {
-            if let Some(bus_id) = (0..16).find(|bus_id| {
-                !panel_state
-                    .channels
-                    .iter()
-                    .any(|channel| channel.bus_id == *bus_id)
-            }) {
-                panel_state.channels.push(ChannelBinding::new(bus_id));
-                panel_state.channels.sort_by_key(|channel| channel.bus_id);
-                selected_channel = Some(bus_id);
-                panel_state.dirty = true;
+            panel_state.database_expanded = !panel_state.database_expanded;
+            if !panel_state.database_expanded {
+                panel_state.resource_picker_open = false;
             }
         }
-    });
-    ui.add_enabled_ui(can_edit, |ui| {
-        egui::ComboBox::from_label("DBC 冲突策略")
-            .selected_text(conflict_label(panel_state.conflict))
-            .show_ui(ui, |ui| {
-                for (policy, label) in [
-                    (DbcConflictPolicy::LastWins, "后绑定优先"),
-                    (DbcConflictPolicy::FirstWins, "先绑定优先"),
-                ] {
-                    if ui
-                        .selectable_value(&mut panel_state.conflict, policy, label)
-                        .changed()
-                    {
-                        panel_state.dirty = true;
-                    }
-                }
+        ui.add(crate::ui::components::icon(Lucide::Database, 15.0));
+        ui.label(
+            RichText::new("数据库")
+                .font(crate::theme::sans_font(12.0, 500))
+                .color(crate::theme::TEXT_PRIMARY),
+        );
+        egui::Frame::new()
+            .fill(crate::theme::BG_TERTIARY)
+            .corner_radius(egui::CornerRadius::same(3))
+            .inner_margin(egui::Margin::symmetric(5, 2))
+            .show(ui, |ui| {
+                ui.label(
+                    RichText::new(paths.len().to_string())
+                        .font(crate::theme::mono_font(10.0, 400))
+                        .color(crate::theme::TEXT_SECONDARY),
+                );
+            });
+
+        let help_button = crate::ui::components::icon_button_ghost_with_color(
+            ui,
+            Lucide::CircleQuestionMark,
+            14.0,
+            crate::theme::TEXT_MUTED,
+            "数据库节点说明",
+            crate::theme::BG_TERTIARY,
+            egui::Stroke::NONE,
+        );
+        help_button.clone().on_hover_text(
+            "管理当前通道绑定的 DBC。点击添加按钮绑定文件；拖动手柄调整顺序，点击解绑图标移除。",
+        );
+        if help_button.clicked() {
+            panel_state.database_help_open = !panel_state.database_help_open;
+        } else if help_button.gained_focus() {
+            panel_state.database_help_open = true;
+        }
+        egui::Popup::from_response(&help_button)
+            .open_bool(&mut panel_state.database_help_open)
+            .width(260.0)
+            .show(|ui| {
+                ui.label(
+                    RichText::new(
+                        "管理当前通道绑定的 DBC。点击添加按钮绑定文件；拖动手柄调整顺序，点击解绑图标移除。",
+                    )
+                    .font(crate::theme::sans_font(11.0, 400))
+                    .color(crate::theme::TEXT_SECONDARY),
+                );
             });
     });
-    if panel_state.channels.is_empty() {
-        ui.label("尚未创建逻辑通道。");
-    }
-    ui.columns(2, |columns| {
-        columns[0].set_min_width(120.0);
-        egui::ScrollArea::vertical().show(&mut columns[0], |ui| {
-            for channel in &panel_state.channels {
-                ui.horizontal(|ui| {
-                    if ui
-                        .selectable_label(
-                            selected_channel == Some(channel.bus_id),
-                            format!("CAN {}", channel.bus_id + 1),
-                        )
-                        .clicked()
-                    {
-                        selected_channel = Some(channel.bus_id);
-                    }
-                    if channel.dbc_paths.is_empty()
-                        && ui
-                            .add_enabled(can_edit, egui::Button::new("删除"))
-                            .on_hover_text("删除通道")
-                            .clicked()
-                    {
-                        remove_channel = Some(channel.bus_id);
-                    }
-                });
-            }
-        });
-        columns[1].vertical(|ui| {
-            if let Some(bus_id) = selected_channel
-                && let Some(channel) = panel_state
-                    .channels
-                    .iter_mut()
-                    .find(|channel| channel.bus_id == bus_id)
-            {
-                ui.heading(format!("CAN {}", channel.bus_id + 1));
-                if ui
-                    .add_enabled(
-                        can_edit,
-                        egui::Checkbox::new(&mut channel.enabled, "启用 DBC 解析"),
-                    )
-                    .changed()
-                {
-                    panel_state.dirty = true;
+
+    if panel_state.database_expanded {
+        let child_start = ui.cursor().min;
+        ui.horizontal(|ui| {
+            ui.add_space(16.0);
+            ui.vertical(|ui| {
+                if paths.is_empty() {
+                    ui.label(
+                        RichText::new("尚未绑定 DBC")
+                            .font(crate::theme::sans_font(11.0, 400))
+                            .color(crate::theme::TEXT_MUTED),
+                    );
                 }
-                ui.separator();
-                ui.label("硬件映射（暂未支持）");
-                ui.label(format!("数据库 · {} 项", channel.dbc_paths.len()));
-                let mut remove_binding = None;
-                for index in 0..channel.dbc_paths.len() {
-                    ui.horizontal(|ui| {
-                        ui.label(format!("{}. ", index + 1));
-                        ui.label(
-                            channel
-                                .dbc_paths
-                                .get(index)
-                                .and_then(|path| {
-                                    resources.iter().find(|resource| &resource.path == path)
-                                })
-                                .map_or_else(
-                                    || "未知 DBC".to_string(),
-                                    |resource| resource.name.clone(),
-                                ),
-                        );
-                        if index > 0
-                            && ui
-                                .add_enabled(
-                                    can_edit,
-                                    egui::Button::image(Lucide::ArrowUp.size(16.0).image())
-                                        .min_size(egui::vec2(28.0, 28.0)),
-                                )
-                                .on_hover_text("上移")
-                                .clicked()
-                        {
-                            channel.dbc_paths.swap(index, index - 1);
-                            panel_state.dirty = true;
-                        }
-                        if index + 1 < channel.dbc_paths.len()
-                            && ui
-                                .add_enabled(
-                                    can_edit,
-                                    egui::Button::image(Lucide::ArrowDown.size(16.0).image())
-                                        .min_size(egui::vec2(28.0, 28.0)),
-                                )
-                                .on_hover_text("下移")
-                                .clicked()
-                        {
-                            channel.dbc_paths.swap(index, index + 1);
-                            panel_state.dirty = true;
-                        }
-                        if ui
-                            .add_enabled(can_edit, egui::Button::new("解除"))
-                            .clicked()
-                        {
-                            remove_binding = Some(index);
-                        }
-                    });
-                }
-                if let Some(index) = remove_binding {
-                    channel.dbc_paths.remove(index);
-                    panel_state.dirty = true;
-                }
-                ui.add_enabled_ui(can_edit, |ui| {
-                    ui.menu_button("添加 DBC", |ui| {
-                        let available: Vec<_> = resources
-                            .iter()
-                            .filter(|resource| {
-                                !channel.dbc_paths.contains(&resource.path)
-                                    && resource_matches_search(
-                                        resource,
-                                        &search,
-                                        std::slice::from_ref(channel),
-                                        signal_groups,
+                let mut reorder = None;
+                let mut remove_index = None;
+                for (index, path) in paths.iter().enumerate() {
+                    let (_, dropped) = ui.dnd_drop_zone::<usize, _>(
+                        egui::Frame::new()
+                            .fill(crate::theme::BG_SECONDARY)
+                            .inner_margin(egui::Margin::same(0)),
+                        |row| {
+                            row.set_min_width(row.available_width());
+                            row.set_min_height(36.0);
+                            row.horizontal_centered(|row| {
+                                egui::Frame::new()
+                                    .fill(crate::theme::BG_TERTIARY)
+                                    .corner_radius(egui::CornerRadius::same(3))
+                                    .inner_margin(egui::Margin::symmetric(5, 3))
+                                    .show(row, |row| {
+                                        row.label(
+                                            RichText::new(format!("{:02}", index + 1))
+                                                .font(crate::theme::mono_font(10.0, 400))
+                                                .color(crate::theme::TEXT_MUTED),
+                                        );
+                                    });
+                                row.add(crate::ui::components::icon(Lucide::FileText, 15.0));
+                                let filename = file_name(path);
+                                row.add(
+                                    egui::Label::new(
+                                        RichText::new(&filename)
+                                            .font(crate::theme::sans_font(12.0, 400))
+                                            .color(crate::theme::TEXT_PRIMARY),
                                     )
-                            })
-                            .collect();
-                        if available.is_empty() {
-                            ui.label("暂无可绑定的 DBC");
+                                    .truncate(),
+                                )
+                                .on_hover_text(path.display().to_string());
+                                row.with_layout(
+                                    Layout::right_to_left(Align::Center),
+                                    |actions| {
+                                        if actions
+                                            .add_enabled_ui(can_edit, |actions| {
+                                                crate::ui::components::icon_button_ghost_with_color(
+                                                    actions,
+                                                    Lucide::Link2Off,
+                                                    14.0,
+                                                    crate::theme::TEXT_MUTED,
+                                                    "解除绑定",
+                                                    crate::theme::BG_TERTIARY,
+                                                    egui::Stroke::NONE,
+                                                )
+                                            })
+                                            .inner
+                                            .clicked()
+                                        {
+                                            remove_index = Some(index);
+                                        }
+                                        let handle_response = if can_edit {
+                                            actions
+                                                .dnd_drag_source(
+                                                    actions.make_persistent_id((
+                                                        "channel-dbc-order",
+                                                        bus_id,
+                                                        index,
+                                                    )),
+                                                    index,
+                                                    |handle_ui| {
+                                                        crate::ui::components::icon_button_ghost_with_color(
+                                                            handle_ui,
+                                                            Lucide::Grip,
+                                                            14.0,
+                                                            crate::theme::TEXT_MUTED,
+                                                            "拖动调整顺序；聚焦后可用方向键调整",
+                                                            crate::theme::BG_TERTIARY,
+                                                            egui::Stroke::NONE,
+                                                        )
+                                                    },
+                                                )
+                                                .inner
+                                        } else {
+                                            crate::ui::components::icon_button(
+                                                actions,
+                                                Lucide::Grip,
+                                                14.0,
+                                                "拖动调整顺序",
+                                                false,
+                                            )
+                                        };
+                                        let key_target = if handle_response.has_focus() {
+                                            actions.input_mut(|input| {
+                                                if input.consume_key(
+                                                    egui::Modifiers::NONE,
+                                                    egui::Key::ArrowUp,
+                                                ) {
+                                                    index.checked_sub(1)
+                                                } else if input.consume_key(
+                                                    egui::Modifiers::NONE,
+                                                    egui::Key::ArrowDown,
+                                                ) {
+                                                    (index + 1 < paths.len()).then_some(index + 1)
+                                                } else {
+                                                    None
+                                                }
+                                            })
+                                        } else {
+                                            None
+                                        };
+                                        if let Some(target) = key_target {
+                                            reorder = Some((index, target));
+                                        }
+                                    },
+                                );
+                            });
+                        },
+                    );
+                    if let Some(source) = dropped {
+                        reorder = Some((*source, index));
+                    }
+                }
+                ui.horizontal(|ui| {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let available: Vec<_> = available_resources(resources, &paths);
+                        let add_button = ui
+                            .add_enabled(
+                                can_edit && !available.is_empty(),
+                                egui::Button::image(Lucide::Link2.size(14.0).image())
+                                    .min_size(Vec2::splat(24.0))
+                                    .frame_when_inactive(false),
+                            )
+                            .on_hover_text(if available.is_empty() {
+                                "暂无可绑定的 DBC"
+                            } else {
+                                "绑定 DBC"
+                            });
+                        if add_button.clicked() {
+                            panel_state.resource_picker_open =
+                                !panel_state.resource_picker_open;
                         }
-                        for resource in available {
-                            if ui.button(&resource.name).clicked() {
-                                channel.dbc_paths.push(resource.path.clone());
-                                panel_state.dirty = true;
-                                ui.close();
+                        let mut picker_open = panel_state.resource_picker_open;
+                        let mut attach_path = None;
+                        egui::Popup::from_response(&add_button)
+                            .open_bool(&mut picker_open)
+                            .width(260.0)
+                            .show(|picker| {
+                                picker.label("选择已导入的 DBC");
+                                picker.separator();
+                                for resource in &available {
+                                    if picker
+                                        .button(file_name(&resource.path))
+                                        .on_hover_text(resource.path.display().to_string())
+                                        .clicked()
+                                    {
+                                        attach_path = Some(resource.path.clone());
+                                    }
+                                }
+                            });
+                        panel_state.resource_picker_open = picker_open;
+                        if let Some(path) = attach_path {
+                            if let Some(channel) = panel_state.channels.get_mut(channel_index) {
+                                channel.dbc_paths.push(path);
                             }
+                            panel_state.dirty = true;
+                            panel_state.resource_picker_open = false;
+                            panel_state.channel_error = None;
                         }
                     });
                 });
-                if channel.dbc_paths.is_empty()
-                    && ui
-                        .add_enabled(can_edit, egui::Button::new("删除通道"))
-                        .clicked()
-                {
-                    remove_channel = Some(channel.bus_id);
+
+                if let Some(index) = remove_index {
+                    if let Some(channel) = panel_state.channels.get_mut(channel_index) {
+                        channel.dbc_paths.remove(index);
+                    }
+                    panel_state.dirty = true;
+                    panel_state.resource_picker_open = false;
+                    panel_state.channel_error = None;
                 }
-                ui.separator();
-                ui.heading("已应用网络信号");
-                let channel_groups: Vec<_> = signal_groups
-                    .iter()
-                    .filter(|group| {
-                        group.bus_id == channel.bus_id
-                            && signal_group_matches_search(group, &search)
-                    })
-                    .collect();
-                for group in channel_groups {
-                    egui::CollapsingHeader::new(format!(
-                        "{} · {}0x{:X}",
-                        group.message_name,
-                        if group.is_extended { "EXT " } else { "" },
-                        group.can_id
-                    ))
-                    .show(ui, |ui| {
-                        ui.label(format!("DBC · {}", group.dbc_name));
-                        for signal in &group.signals {
-                            let label = if signal.unit.is_empty() {
-                                signal.name.clone()
-                            } else {
-                                format!("{} ({})", signal.name, signal.unit)
-                            };
-                            if ui.selectable_label(false, label).clicked() {
-                                events.push(select_can_id_filter(state, group.can_id));
-                            }
-                        }
-                    });
+                if let Some((source, target)) = reorder {
+                    if let Some(channel) = panel_state.channels.get_mut(channel_index) {
+                        reorder_paths(&mut channel.dbc_paths, source, target);
+                    }
+                    panel_state.dirty = true;
                 }
-            }
+            });
         });
-    });
-    if let Some(bus_id) = remove_channel {
-        panel_state.channels.retain(|item| item.bus_id != bus_id);
-        selected_channel = panel_state.channels.first().map(|channel| channel.bus_id);
+        let child_end = ui.cursor().min;
+        ui.painter().vline(
+            child_start.x + 8.0,
+            child_start.y..=child_end.y,
+            egui::Stroke::new(1.0, crate::theme::BORDER),
+        );
+    }
+
+    if let Some(error) = panel_state.channel_error.as_deref() {
+        ui.add_space(8.0);
+        ui.colored_label(crate::theme::ERROR, error);
+    }
+}
+
+fn add_channel(panel_state: &mut ResourcePanelState) {
+    if panel_state.channels.len() >= 16 {
+        return;
+    }
+    if let Some(bus_id) = (0..16).find(|bus_id| {
+        !panel_state
+            .channels
+            .iter()
+            .any(|channel| channel.bus_id == *bus_id)
+    }) {
+        panel_state.channels.push(ChannelBinding::new(bus_id));
+        panel_state.channels.sort_by_key(|channel| channel.bus_id);
+        panel_state.selected_channel = Some(bus_id);
+        panel_state.resource_picker_open = false;
+        panel_state.channel_error = None;
         panel_state.dirty = true;
     }
-    panel_state.selected_channel = selected_channel;
-    ui.separator();
-    ui.horizontal(|ui| {
-        if ui
-            .add_enabled(can_edit && panel_state.dirty, egui::Button::new("应用"))
-            .clicked()
-        {
-            append_channel_changes(
-                state,
-                bindings,
-                &panel_state.channels,
-                conflict,
-                panel_state.conflict,
-                &mut events,
-            );
-            panel_state.dirty = false;
-            *close_dialog = true;
+}
+
+fn remove_channel(panel_state: &mut ResourcePanelState, bus_id: u8) {
+    if panel_state
+        .channels
+        .iter()
+        .find(|channel| channel.bus_id == bus_id)
+        .is_some_and(|channel| !channel.dbc_paths.is_empty())
+    {
+        panel_state.selected_channel = Some(bus_id);
+        panel_state.channel_error =
+            Some("该通道仍绑定 DBC，请先在右侧数据库区域解除绑定。".to_string());
+        return;
+    }
+
+    panel_state
+        .channels
+        .retain(|channel| channel.bus_id != bus_id);
+    if panel_state.selected_channel == Some(bus_id) {
+        panel_state.selected_channel = panel_state.channels.first().map(|channel| channel.bus_id);
+    }
+    panel_state.resource_picker_open = false;
+    panel_state.channel_error = None;
+    panel_state.dirty = true;
+}
+
+fn available_resources<'a>(
+    resources: &'a [DbcResource],
+    bound_paths: &[PathBuf],
+) -> Vec<&'a DbcResource> {
+    let mut available: Vec<_> = resources
+        .iter()
+        .filter(|resource| {
+            resource.loaded
+                && resource
+                    .path
+                    .extension()
+                    .is_some_and(|extension| extension.eq_ignore_ascii_case("dbc"))
+                && !bound_paths.contains(&resource.path)
+        })
+        .collect();
+    available.sort_by_key(|resource| file_name(&resource.path).to_lowercase());
+    available
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_name()
+        .unwrap_or(path.as_os_str())
+        .to_string_lossy()
+        .into_owned()
+}
+
+fn reorder_paths(paths: &mut Vec<PathBuf>, source: usize, target: usize) {
+    if source >= paths.len() || target >= paths.len() || source == target {
+        return;
+    }
+    let moved = paths.remove(source);
+    paths.insert(target.min(paths.len()), moved);
+}
+
+pub(super) fn render_settings(
+    ctx: &egui::Context,
+    state: &AppState,
+    panel_state: &mut ResourcePanelState,
+) {
+    if !panel_state.channel_settings_open {
+        return;
+    }
+
+    let mut close_dialog = false;
+    let response = egui::Modal::new(egui::Id::unique(egui::IdSalt::new(
+        "channel-config-settings-modal",
+    )))
+    .backdrop_color(crate::theme::OVERLAY_BG)
+    .frame(
+        egui::Frame::new()
+            .fill(crate::theme::BG_SECONDARY)
+            .stroke(egui::Stroke::new(1.0, crate::theme::BORDER))
+            .corner_radius(egui::CornerRadius::same(6))
+            .inner_margin(egui::Margin::same(16)),
+    )
+    .show(ctx, |ui| {
+        let can_edit = state.session.playback.state == PlaybackStatus::Stopped;
+        ui.set_min_size(Vec2::new(560.0, 340.0));
+        ui.horizontal(|ui| {
+            ui.add(crate::ui::components::icon(Lucide::Settings, 16.0));
+            ui.heading("通道设置");
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if crate::ui::components::icon_button(ui, Lucide::X, 14.0, "关闭", true).clicked()
+                {
+                    close_dialog = true;
+                }
+            });
+        });
+        ui.separator();
+        ui.add_space(8.0);
+        ui.label(
+            RichText::new("重复 CAN ID 的处理方式")
+                .font(crate::theme::sans_font(13.0, 600))
+                .color(crate::theme::TEXT_PRIMARY),
+        );
+        ui.add_space(8.0);
+        for (policy, label, description) in [
+            (
+                DbcConflictPolicy::LastWins,
+                "后绑定的 DBC 覆盖先绑定的",
+                "同一通道、CAN ID 和帧格式下，列表中靠后的 DBC 定义生效。",
+            ),
+            (
+                DbcConflictPolicy::FirstWins,
+                "先绑定的 DBC 优先",
+                "同一通道、CAN ID 和帧格式下，列表中靠前的 DBC 定义生效。",
+            ),
+        ] {
+            let selected = panel_state.channel_settings_draft == policy;
+            egui::Frame::new()
+                .fill(if selected {
+                    crate::theme::ACCENT.gamma_multiply(0.10)
+                } else {
+                    crate::theme::BG_SECONDARY
+                })
+                .stroke(egui::Stroke::new(1.0, crate::theme::BORDER))
+                .corner_radius(egui::CornerRadius::same(4))
+                .inner_margin(egui::Margin::symmetric(10, 8))
+                .show(ui, |ui| {
+                    ui.add_enabled_ui(can_edit, |ui| {
+                        ui.radio_value(
+                            &mut panel_state.channel_settings_draft,
+                            policy,
+                            RichText::new(label)
+                                .font(crate::theme::sans_font(12.0, 600))
+                                .color(crate::theme::TEXT_PRIMARY),
+                        );
+                    });
+                    ui.indent(label, |ui| {
+                        ui.label(
+                            RichText::new(description)
+                                .font(crate::theme::sans_font(11.0, 400))
+                                .color(crate::theme::TEXT_SECONDARY),
+                        );
+                    });
+                });
+            ui.add_space(6.0);
         }
-        if ui
-            .add_enabled(can_edit && panel_state.dirty, egui::Button::new("取消"))
-            .clicked()
-        {
-            panel_state.discard_draft(bindings, conflict);
-            *close_dialog = true;
-        }
+        ui.label(
+            RichText::new(
+                "设置作用于整个工程。标准帧与扩展帧分别处理，不会互相覆盖；DBC 顺序决定优先级。",
+            )
+            .font(crate::theme::sans_font(11.0, 400))
+            .color(crate::theme::TEXT_MUTED),
+        );
+        ui.add_space(12.0);
+        ui.separator();
+        ui.horizontal(|ui| {
+            if ui
+                .add_enabled(can_edit, egui::Button::new("恢复默认"))
+                .clicked()
+            {
+                panel_state.channel_settings_draft = DbcConflictPolicy::LastWins;
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui
+                    .add_enabled_ui(can_edit, |ui| {
+                        crate::ui::components::button(
+                            ui,
+                            "确定",
+                            crate::ui::components::ButtonVariant::Accent,
+                        )
+                    })
+                    .inner
+                    .clicked()
+                {
+                    if can_edit && panel_state.channel_settings_draft != panel_state.conflict {
+                        panel_state.conflict = panel_state.channel_settings_draft;
+                        panel_state.dirty = true;
+                    }
+                    close_dialog = true;
+                }
+                if ui.button("取消").clicked() {
+                    close_dialog = true;
+                }
+            });
+        });
     });
-    panel_state.channel_search = search;
-    events
+    panel_state.channel_settings_open = !(close_dialog || response.should_close());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn adding_channel_uses_lowest_available_id_and_respects_channel_limit() {
+        let mut panel_state = ResourcePanelState {
+            channels: vec![ChannelBinding::new(0), ChannelBinding::new(2)],
+            ..ResourcePanelState::default()
+        };
+
+        add_channel(&mut panel_state);
+
+        assert_eq!(panel_state.selected_channel, Some(1));
+        assert!(
+            panel_state
+                .channels
+                .iter()
+                .any(|channel| channel.bus_id == 1)
+        );
+
+        panel_state.channels = (0..16).map(ChannelBinding::new).collect();
+        panel_state.dirty = false;
+        add_channel(&mut panel_state);
+
+        assert_eq!(panel_state.channels.len(), 16);
+        assert!(!panel_state.dirty);
+    }
+
+    #[test]
+    fn deleting_channel_requires_unbinding_its_databases_first() {
+        let mut bound_channel = ChannelBinding::new(3);
+        bound_channel.dbc_paths.push(PathBuf::from("engine.dbc"));
+        let mut panel_state = ResourcePanelState {
+            channels: vec![ChannelBinding::new(0), bound_channel],
+            selected_channel: Some(0),
+            ..ResourcePanelState::default()
+        };
+
+        remove_channel(&mut panel_state, 3);
+
+        assert_eq!(panel_state.channels.len(), 2);
+        assert_eq!(panel_state.selected_channel, Some(3));
+        assert!(panel_state.channel_error.is_some());
+        assert!(!panel_state.dirty);
+    }
+
+    #[test]
+    fn dbc_picker_only_lists_loaded_and_unbound_dbc_resources() {
+        let resources = vec![
+            DbcResource {
+                path: PathBuf::from("engine.dbc"),
+                name: "engine.dbc".into(),
+                loaded: true,
+                error: None,
+            },
+            DbcResource {
+                path: PathBuf::from("broken.dbc"),
+                name: "broken.dbc".into(),
+                loaded: false,
+                error: Some("invalid DBC".into()),
+            },
+            DbcResource {
+                path: PathBuf::from("notes.txt"),
+                name: "notes.txt".into(),
+                loaded: true,
+                error: None,
+            },
+        ];
+
+        assert_eq!(
+            available_resources(&resources, &[PathBuf::from("engine.dbc")]),
+            Vec::<&DbcResource>::new()
+        );
+        assert_eq!(
+            available_resources(&resources, &[])
+                .iter()
+                .map(|resource| resource.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["engine.dbc"]
+        );
+    }
+
+    #[test]
+    fn dbc_binding_reorder_matches_target_row_drop_position() {
+        let mut paths = vec![
+            PathBuf::from("first.dbc"),
+            PathBuf::from("second.dbc"),
+            PathBuf::from("third.dbc"),
+        ];
+
+        reorder_paths(&mut paths, 0, 2);
+
+        assert_eq!(
+            paths,
+            vec![
+                PathBuf::from("second.dbc"),
+                PathBuf::from("third.dbc"),
+                PathBuf::from("first.dbc"),
+            ]
+        );
+    }
 }
