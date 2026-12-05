@@ -3008,6 +3008,12 @@ mod tests {
         harness.get_by_label("打开报文监控设置").click();
         harness.run();
         assert!(state.borrow().settings_window.is_open());
+        let time_column = harness.get_by_label("时间").rect();
+        let channel_column = harness.get_by_label("通道").rect();
+        assert!(
+            channel_column.left() - time_column.left() > 150.0,
+            "display columns should use the legacy two-column grid"
+        );
         harness.get_by_label("行为").click();
         harness.run();
         harness.get_by_label("变化字节高亮").click();
