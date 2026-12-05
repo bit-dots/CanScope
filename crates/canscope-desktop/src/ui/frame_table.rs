@@ -1773,7 +1773,16 @@ pub fn render(
             );
         },
     );
-    render_statusbar(ui, state, app_state, source_mode, total, display_log.len());
+    render_statusbar(
+        ui,
+        state,
+        app_state,
+        session,
+        display_log,
+        source_mode,
+        total,
+        display_log.len(),
+    );
     state.paused_snapshot = paused_snapshot;
     if state.filter != initial_filter {
         events.push(app_state.apply(Command::SetFrameFilter(state.filter.clone())));
@@ -1921,6 +1930,8 @@ fn render_statusbar(
     ui: &mut Ui,
     state: &FrameTableState,
     app_state: &AppState,
+    session: &SessionRuntime,
+    display_log: &FrameLog,
     source_mode: bool,
     total: u64,
     display_total: usize,
@@ -1937,37 +1948,112 @@ fn render_statusbar(
             .max_rect(rect.shrink2(Vec2::new(8.0, 0.0)))
             .layout(Layout::left_to_right(Align::Center)),
         |status| {
+            status.spacing_mut().item_spacing.x = 12.0;
             if state.table_paused {
-                status.colored_label(crate::theme::ACCENT, "已暂停");
+                status.label(
+                    egui::RichText::new("已暂停")
+                        .font(sans_font(10.5, 400))
+                        .color(crate::theme::ACCENT),
+                );
             }
             if source_mode && state.table_paused {
-                status.small("已冻结当前源过滤结果；筛选变更在继续后生效");
+                status.label(
+                    egui::RichText::new("已冻结当前源过滤结果；筛选变更在继续后生效")
+                        .font(sans_font(10.5, 400))
+                        .color(crate::theme::ACCENT),
+                );
             }
             if let Some(error) = &state.source_error {
-                status.colored_label(ERROR, format!("源查询失败：{error}"));
+                status.label(
+                    egui::RichText::new(format!("源查询失败：{error}"))
+                        .font(sans_font(10.5, 400))
+                        .color(ERROR),
+                );
             } else if source_mode && state.requested_source_page.is_some() {
-                status.label("正在查询源报文…");
+                status.label(
+                    egui::RichText::new("正在查询源报文…")
+                        .font(sans_font(10.5, 400))
+                        .color(TEXT_SECONDARY),
+                );
             } else if total == 0 && !source_mode {
                 match &app_state.session.load {
                     LoadState::Indexing { indexed_frames } => {
-                        status.label(format!("正在索引：{indexed_frames} 帧"));
+                        status.label(
+                            egui::RichText::new(format!("正在索引：{indexed_frames} 帧"))
+                                .font(sans_font(10.5, 400))
+                                .color(TEXT_SECONDARY),
+                        );
                     }
                     LoadState::Error { message } => {
-                        status.colored_label(ERROR, message);
+                        status.label(
+                            egui::RichText::new(message)
+                                .font(sans_font(10.5, 400))
+                                .color(ERROR),
+                        );
                     }
                     _ => {}
                 }
             }
             if state.search_open && !state.search.trim().is_empty() && !source_mode {
                 let current = state.search_result_index.map_or(0, |index| index + 1);
-                status.label(format!("查找 {current}/{}", state.search_matches.len()));
+                status.label(
+                    egui::RichText::new(format!("查找 {current}/{}", state.search_matches.len()))
+                        .font(sans_font(10.5, 400))
+                        .color(TEXT_SECONDARY),
+                );
             }
             status.with_layout(Layout::right_to_left(Align::Center), |status| {
-                status.label(if source_mode {
-                    format!("{total} 条源查询结果")
-                } else {
-                    format!("{total} / {display_total}")
-                });
+                status.spacing_mut().item_spacing.x = 12.0;
+                let (received, transmitted, errors) = display_log.monitor_counts();
+                let chart_cache_bytes = session.store.read().session_info();
+                let cache_bytes = display_log
+                    .estimated_memory_bytes()
+                    .saturating_add(chart_cache_bytes.raw_bytes)
+                    .saturating_add(chart_cache_bytes.lod_bytes);
+                let cache_mb = cache_bytes as f64 / (1024.0 * 1024.0);
+                status
+                    .label(
+                        egui::RichText::new(if source_mode {
+                            format!("{total} 条源查询结果")
+                        } else {
+                            format!("{total} / {display_total}")
+                        })
+                        .font(mono_font(11.0, 400))
+                        .color(TEXT_SECONDARY),
+                    )
+                    .on_hover_text("当前表格结果数 / 当前缓存报文数");
+                status
+                    .label(
+                        egui::RichText::new(format!("Err: {errors}"))
+                            .font(mono_font(11.0, 400))
+                            .color(if errors > 0 {
+                                ERROR.gamma_multiply(0.7)
+                            } else {
+                                TEXT_SECONDARY
+                            }),
+                    )
+                    .on_hover_text("当前报文缓存中的错误帧");
+                status
+                    .label(
+                        egui::RichText::new(format!("TX: {transmitted}"))
+                            .font(mono_font(11.0, 400))
+                            .color(TEXT_SECONDARY),
+                    )
+                    .on_hover_text("当前报文缓存中的发送帧");
+                status
+                    .label(
+                        egui::RichText::new(format!("RX: {received}"))
+                            .font(mono_font(11.0, 400))
+                            .color(TEXT_SECONDARY),
+                    )
+                    .on_hover_text("当前报文缓存中的接收帧");
+                status
+                    .label(
+                        egui::RichText::new(format!("缓存估算: {cache_mb:.1} MB"))
+                            .font(mono_font(11.0, 400))
+                            .color(TEXT_SECONDARY),
+                    )
+                    .on_hover_text("报文缓存与曲线缓存的近似内存占用");
             });
         },
     );
@@ -3613,6 +3699,33 @@ mod tests {
         assert_eq!(state.selected_indices, BTreeSet::from([0]));
         assert!(state.selected_row.is_some());
         assert!(!state.show_properties);
+    }
+
+    #[test]
+    fn statusbar_shows_legacy_cache_and_direction_metrics() {
+        let mut log = FrameLog::default();
+        let mut received = frame(0.0, 0x100);
+        received.frame.is_error = true;
+        log.append_test_row(received);
+        let mut transmitted = frame(0.1, 0x101);
+        transmitted.frame.is_tx = true;
+        log.append_test_row(transmitted);
+        let state = FrameTableState::default();
+        let app_state = AppState::default();
+        let session = SessionRuntime::default();
+        let harness = Harness::builder()
+            .with_size([900.0, 22.0])
+            .allow_missing_glyphs()
+            .with_accessibility_check(false)
+            .build_ui(|ui| {
+                render_statusbar(ui, &state, &app_state, &session, &log, false, 2, 2);
+            });
+
+        harness.get_by_label("缓存估算: 0.0 MB");
+        harness.get_by_label("RX: 1");
+        harness.get_by_label("TX: 1");
+        harness.get_by_label("Err: 1");
+        harness.get_by_label("2 / 2");
     }
 
     #[test]
