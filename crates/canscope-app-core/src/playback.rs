@@ -15,7 +15,7 @@ use thiserror::Error;
 use crate::{
     DbcBinding, DbcConflictPolicy, DbcRegistryError, FrameFilter, FramePage, FrameRow, LoadState,
     PlaybackSnapshot, PlaybackStatus, ProjectConfig, SessionState, SourceChannelMapping,
-    matches_frame_filter, parse_can_id,
+    format_frame_time, matches_frame_filter_with_time,
     source::{AscSource, FrameSource},
 };
 
@@ -136,7 +136,7 @@ pub struct PlaybackDriver {
     playback_mode: PlaybackMode,
     loop_scope: LoopScope,
     source_query_revision: u64,
-    name_query_total_cache: Mutex<Option<(u64, FrameFilter, u64)>>,
+    filtered_query_total_cache: Mutex<Option<(u64, FrameFilter, u64)>>,
 }
 
 impl Default for PlaybackDriver {
@@ -146,7 +146,7 @@ impl Default for PlaybackDriver {
             playback_mode: PlaybackMode::Continuous,
             loop_scope: LoopScope::All,
             source_query_revision: 0,
-            name_query_total_cache: Mutex::new(None),
+            filtered_query_total_cache: Mutex::new(None),
         }
     }
 }
@@ -586,26 +586,17 @@ impl PlaybackDriver {
                 rows: Vec::new(),
             });
         };
-        let can_id = if filter.can_id.trim().is_empty() {
-            None
-        } else {
-            let Some(can_id) = parse_can_id(&filter.can_id) else {
-                return Ok(FramePage {
-                    total: 0,
-                    offset,
-                    previous_timestamp: None,
-                    previous_frame: None,
-                    rows: Vec::new(),
-                });
-            };
-            Some(can_id)
-        };
         let limit = limit.min(SOURCE_QUERY_PAGE_SIZE);
         let page_end = offset.saturating_add(limit as u64);
-        let cached_name_total = if filter.name.trim().is_empty() {
+        let needs_post_filter = !filter.name.trim().is_empty()
+            || !filter.time_text.trim().is_empty()
+            || !filter.channel_text.trim().is_empty()
+            || !filter.dlc_text.trim().is_empty()
+            || !filter.can_id.trim().is_empty();
+        let cached_filtered_total = if !needs_post_filter {
             None
         } else {
-            self.name_query_total_cache
+            self.filtered_query_total_cache
                 .lock()
                 .map_err(|_| PlaybackDriverError::SourceQueryCachePoisoned)?
                 .as_ref()
@@ -669,7 +660,7 @@ impl PlaybackDriver {
                 .collect::<String>()
                 .to_ascii_uppercase();
             let query = FrameQuery {
-                can_id,
+                can_id: None,
                 time_start: Some(query_start),
                 time_end: Some(query_end),
                 bus_ids,
@@ -690,7 +681,12 @@ impl PlaybackDriver {
             .iter()
             .map(|source_query| source_query.candidate_count)
             .sum();
-        if filter.name.trim().is_empty() {
+        if filter.name.trim().is_empty()
+            && filter.time_text.trim().is_empty()
+            && filter.channel_text.trim().is_empty()
+            && filter.dlc_text.trim().is_empty()
+            && filter.can_id.trim().is_empty()
+        {
             let mut rows = Vec::with_capacity(limit);
             let mut previous_timestamp = None;
             let mut previous_frame = None;
@@ -755,6 +751,7 @@ impl PlaybackDriver {
         let mut previous_timestamp = None;
         let mut previous_frame = None;
         let mut rows = Vec::with_capacity(limit);
+        let mut previous_candidate_timestamp = None;
         'sources: for source_query in &source_queries {
             let (entry, mapping) = source_entry(engine, source_query.entry_index);
             let source = entry.engine.stream();
@@ -766,7 +763,24 @@ impl PlaybackDriver {
                 )?;
                 for frame in frames {
                     let row = self.frame_row(map_source_frame(frame, entry, &mapping), entry);
-                    if !matches_frame_filter(&row.frame, row.message_name.as_deref(), filter) {
+                    let formatted_time = if filter.time_text.trim().is_empty() {
+                        None
+                    } else {
+                        Some(format_frame_time(
+                            row.frame.timestamp,
+                            previous_candidate_timestamp,
+                            row.time_origin,
+                            filter.time_format,
+                            row.start_time.as_deref(),
+                        ))
+                    };
+                    previous_candidate_timestamp = Some(row.frame.timestamp);
+                    if !matches_frame_filter_with_time(
+                        &row.frame,
+                        row.message_name.as_deref(),
+                        filter,
+                        formatted_time.as_deref(),
+                    ) {
                         continue;
                     }
                     if total.checked_add(1) == Some(offset) {
@@ -777,17 +791,17 @@ impl PlaybackDriver {
                         rows.push(row);
                     }
                     total = total.saturating_add(1);
-                    if cached_name_total.is_some() && total >= page_end {
+                    if cached_filtered_total.is_some() && total >= page_end {
                         break 'sources;
                     }
                 }
             }
         }
-        let page_total = if let Some(total) = cached_name_total {
+        let page_total = if let Some(total) = cached_filtered_total {
             total
         } else {
             *self
-                .name_query_total_cache
+                .filtered_query_total_cache
                 .lock()
                 .map_err(|_| PlaybackDriverError::SourceQueryCachePoisoned)? =
                 Some((self.source_query_revision, filter.clone(), total));
@@ -1496,6 +1510,17 @@ mod tests {
         let time_page = driver.query_frame_page(&time_filter, 0, 10).unwrap();
         assert_eq!(time_page.total, 1);
         assert_eq!(time_page.rows[0].frame.can_id, 0x200);
+
+        let legacy_text_filter = FrameFilter {
+            time_text: "0.100000".into(),
+            channel_text: "CAN 4".into(),
+            can_id: "0x2".into(),
+            dlc_text: "1".into(),
+            ..FrameFilter::default()
+        };
+        let text_page = driver.query_frame_page(&legacy_text_filter, 0, 10).unwrap();
+        assert_eq!(text_page.total, 1);
+        assert_eq!(text_page.rows[0].frame.can_id, 0x200);
 
         let query_driver = driver.source_query_snapshot().open_driver().unwrap();
         let snapshot_page = query_driver.query_frame_page(&name_filter, 1, 1).unwrap();

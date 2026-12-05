@@ -32,6 +32,9 @@ pub enum FrameTimeFormat {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct FrameFilter {
+    pub time_text: String,
+    pub channel_text: String,
+    pub dlc_text: String,
     pub time_start: Option<f64>,
     pub time_end: Option<f64>,
     pub channel: Option<u8>,
@@ -41,6 +44,7 @@ pub struct FrameFilter {
     pub dlc: Option<u8>,
     pub data_hex: String,
     pub name: String,
+    pub time_format: FrameTimeFormat,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -90,6 +94,36 @@ pub fn matches_frame_filter(
     message_name: Option<&str>,
     filter: &FrameFilter,
 ) -> bool {
+    matches_frame_filter_with_time(frame, message_name, filter, None)
+}
+
+pub fn matches_frame_filter_with_time(
+    frame: &CanFrame,
+    message_name: Option<&str>,
+    filter: &FrameFilter,
+    formatted_time: Option<&str>,
+) -> bool {
+    let time_text = filter.time_text.trim().to_ascii_lowercase();
+    if !time_text.is_empty()
+        && !formatted_time.is_some_and(|time| time.to_ascii_lowercase().contains(&time_text))
+    {
+        return false;
+    }
+
+    let channel_text = filter.channel_text.trim().to_ascii_lowercase();
+    if !channel_text.is_empty()
+        && !format!("can {}", frame.bus_id + 1)
+            .to_ascii_lowercase()
+            .contains(&channel_text)
+    {
+        return false;
+    }
+
+    let dlc_text = filter.dlc_text.trim();
+    if !dlc_text.is_empty() && frame.dlc.to_string() != dlc_text {
+        return false;
+    }
+
     if filter
         .time_start
         .is_some_and(|start| frame.timestamp < start)
@@ -97,10 +131,23 @@ pub fn matches_frame_filter(
         || filter
             .channel
             .is_some_and(|channel| frame.bus_id != channel)
-        || (!filter.can_id.trim().is_empty() && parse_can_id(&filter.can_id) != Some(frame.can_id))
         || filter.dlc.is_some_and(|dlc| frame.dlc != dlc)
     {
         return false;
+    }
+
+    let can_id_filter = filter.can_id.trim().to_ascii_lowercase();
+    if !can_id_filter.is_empty() {
+        let hex_id = format!(
+            "{:0width$x}",
+            frame.can_id,
+            width = if frame.is_extended { 8 } else { 3 }
+        );
+        let hex_prefix = can_id_filter.strip_prefix("0x").unwrap_or(&can_id_filter);
+        if !hex_id.starts_with(hex_prefix) && !frame.can_id.to_string().starts_with(&can_id_filter)
+        {
+            return false;
+        }
     }
 
     let type_matches = match filter.frame_type {
@@ -278,6 +325,57 @@ mod tests {
         };
         assert!(matches_frame_filter(&frame(), Some("EngineSpeed"), &filter));
         assert!(!matches_frame_filter(&frame(), Some("EngineTemp"), &filter));
+    }
+
+    #[test]
+    fn legacy_text_filters_match_time_channel_dlc_and_can_id_prefix() {
+        let filter = FrameFilter {
+            time_text: "1.50".into(),
+            channel_text: "can 2".into(),
+            can_id: "0x12".into(),
+            dlc_text: "2".into(),
+            ..FrameFilter::default()
+        };
+
+        assert!(matches_frame_filter_with_time(
+            &frame(),
+            None,
+            &filter,
+            Some("1.500000")
+        ));
+        assert!(!matches_frame_filter_with_time(
+            &frame(),
+            None,
+            &filter,
+            Some("2.500000")
+        ));
+
+        let mut channel_mismatch = filter.clone();
+        channel_mismatch.channel_text = "CAN 3".into();
+        assert!(!matches_frame_filter_with_time(
+            &frame(),
+            None,
+            &channel_mismatch,
+            Some("1.500000")
+        ));
+
+        let mut dlc_mismatch = filter.clone();
+        dlc_mismatch.dlc_text = "1".into();
+        assert!(!matches_frame_filter_with_time(
+            &frame(),
+            None,
+            &dlc_mismatch,
+            Some("1.500000")
+        ));
+
+        let mut id_mismatch = filter;
+        id_mismatch.can_id = "0x2".into();
+        assert!(!matches_frame_filter_with_time(
+            &frame(),
+            None,
+            &id_mismatch,
+            Some("1.500000")
+        ));
     }
 
     #[test]
