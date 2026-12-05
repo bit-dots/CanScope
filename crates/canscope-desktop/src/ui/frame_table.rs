@@ -7,7 +7,7 @@ use std::time::Duration;
 use canscope_app_core::{
     AppState, Command, Event, FrameColumn, FrameDirection, FrameFilter, FramePage, FrameRow,
     FrameTimeFormat, FrameType, LoadState, PanelKind, PlaybackDriver, SourceQuerySnapshot,
-    format_frame_time, matches_frame_filter,
+    format_frame_time, matches_frame_filter_with_time,
 };
 use egui::{Align, Layout, Sense, Ui, UiBuilder, Vec2};
 use egui_lucide::Lucide;
@@ -241,7 +241,7 @@ impl FrameTableState {
         }
     }
 
-    fn refresh(&mut self, log: &FrameLog) {
+    fn refresh(&mut self, log: &FrameLog, start_time: Option<&str>) {
         let first = log.first_sequence();
         let next = log.next_sequence();
         if self.cached_filter.as_ref() != Some(&self.applied_filter) {
@@ -263,14 +263,35 @@ impl FrameTableState {
         }
 
         for sequence in self.scanned_until..next {
-            if let Some(row) = log.row(sequence)
-                && matches_frame_filter(
+            if let Some(row) = log.row(sequence) {
+                let formatted_time = if self.applied_filter.time_text.trim().is_empty() {
+                    None
+                } else {
+                    let previous_timestamp = sequence
+                        .checked_sub(1)
+                        .and_then(|previous| log.row(previous))
+                        .filter(|previous| {
+                            previous.frame.bus_id == row.frame.bus_id
+                                && previous.frame.can_id == row.frame.can_id
+                                && previous.frame.is_extended == row.frame.is_extended
+                        })
+                        .map(|previous| previous.frame.timestamp);
+                    Some(format_frame_time(
+                        row.frame.timestamp,
+                        previous_timestamp,
+                        row.time_origin,
+                        self.applied_filter.time_format,
+                        row.start_time.as_deref().or(start_time),
+                    ))
+                };
+                if matches_frame_filter_with_time(
                     &row.frame,
                     row.message_name.as_deref(),
                     &self.applied_filter,
-                )
-            {
-                self.matching_sequences.push_back(sequence);
+                    formatted_time.as_deref(),
+                ) {
+                    self.matching_sequences.push_back(sequence);
+                }
             }
         }
         self.scanned_until = next;
@@ -746,26 +767,6 @@ fn render_filter_bar(
         [rect.left_bottom(), rect.right_bottom()],
         egui::Stroke::new(1.0, crate::theme::BORDER),
     );
-    let utility_cell =
-        egui::Rect::from_min_size(rect.min, Vec2::new(UTILITY_COLUMN_WIDTH, FILTER_BAR_HEIGHT));
-    ui.scope_builder(
-        UiBuilder::new()
-            .max_rect(utility_cell)
-            .layout(Layout::left_to_right(Align::Center)),
-        |cell| {
-            let clear_rect = egui::Rect::from_center_size(utility_cell.center(), Vec2::splat(16.0));
-            let clear = cell.put(
-                clear_rect,
-                egui::Button::image(crate::ui::components::icon(Lucide::Eraser, 12.0).image())
-                    .frame(false),
-            );
-            clear.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "清除筛选"));
-            if clear.on_hover_text("清除筛选").clicked() {
-                *filter = FrameFilter::default();
-            }
-        },
-    );
-
     let mut x = rect.left() + UTILITY_COLUMN_WIDTH;
     ui.painter().line_segment(
         [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
@@ -805,54 +806,41 @@ fn render_filter_cell(
     let input_width = (column_width - 8.0).max(0.0);
     ui.add_space(4.0);
     match column {
-        FrameColumn::Time => render_time_filter(ui, filter),
-        FrameColumn::Channel => {
-            let selected = filter.channel.map_or_else(
-                || "全部".to_string(),
-                |channel| format!("CAN{}", channel + 1),
-            );
-            let response = egui::ComboBox::from_id_salt("frame-channel-filter")
-                .selected_text(egui::RichText::new(selected).font(sans_font(10.0, 400)))
-                .width(input_width)
-                .height(18.0)
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut filter.channel, None, "全部");
-                    for channel in 0..16 {
-                        ui.selectable_value(
-                            &mut filter.channel,
-                            Some(channel),
-                            format!("CAN {}", channel + 1),
-                        );
-                    }
-                })
-                .response;
-            response
-                .widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "通道筛选"));
-        }
-        FrameColumn::CanId => {
-            render_filter_text_input(
-                ui,
-                &mut filter.can_id,
-                "CAN ID",
-                "CAN ID筛选",
-                input_width,
-                "frame-can-id-filter",
-            );
-        }
-        FrameColumn::Name => {
-            render_filter_text_input(
-                ui,
-                &mut filter.name,
-                "报文名",
-                "报文名筛选",
-                input_width,
-                "frame-name-filter",
-            );
-        }
+        FrameColumn::Time => render_filter_text_input(
+            ui,
+            &mut filter.time_text,
+            "时间筛选",
+            input_width,
+            "frame-time-filter",
+        ),
+        FrameColumn::Channel => render_filter_text_input(
+            ui,
+            &mut filter.channel_text,
+            "通道筛选",
+            input_width,
+            "frame-channel-filter",
+        ),
+        FrameColumn::CanId => render_filter_text_input(
+            ui,
+            &mut filter.can_id,
+            "CAN ID筛选",
+            input_width,
+            "frame-can-id-filter",
+        ),
+        FrameColumn::Name => render_filter_text_input(
+            ui,
+            &mut filter.name,
+            "报文名筛选",
+            input_width,
+            "frame-name-filter",
+        ),
         FrameColumn::Type => {
-            let selected = short_frame_type_label(filter.frame_type);
+            configure_filter_select(ui);
             let response = egui::ComboBox::from_id_salt("frame-type-filter")
-                .selected_text(egui::RichText::new(selected).font(sans_font(10.0, 400)))
+                .selected_text(
+                    egui::RichText::new(short_frame_type_label(filter.frame_type))
+                        .font(sans_font(10.0, 400)),
+                )
                 .width(input_width)
                 .height(18.0)
                 .show_ui(ui, |ui| {
@@ -875,9 +863,12 @@ fn render_filter_cell(
             });
         }
         FrameColumn::Direction => {
-            let selected = short_direction_label(filter.direction);
+            configure_filter_select(ui);
             let response = egui::ComboBox::from_id_salt("frame-direction-filter")
-                .selected_text(egui::RichText::new(selected).font(sans_font(10.0, 400)))
+                .selected_text(
+                    egui::RichText::new(short_direction_label(filter.direction))
+                        .font(sans_font(10.0, 400)),
+                )
                 .width(input_width)
                 .height(18.0)
                 .show_ui(ui, |ui| {
@@ -894,34 +885,20 @@ fn render_filter_cell(
                 egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "报文方向筛选")
             });
         }
-        FrameColumn::Dlc => {
-            let selected = filter
-                .dlc
-                .map_or_else(|| "全部".to_string(), |dlc| dlc.to_string());
-            let response = egui::ComboBox::from_id_salt("frame-dlc-filter")
-                .selected_text(egui::RichText::new(selected).font(mono_font(10.0, 400)))
-                .width(input_width)
-                .height(18.0)
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut filter.dlc, None, "全部");
-                    for dlc in 0..=64 {
-                        ui.selectable_value(&mut filter.dlc, Some(dlc), dlc.to_string());
-                    }
-                })
-                .response;
-            response
-                .widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "DLC筛选"));
-        }
-        FrameColumn::Data => {
-            render_filter_text_input(
-                ui,
-                &mut filter.data_hex,
-                "数据",
-                "数据筛选",
-                input_width,
-                "frame-data-filter",
-            );
-        }
+        FrameColumn::Dlc => render_filter_text_input(
+            ui,
+            &mut filter.dlc_text,
+            "DLC筛选",
+            input_width,
+            "frame-dlc-filter",
+        ),
+        FrameColumn::Data => render_filter_text_input(
+            ui,
+            &mut filter.data_hex,
+            "数据筛选",
+            input_width,
+            "frame-data-filter",
+        ),
         FrameColumn::Signals => {
             ui.add_space(input_width);
         }
@@ -931,7 +908,6 @@ fn render_filter_cell(
 fn render_filter_text_input(
     ui: &mut Ui,
     value: &mut String,
-    hint: &str,
     label: &'static str,
     width: f32,
     id: &'static str,
@@ -940,7 +916,6 @@ fn render_filter_text_input(
         Vec2::new(width, 18.0),
         egui::TextEdit::singleline(value)
             .id_salt(id)
-            .hint_text(hint)
             .font(mono_font(10.0, 400))
             .margin(egui::Margin::symmetric(4, 0))
             .background_color(egui::Color32::TRANSPARENT)
@@ -960,59 +935,19 @@ fn render_filter_text_input(
         );
     }
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, label));
+    response.on_hover_text(label);
 }
 
-fn render_time_filter(ui: &mut Ui, filter: &mut FrameFilter) {
-    for (time, marker, label) in [
-        (&mut filter.time_start, ">=", "启用起始时间筛选"),
-        (&mut filter.time_end, "<=", "启用结束时间筛选"),
-    ] {
-        let enabled = time.is_some();
-        let marker_color = if enabled {
-            crate::theme::TEXT_SECONDARY
-        } else {
-            crate::theme::TEXT_MUTED
-        };
-        let toggle = ui
-            .add_sized(
-                Vec2::new(14.0, 18.0),
-                egui::Button::new(
-                    egui::RichText::new(marker)
-                        .font(sans_font(10.0, 500))
-                        .color(marker_color),
-                )
-                .frame(false)
-                .fill(egui::Color32::TRANSPARENT)
-                .stroke(egui::Stroke::NONE)
-                .min_size(Vec2::ZERO),
-            )
-            .on_hover_text(label);
-        toggle.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
-        if toggle.clicked() {
-            *time = time.map_or(Some(0.0), |_| None);
-        }
-
-        if let Some(time) = time {
-            let response = ui.add_sized(
-                Vec2::new(34.0, 18.0),
-                egui::DragValue::new(time)
-                    .speed(0.1)
-                    .max_decimals(2)
-                    .min_decimals(0),
-            );
-            let label = if marker == ">=" {
-                "起始时间筛选值"
-            } else {
-                "结束时间筛选值"
-            };
-            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::SpinButton, true, label));
-        } else {
-            ui.add_sized(
-                Vec2::new(34.0, 18.0),
-                egui::Label::new(egui::RichText::new("-").color(marker_color)),
-            );
-        }
-    }
+fn configure_filter_select(ui: &mut Ui) {
+    let visuals = ui.visuals_mut();
+    visuals.widgets.inactive.bg_fill = egui::Color32::TRANSPARENT;
+    visuals.widgets.inactive.bg_stroke = egui::Stroke::NONE;
+    visuals.widgets.hovered.bg_fill = crate::theme::BG_TERTIARY.gamma_multiply(0.32);
+    visuals.widgets.hovered.bg_stroke =
+        egui::Stroke::new(1.0, crate::theme::BORDER.gamma_multiply(0.75));
+    visuals.widgets.active.bg_fill = crate::theme::BG_PRIMARY;
+    visuals.widgets.active.bg_stroke =
+        egui::Stroke::new(1.0, crate::theme::ACCENT.gamma_multiply(0.68));
 }
 
 fn short_frame_type_label(frame_type: FrameType) -> &'static str {
@@ -1130,6 +1065,7 @@ pub fn render(
     start_time: Option<&str>,
 ) -> Vec<Event> {
     let mut events = Vec::new();
+    state.filter.time_format = app_state.settings.frame.time_format;
     let initial_filter = state.filter.clone();
     let now = ui.input(|input| input.time);
     state.refresh_display_snapshot(log, now, app_state.settings.frame.monitor_refresh_rate);
@@ -1175,7 +1111,7 @@ pub fn render(
     } else {
         let paused_snapshot = state.paused_snapshot.take();
         let displayed_log = paused_snapshot.as_ref().unwrap_or(display_log);
-        state.refresh(displayed_log);
+        state.refresh(displayed_log, start_time);
         state.refresh_search(displayed_log);
         if app_state.settings.frame.highlight_changes && !state.table_paused {
             state.refresh_change_highlights(displayed_log, ui.input(|input| input.time));
@@ -1679,7 +1615,9 @@ pub fn render(
                                             if ui.button("按此 CAN ID 过滤").clicked() {
                                                 state.filter.can_id =
                                                     format!("0x{:X}", row.frame.can_id);
-                                                state.filter.channel = Some(row.frame.bus_id);
+                                                state.filter.channel = None;
+                                                state.filter.channel_text =
+                                                    format!("CAN {}", row.frame.bus_id + 1);
                                                 ui.close();
                                             }
                                             if ui.button("查看报文属性").clicked() {
@@ -2707,7 +2645,7 @@ mod tests {
         state.update_debounced_filter(0.0);
         state.update_debounced_filter(FILTER_DEBOUNCE_SECONDS + 0.01);
 
-        state.refresh(&log);
+        state.refresh(&log, None);
 
         assert_eq!(
             state.matching_sequences.iter().copied().collect::<Vec<_>>(),
@@ -2716,7 +2654,7 @@ mod tests {
 
         log.clear_test_rows();
         log.append_test_row(frame(2.0, 0x100));
-        state.refresh(&log);
+        state.refresh(&log, None);
 
         assert_eq!(
             state.matching_sequences.iter().copied().collect::<Vec<_>>(),
@@ -3137,16 +3075,16 @@ mod tests {
     }
 
     #[test]
-    fn filter_cells_follow_visible_column_widths_and_clear_filters() {
+    fn filter_cells_match_legacy_controls_and_follow_column_widths() {
         let log = FrameLog::default();
         let session = SessionRuntime::default();
         let state = Rc::new(RefCell::new(FrameTableState::default()));
         state.borrow_mut().filter_bar_open = true;
-        state.borrow_mut().filter.can_id = "0x123".into();
+        state.borrow_mut().filter.can_id = "0x12".into();
         let app_state = Rc::new(RefCell::new(AppState::default()));
         let state_for_ui = Rc::clone(&state);
         let app_state_for_ui = Rc::clone(&app_state);
-        let mut harness = Harness::builder()
+        let harness = Harness::builder()
             .allow_missing_glyphs()
             .with_accessibility_check(false)
             .build_ui(|ui| {
@@ -3161,23 +3099,24 @@ mod tests {
                 );
             });
 
+        let time = harness.get_by_label("时间筛选").rect();
         let channel = harness.get_by_label("通道筛选").rect();
         let can_id = harness.get_by_label("CAN ID筛选").rect();
+        let frame_type = harness.get_by_label("报文类型筛选").rect();
+        let direction = harness.get_by_label("报文方向筛选").rect();
+        let dlc = harness.get_by_label("DLC筛选").rect();
         let data = harness.get_by_label("数据筛选").rect();
+        assert!((channel.left() - time.left() - 110.0).abs() < 1.0);
         assert!(
             (can_id.left() - channel.left() - 48.0).abs() < 1.0,
             "channel {channel:?}, CAN ID {can_id:?}"
         );
+        assert!((frame_type.left() - can_id.left() - 72.0).abs() < 1.0);
+        assert!((direction.left() - frame_type.left() - 48.0).abs() < 1.0);
+        assert!((dlc.left() - direction.left() - 42.0).abs() < 1.0);
         assert!(
-            (data.left() - can_id.left() - 202.0).abs() < 1.0,
-            "CAN ID {can_id:?}, data {data:?}"
-        );
-
-        harness.get_by_label("清除筛选").click();
-        harness.run();
-        assert_eq!(
-            state.borrow().filter,
-            canscope_app_core::FrameFilter::default()
+            (data.left() - dlc.left() - 40.0).abs() < 1.0,
+            "DLC {dlc:?}, data {data:?}"
         );
     }
 
