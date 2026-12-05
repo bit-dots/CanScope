@@ -47,6 +47,25 @@ pub struct DbcSignalGroup {
     pub signals: Vec<ChartSignalRef>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DbcNetworkSignal {
+    pub name: String,
+    pub start_bit: u16,
+    pub bit_length: u8,
+    pub unit: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DbcNetworkMessage {
+    pub bus_id: u8,
+    pub can_id: u32,
+    pub is_extended: bool,
+    pub name: String,
+    pub dlc: u8,
+    pub sender: String,
+    pub signals: Vec<DbcNetworkSignal>,
+}
+
 impl ChannelBinding {
     pub fn new(bus_id: u8) -> Self {
         Self {
@@ -329,6 +348,42 @@ impl DbcRegistry {
         groups
     }
 
+    pub fn network_messages(&self) -> Vec<DbcNetworkMessage> {
+        let mut messages: Vec<_> = self
+            .merged
+            .iter()
+            .flat_map(|(&bus_id, dbc)| {
+                dbc.messages.iter().map(move |message| DbcNetworkMessage {
+                    bus_id,
+                    can_id: message.can_id,
+                    is_extended: message.is_extended,
+                    name: message.name.clone(),
+                    dlc: message.dlc,
+                    sender: message.sender.clone(),
+                    signals: message
+                        .signals
+                        .iter()
+                        .map(|signal| DbcNetworkSignal {
+                            name: signal.name.clone(),
+                            start_bit: signal.start_bit,
+                            bit_length: signal.bit_length,
+                            unit: signal.unit.clone(),
+                        })
+                        .collect(),
+                })
+            })
+            .collect();
+        messages.sort_by(|left, right| {
+            left.bus_id
+                .cmp(&right.bus_id)
+                .then_with(|| left.sender.cmp(&right.sender))
+                .then_with(|| left.name.cmp(&right.name))
+                .then_with(|| left.can_id.cmp(&right.can_id))
+                .then_with(|| left.is_extended.cmp(&right.is_extended))
+        });
+        messages
+    }
+
     pub fn has_loaded_resource(&self, path: impl AsRef<Path>) -> bool {
         self.resources_by_path
             .contains_key(&canonical_or_original(path.as_ref()))
@@ -488,6 +543,46 @@ mod tests {
         assert!(registry.chart_signals(0).is_empty());
         fs::remove_file(unbound_path).ok();
         fs::remove_file(bound_path).ok();
+    }
+
+    #[test]
+    fn network_messages_include_metadata_for_bound_dbc_messages_without_signals() {
+        let bound_path = temp_dbc(
+            "network_bound",
+            "BO_ 256 Engine: 2 ECU\n SG_ Speed : 3|12@1+ (1,0) [0|4095] \"km/h\" ECU\nBO_ 512 Heartbeat: 1 ECU\n",
+        );
+        let unbound_path = temp_dbc(
+            "network_unbound",
+            "BO_ 768 Unbound: 1 ECU\n SG_ Ignored : 0|8@1+ (1,0) [0|255] \"\" ECU\n",
+        );
+        let mut registry = DbcRegistry::default();
+        registry.import(&bound_path).unwrap();
+        registry.import(&unbound_path).unwrap();
+        registry
+            .set_channel_bindings(2, true, vec![bound_path.clone()])
+            .unwrap();
+
+        let messages = registry.network_messages();
+
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0].bus_id, 2);
+        assert_eq!(messages[0].name, "Engine");
+        assert_eq!(messages[0].dlc, 2);
+        assert_eq!(messages[0].sender, "ECU");
+        assert_eq!(
+            messages[0].signals,
+            vec![DbcNetworkSignal {
+                name: "Speed".into(),
+                start_bit: 3,
+                bit_length: 12,
+                unit: "km/h".into(),
+            }]
+        );
+        assert_eq!(messages[1].name, "Heartbeat");
+        assert!(messages[1].signals.is_empty());
+
+        fs::remove_file(bound_path).ok();
+        fs::remove_file(unbound_path).ok();
     }
 
     #[test]
