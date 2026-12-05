@@ -37,49 +37,56 @@ pub(super) fn render(
             ui.separator();
             render_edit_status(ui, state, error);
 
-            let toolbar_height = crate::theme::TOOLBAR_HEIGHT;
-            ui.allocate_ui_with_layout(
-                Vec2::new(ui.available_width(), toolbar_height),
-                Layout::left_to_right(Align::Center),
+            let (toolbar_rect, _) =
+                ui.allocate_exact_size(Vec2::new(ui.available_width(), 40.0), egui::Sense::hover());
+            ui.painter()
+                .rect_filled(toolbar_rect, 0.0, crate::theme::BG_SECONDARY);
+            ui.painter().line_segment(
+                [toolbar_rect.left_bottom(), toolbar_rect.right_bottom()],
+                egui::Stroke::new(1.0, crate::theme::BORDER),
+            );
+            ui.scope_builder(
+                egui::UiBuilder::new()
+                    .max_rect(toolbar_rect.shrink2(Vec2::new(12.0, 0.0)))
+                    .layout(Layout::left_to_right(Align::Center)),
                 |toolbar| {
-                    egui::Frame::NONE
-                        .fill(crate::theme::BG_SECONDARY)
-                        .stroke(egui::Stroke::new(1.0, crate::theme::BORDER))
-                        .show(toolbar, |toolbar| {
-                            toolbar.set_min_height(toolbar_height);
-                            toolbar.set_max_height(toolbar_height);
-                            toolbar.horizontal_centered(|toolbar| {
-                                if crate::ui::components::icon_button(
+                    if toolbar
+                        .add_enabled_ui(can_edit && panel_state.channels.len() < 16, |toolbar| {
+                            crate::ui::components::icon_button_ghost_with_color(
+                                toolbar,
+                                Lucide::Plus,
+                                16.0,
+                                crate::theme::TEXT_SECONDARY,
+                                "新增通道",
+                                crate::theme::BG_TERTIARY,
+                                egui::Stroke::new(1.0, crate::theme::BORDER),
+                            )
+                        })
+                        .inner
+                        .clicked()
+                    {
+                        add_channel(panel_state);
+                    }
+                    toolbar.with_layout(Layout::right_to_left(Align::Center), |toolbar| {
+                        if toolbar
+                            .add_enabled_ui(can_edit, |toolbar| {
+                                crate::ui::components::icon_button_ghost_with_color(
                                     toolbar,
-                                    Lucide::Plus,
+                                    Lucide::Settings,
                                     16.0,
-                                    "新增通道",
-                                    can_edit && panel_state.channels.len() < 16,
+                                    crate::theme::TEXT_SECONDARY,
+                                    "通道配置设置",
+                                    crate::theme::BG_TERTIARY,
+                                    egui::Stroke::new(1.0, crate::theme::BORDER),
                                 )
-                                .clicked()
-                                {
-                                    add_channel(panel_state);
-                                }
-                                toolbar.with_layout(
-                                    Layout::right_to_left(Align::Center),
-                                    |toolbar| {
-                                        if crate::ui::components::icon_button(
-                                            toolbar,
-                                            Lucide::Settings,
-                                            16.0,
-                                            "通道配置设置",
-                                            can_edit,
-                                        )
-                                        .clicked()
-                                        {
-                                            panel_state.channel_settings_draft =
-                                                panel_state.conflict;
-                                            panel_state.channel_settings_open = true;
-                                        }
-                                    },
-                                );
-                            });
-                        });
+                            })
+                            .inner
+                            .clicked()
+                        {
+                            panel_state.channel_settings_draft = panel_state.conflict;
+                            panel_state.channel_settings_open = true;
+                        }
+                    });
                 },
             );
 
@@ -173,6 +180,7 @@ fn render_channel_list(ui: &mut Ui, panel_state: &mut ResourcePanelState, can_ed
         .id_salt("channel-config-channel-list")
         .auto_shrink([false, false])
         .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
             if panel_state.channels.is_empty() {
                 ui.centered_and_justified(|ui| {
                     ui.vertical_centered(|ui| {
@@ -191,43 +199,84 @@ fn render_channel_list(ui: &mut Ui, panel_state: &mut ResourcePanelState, can_ed
             for channel in &mut panel_state.channels {
                 let selected = panel_state.selected_channel == Some(channel.bus_id);
                 let bus_id = channel.bus_id;
-                egui::Frame::new()
-                    .fill(if selected {
-                        crate::theme::ACCENT.gamma_multiply(0.12)
-                    } else {
-                        crate::theme::BG_SECONDARY
-                    })
-                    .stroke(egui::Stroke::new(1.0, crate::theme::BORDER))
-                    .corner_radius(egui::CornerRadius::same(4))
-                    .inner_margin(egui::Margin::symmetric(6, 2))
-                    .show(ui, |ui| {
-                        ui.set_min_height(34.0);
-                        ui.horizontal_centered(|ui| {
-                            let mut enabled = channel.enabled;
-                            if ui
-                                .add_enabled(can_edit, egui::Checkbox::new(&mut enabled, ""))
-                                .on_hover_text(if enabled {
-                                    "参与 DBC 解析"
-                                } else {
-                                    "不参与 DBC 解析"
-                                })
-                                .changed()
-                            {
-                                channel.enabled = enabled;
-                                panel_state.dirty = true;
-                            }
-                            if ui
-                                .selectable_label(selected, format!("CAN {}", channel.bus_id + 1))
-                                .clicked()
-                            {
-                                panel_state.selected_channel = Some(bus_id);
-                                panel_state.resource_picker_open = false;
-                                panel_state.channel_error = None;
-                            }
-                            if ui
-                                .add_enabled_ui(can_edit, |ui| {
+                let (row_rect, _) = ui.allocate_exact_size(
+                    Vec2::new(ui.available_width(), 34.0),
+                    egui::Sense::hover(),
+                );
+                let hovered = ui.ctx().input(|input| {
+                    input
+                        .pointer
+                        .hover_pos()
+                        .is_some_and(|position| row_rect.contains(position))
+                });
+                let fill = if selected {
+                    crate::theme::ACCENT.gamma_multiply(0.14)
+                } else if hovered {
+                    crate::theme::BG_TERTIARY
+                } else {
+                    crate::theme::BG_SECONDARY
+                };
+                ui.painter()
+                    .rect_filled(row_rect, egui::CornerRadius::same(4), fill);
+                if selected {
+                    ui.painter().rect_stroke(
+                        row_rect,
+                        egui::CornerRadius::same(4),
+                        egui::Stroke::new(1.0, crate::theme::ACCENT.gamma_multiply(0.35)),
+                        egui::StrokeKind::Inside,
+                    );
+                }
+                ui.scope_builder(
+                    egui::UiBuilder::new()
+                        .max_rect(row_rect.shrink2(Vec2::new(7.0, 0.0)))
+                        .layout(Layout::left_to_right(Align::Center)),
+                    |row| {
+                        row.spacing_mut().item_spacing.x = 6.0;
+                        let mut enabled = channel.enabled;
+                        if row
+                            .add_enabled(can_edit, egui::Checkbox::new(&mut enabled, ""))
+                            .on_hover_text(if enabled {
+                                "参与 DBC 解析"
+                            } else {
+                                "不参与 DBC 解析"
+                            })
+                            .changed()
+                        {
+                            channel.enabled = enabled;
+                            panel_state.dirty = true;
+                        }
+                        let channel_label = format!("CAN {}", channel.bus_id + 1);
+                        let select_response = row
+                            .add(
+                                egui::Label::new(
+                                    RichText::new(&channel_label)
+                                        .font(crate::theme::sans_font(13.0, 500))
+                                        .color(if selected {
+                                            crate::theme::TEXT_PRIMARY
+                                        } else {
+                                            crate::theme::TEXT_SECONDARY
+                                        }),
+                                )
+                                .sense(egui::Sense::click()),
+                            )
+                            .on_hover_cursor(egui::CursorIcon::PointingHand);
+                        select_response.widget_info(|| {
+                            egui::WidgetInfo::labeled(
+                                egui::Role::Button,
+                                true,
+                                channel_label.clone(),
+                            )
+                        });
+                        if select_response.clicked() {
+                            panel_state.selected_channel = Some(bus_id);
+                            panel_state.resource_picker_open = false;
+                            panel_state.channel_error = None;
+                        }
+                        row.with_layout(Layout::right_to_left(Align::Center), |actions| {
+                            if actions
+                                .add_enabled_ui(can_edit, |actions| {
                                     crate::ui::components::icon_button_ghost_with_color(
-                                        ui,
+                                        actions,
                                         Lucide::Trash,
                                         13.0,
                                         crate::theme::TEXT_MUTED,
@@ -242,8 +291,8 @@ fn render_channel_list(ui: &mut Ui, panel_state: &mut ResourcePanelState, can_ed
                                 remove_bus = Some(bus_id);
                             }
                         });
-                    });
-                ui.add_space(2.0);
+                    },
+                );
             }
         });
     if let Some(bus_id) = remove_bus {

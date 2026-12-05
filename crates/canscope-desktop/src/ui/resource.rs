@@ -578,7 +578,7 @@ mod tests {
             loaded: true,
             error: None,
         }];
-        let bindings = vec![channel];
+        let bindings = vec![channel, ChannelBinding::new(1)];
         let harness = Harness::builder()
             .with_size([900.0, 700.0])
             .allow_missing_glyphs()
@@ -606,7 +606,16 @@ mod tests {
             (toolbar_y - settings_y).abs() < 1.0,
             "toolbar actions should share a horizontal row"
         );
-        let _ = harness.get_by_label("CAN 1");
+        let channel_one_y = harness.get_by_label("CAN 1").rect().center().y;
+        let channel_two_y = harness.get_by_label("CAN 2").rect().center().y;
+        assert!(
+            channel_one_y - toolbar_y < 60.0,
+            "channel rows should begin directly below the toolbar"
+        );
+        assert!(
+            ((channel_two_y - channel_one_y) - 36.0).abs() < 2.0,
+            "channel rows should keep the legacy 34px height and 2px gap: y1={channel_one_y}, y2={channel_two_y}"
+        );
         let _ = harness.get_by_label("硬件映射");
         let _ = harness.get_by_label("数据库");
         let _ = harness.get_by_label("engine.dbc");
