@@ -25,7 +25,12 @@ pub struct ResourcePanelState {
     channels: Vec<ChannelBinding>,
     selected_channel: Option<u8>,
     conflict: DbcConflictPolicy,
-    channel_search: String,
+    channel_settings_open: bool,
+    channel_settings_draft: DbcConflictPolicy,
+    channel_error: Option<String>,
+    database_expanded: bool,
+    database_help_open: bool,
+    resource_picker_open: bool,
     database_search: String,
     expanded_nodes: std::collections::BTreeSet<String>,
     dirty: bool,
@@ -43,7 +48,12 @@ impl Default for ResourcePanelState {
             channels: Vec::new(),
             selected_channel: None,
             conflict: DbcConflictPolicy::default(),
-            channel_search: String::new(),
+            channel_settings_open: false,
+            channel_settings_draft: DbcConflictPolicy::default(),
+            channel_error: None,
+            database_expanded: true,
+            database_help_open: false,
+            resource_picker_open: false,
             database_search: String::new(),
             expanded_nodes: std::collections::BTreeSet::from([
                 "project:databases".to_string(),
@@ -62,6 +72,12 @@ impl Default for ResourcePanelState {
 impl ResourcePanelState {
     pub fn open_channel_config(&mut self) {
         self.channel_dialog_open = true;
+        self.selected_channel = None;
+        self.channel_settings_open = false;
+        self.database_expanded = true;
+        self.database_help_open = false;
+        self.resource_picker_open = false;
+        self.channel_error = None;
     }
 
     pub fn open_database_manager(&mut self) {
@@ -98,29 +114,47 @@ pub fn render_dialogs(
 ) -> Vec<Event> {
     let mut events = Vec::new();
     if panel_state.channel_dialog_open {
-        let mut open = true;
         let mut close_dialog = false;
-        egui::Window::new("通道配置")
-            .open(&mut open)
-            .default_size([840.0, 560.0])
-            .resizable(true)
-            .collapsible(false)
-            .show(ctx, |ui| {
-                events.extend(channel_config::render(
-                    ui,
-                    state,
-                    panel_state,
-                    resources,
-                    bindings,
-                    conflict,
-                    signal_groups,
-                    error,
-                    &mut close_dialog,
-                ));
-            });
-        panel_state.channel_dialog_open = open && !close_dialog;
+        let settings_was_open = panel_state.channel_settings_open;
+        let modal_response =
+            egui::Modal::new(egui::Id::unique(egui::IdSalt::new("channel-config-modal")))
+                .backdrop_color(crate::theme::OVERLAY_BG)
+                .frame(
+                    egui::Frame::new()
+                        .fill(crate::theme::BG_SECONDARY)
+                        .stroke(egui::Stroke::new(1.0, crate::theme::BORDER))
+                        .corner_radius(egui::CornerRadius::same(6))
+                        .inner_margin(egui::Margin::same(0)),
+                )
+                .show(ctx, |ui| {
+                    let available = ctx.content_rect().size() - egui::vec2(32.0, 32.0);
+                    let size = egui::vec2(780.0, 540.0).min(available);
+                    ui.set_min_size(size);
+                    ui.set_max_size(size);
+                    events.extend(channel_config::render(
+                        ui,
+                        state,
+                        panel_state,
+                        resources,
+                        bindings,
+                        conflict,
+                        error,
+                        &mut close_dialog,
+                    ));
+                });
+        if panel_state.channel_settings_open {
+            channel_config::render_settings(ctx, state, panel_state);
+        }
+        let should_close = close_dialog || modal_response.should_close();
+        panel_state.channel_dialog_open = !(should_close && !settings_was_open);
         if !panel_state.channel_dialog_open && panel_state.dirty {
             panel_state.discard_draft(bindings, conflict);
+        }
+        if !panel_state.channel_dialog_open {
+            panel_state.channel_settings_open = false;
+            panel_state.resource_picker_open = false;
+            panel_state.database_help_open = false;
+            panel_state.channel_error = None;
         }
     }
     if panel_state.database_dialog_open {
@@ -283,13 +317,6 @@ fn append_channel_changes(
     }
     if current_conflict != draft_conflict {
         events.push(state.apply(Command::Dbc(DbcCommand::SetConflictPolicy(draft_conflict))));
-    }
-}
-
-fn conflict_label(policy: DbcConflictPolicy) -> &'static str {
-    match policy {
-        DbcConflictPolicy::LastWins => "后绑定优先",
-        DbcConflictPolicy::FirstWins => "先绑定优先",
     }
 }
 
@@ -534,5 +561,47 @@ mod tests {
         assert!(app_state.panels.is_empty());
         assert!(!panel_state.channel_dialog_open);
         assert!(!panel_state.database_dialog_open);
+    }
+
+    #[test]
+    fn channel_config_modal_renders_legacy_channel_tree_and_actions() {
+        let mut app_state = AppState::default();
+        let mut panel_state = ResourcePanelState {
+            channel_dialog_open: true,
+            ..ResourcePanelState::default()
+        };
+        let mut channel = ChannelBinding::new(0);
+        channel.dbc_paths.push(PathBuf::from("engine.dbc"));
+        let resources = vec![DbcResource {
+            path: PathBuf::from("engine.dbc"),
+            name: "engine.dbc".into(),
+            loaded: true,
+            error: None,
+        }];
+        let bindings = vec![channel];
+        let harness = Harness::builder()
+            .with_size([900.0, 700.0])
+            .allow_missing_glyphs()
+            .build_ui(|ui| {
+                render_dialogs(
+                    ui.ctx(),
+                    &mut app_state,
+                    &mut panel_state,
+                    &resources,
+                    &bindings,
+                    DbcConflictPolicy::LastWins,
+                    &[],
+                    None,
+                );
+            });
+
+        let _ = harness.get_by_label("通道管理");
+        let _ = harness.get_by_label("CAN 1");
+        let _ = harness.get_by_label("硬件映射");
+        let _ = harness.get_by_label("数据库");
+        let _ = harness.get_by_label("engine.dbc");
+        let _ = harness.get_by_label("确定");
+        let _ = harness.get_by_label("应用");
+        let _ = harness.get_by_label("取消");
     }
 }
