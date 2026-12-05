@@ -48,13 +48,15 @@ pub(super) fn render(
         },
     );
     let content_height = (dialog_size.y - 36.0 - 38.0 - 28.0).max(0.0);
+    let content_rect = section_rect(74.0, content_height);
     ui.scope_builder(
         UiBuilder::new()
-            .max_rect(section_rect(74.0, content_height))
+            .max_rect(content_rect)
             .layout(Layout::top_down(Align::Min)),
         |content| {
             render_content(
                 content,
+                content_rect,
                 state,
                 panel_state,
                 resources,
@@ -76,8 +78,6 @@ pub(super) fn render(
 
 fn render_titlebar(ui: &mut Ui, close_dialog: &mut bool) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 36.0), Sense::hover());
-    ui.painter()
-        .rect_filled(rect, 0.0, crate::theme::BG_SECONDARY);
     ui.painter().line_segment(
         [rect.left_bottom(), rect.right_bottom()],
         egui::Stroke::new(1.0, crate::theme::BORDER),
@@ -134,8 +134,6 @@ fn render_toolbar(
     events: &mut Vec<Event>,
 ) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 38.0), Sense::hover());
-    ui.painter()
-        .rect_filled(rect, 0.0, crate::theme::BG_SECONDARY);
     ui.painter().line_segment(
         [rect.left_bottom(), rect.right_bottom()],
         egui::Stroke::new(1.0, crate::theme::BORDER),
@@ -261,6 +259,7 @@ fn toolbar_separator(ui: &mut Ui) {
 
 fn render_content(
     ui: &mut Ui,
+    content_rect: egui::Rect,
     state: &mut AppState,
     panel_state: &mut ResourcePanelState,
     resources: &[DbcResource],
@@ -269,42 +268,55 @@ fn render_content(
     events: &mut Vec<Event>,
 ) {
     if resources.is_empty() {
-        let content_rect = ui.max_rect();
-        let empty_state_rect = egui::Rect::from_center_size(
-            content_rect.center(),
-            Vec2::new(content_rect.width(), 56.0),
+        let center = content_rect.center();
+        let font = crate::theme::sans_font(13.0, 400);
+        let text_color = crate::theme::TEXT_MUTED;
+        let lead = "暂无文件，点击";
+        let tail = "添加";
+        let lead_width = ui
+            .painter()
+            .layout_no_wrap(lead.to_owned(), font.clone(), text_color)
+            .size()
+            .x;
+        let tail_width = ui
+            .painter()
+            .layout_no_wrap(tail.to_owned(), font.clone(), text_color)
+            .size()
+            .x;
+        let row_width = lead_width + 12.0 + tail_width + 2.0;
+        let icon_rect =
+            egui::Rect::from_center_size(center + egui::vec2(0.0, -14.0), Vec2::splat(24.0));
+        let row_rect = egui::Rect::from_min_size(
+            egui::pos2(center.x - row_width / 2.0, center.y + 6.0),
+            Vec2::new(row_width, 20.0),
         );
         ui.scope_builder(
             UiBuilder::new()
-                .max_rect(empty_state_rect)
-                .layout(Layout::top_down(Align::Center)),
+                .max_rect(icon_rect)
+                .layout(Layout::top_down(Align::Min)),
             |ui| {
-                ui.spacing_mut().item_spacing.y = 8.0;
                 ui.add(
                     Lucide::File
                         .size(24.0)
                         .color(crate::theme::TEXT_MUTED.gamma_multiply(0.25))
                         .stroke_width(1.2),
                 );
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 1.0;
-                    ui.label(
-                        RichText::new("暂无文件，点击")
-                            .font(crate::theme::sans_font(13.0, 400))
-                            .color(crate::theme::TEXT_MUTED),
-                    );
-                    ui.add(
-                        Lucide::FilePlus
-                            .size(12.0)
-                            .color(crate::theme::ACCENT)
-                            .stroke_width(2.0),
-                    );
-                    ui.label(
-                        RichText::new("添加")
-                            .font(crate::theme::sans_font(13.0, 400))
-                            .color(crate::theme::TEXT_MUTED),
-                    );
-                });
+            },
+        );
+        ui.scope_builder(
+            UiBuilder::new()
+                .max_rect(row_rect)
+                .layout(Layout::left_to_right(Align::Center)),
+            |ui| {
+                ui.spacing_mut().item_spacing.x = 1.0;
+                ui.label(RichText::new(lead).font(font.clone()).color(text_color));
+                ui.add(
+                    Lucide::FilePlus
+                        .size(12.0)
+                        .color(crate::theme::ACCENT)
+                        .stroke_width(2.0),
+                );
+                ui.label(RichText::new(tail).font(font).color(text_color));
             },
         );
         return;
@@ -319,8 +331,6 @@ fn render_content(
     }
     let show_properties = panel_state.database_properties_open && selected_resource.is_some();
     let properties_width = if show_properties { 220.0 } else { 0.0 };
-    let available_rect = ui.available_rect_before_wrap();
-    let (content_rect, _) = ui.allocate_exact_size(available_rect.size(), Sense::hover());
     let separator_width = if show_properties { 1.0 } else { 0.0 };
     let table_width = (content_rect.width() - properties_width - separator_width).max(0.0);
     let table_rect = egui::Rect::from_min_size(
@@ -870,8 +880,6 @@ fn render_statusbar(
     error: Option<&str>,
 ) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 28.0), Sense::hover());
-    ui.painter()
-        .rect_filled(rect, 0.0, crate::theme::BG_SECONDARY);
     ui.painter().line_segment(
         [rect.left_top(), rect.right_top()],
         egui::Stroke::new(1.0, crate::theme::BORDER),

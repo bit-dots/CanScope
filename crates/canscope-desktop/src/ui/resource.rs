@@ -668,12 +668,19 @@ mod tests {
             });
 
         let toolbar_y = harness.get_by_label("添加文件").rect().center().y;
-        let empty_y = harness.get_by_label("暂无文件，点击").rect().center().y;
+        let empty_lead = harness.get_by_label("暂无文件，点击").rect();
+        let empty_tail = harness.get_by_label("添加").rect();
+        let empty_y = empty_lead.center().y;
+        let empty_center_x = (empty_lead.left() + empty_tail.right()) / 2.0;
         let status_y = harness.get_by_label("未加载数据库文件").rect().center().y;
         let expected_empty_y = (toolbar_y + status_y) / 2.0;
         assert!(
             status_y - toolbar_y > 400.0,
             "statusbar should stay at the bottom of the dialog: toolbar={toolbar_y}, status={status_y}"
+        );
+        assert!(
+            (empty_center_x - 500.0).abs() < 30.0,
+            "empty state should be centered horizontally in the dialog: center={empty_center_x}, lead={empty_lead:?}, tail={empty_tail:?}"
         );
         assert!(
             (empty_y - expected_empty_y).abs() < 30.0,
