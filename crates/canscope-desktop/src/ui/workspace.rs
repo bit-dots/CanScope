@@ -3,7 +3,8 @@ use crate::data::session_runtime::SessionRuntime;
 use crate::ui::frame_table::FrameTableState;
 use crate::ui::playback::PlaybackPanelState;
 use crate::ui::resource::ResourcePanelState;
-use canscope_app_core::{AppState, Event};
+use crate::ui::sidebar::SidebarState;
+use canscope_app_core::{AppState, ChartSignalRef, Event};
 use egui::Ui;
 use wgpu::TextureFormat;
 
@@ -15,6 +16,8 @@ pub fn render(
     frame_table_state: &mut FrameTableState,
     playback_panel_state: &mut PlaybackPanelState,
     resource_panel_state: &mut ResourcePanelState,
+    sidebar_state: &mut SidebarState,
+    signals: &[ChartSignalRef],
     available_signal_groups: &[canscope_app_core::DbcSignalGroup],
     dbc_error: Option<&str>,
     latest: f64,
@@ -28,6 +31,8 @@ pub fn render(
         frame_table_state,
         playback_panel_state,
         resource_panel_state,
+        sidebar_state,
+        signals,
         available_signal_groups,
         dbc_error,
         latest,
