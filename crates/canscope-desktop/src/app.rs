@@ -431,6 +431,7 @@ impl App for CanScopeApp {
                 root,
                 &mut self.state,
                 &mut self.ribbon_state,
+                &mut self.resource_panel_state,
                 self.screen == Screen::Workspace,
             ));
             if self.available_signals_revision != self.session.dbc_revision() {
