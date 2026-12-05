@@ -6,6 +6,7 @@ use egui_lucide::Lucide;
 
 use crate::theme;
 use crate::ui::components;
+use crate::ui::resource::ResourcePanelState;
 
 const RIBBON_HEIGHT: f32 = 121.0;
 const TAB_HEIGHT: f32 = 34.0;
@@ -67,6 +68,7 @@ pub fn render_with_state(
     root: &mut Ui,
     state: &mut AppState,
     ribbon_state: &mut RibbonState,
+    resource_panel_state: &mut ResourcePanelState,
     project_loaded: bool,
 ) -> Vec<Event> {
     let mut events = Vec::new();
@@ -118,6 +120,7 @@ pub fn render_with_state(
                                     state,
                                     content_tab,
                                     project_loaded,
+                                    resource_panel_state,
                                     &mut events,
                                 );
                             });
@@ -213,6 +216,7 @@ fn render_tab_content(
     state: &mut AppState,
     tab: RibbonTab,
     project_loaded: bool,
+    resource_panel_state: &mut ResourcePanelState,
     events: &mut Vec<Event>,
 ) {
     match tab {
@@ -239,10 +243,29 @@ fn render_tab_content(
             });
         }
         RibbonTab::Project => {
+            let can_edit_config = state.session.playback.state == PlaybackStatus::Stopped;
             group(ui, "项目资源", |ui| {
                 if ribbon_button(ui, Lucide::FolderTree, "资源管理器", true, "打开资源管理器")
                     .clicked()
                 {
+                    events.push(state.apply(Command::OpenPanel(PanelKind::Resource)));
+                }
+                if ribbon_button(ui, Lucide::Network, "通道", can_edit_config, "打开通道配置")
+                    .clicked()
+                {
+                    resource_panel_state.select_channels_tab();
+                    events.push(state.apply(Command::OpenPanel(PanelKind::Resource)));
+                }
+                if ribbon_button(
+                    ui,
+                    Lucide::Database,
+                    "数据库",
+                    can_edit_config,
+                    "打开 DBC 资源",
+                )
+                .clicked()
+                {
+                    resource_panel_state.select_dbcs_tab();
                     events.push(state.apply(Command::OpenPanel(PanelKind::Resource)));
                 }
             });
@@ -418,8 +441,9 @@ mod tests {
     fn clicking_chart_opens_a_chart_panel() {
         let mut state = AppState::default();
         let mut ribbon = RibbonState::default();
+        let mut resource_panel = ResourcePanelState::default();
         let mut harness = Harness::builder().allow_missing_glyphs().build_ui(|ui| {
-            render_with_state(ui, &mut state, &mut ribbon, true);
+            render_with_state(ui, &mut state, &mut ribbon, &mut resource_panel, true);
         });
 
         let curve_rect = harness.get_by_label("曲线").rect();
@@ -445,8 +469,9 @@ mod tests {
     fn clicking_resource_opens_the_resource_panel() {
         let mut state = AppState::default();
         let mut ribbon = RibbonState::default();
+        let mut resource_panel = ResourcePanelState::default();
         let mut harness = Harness::builder().allow_missing_glyphs().build_ui(|ui| {
-            render_with_state(ui, &mut state, &mut ribbon, true);
+            render_with_state(ui, &mut state, &mut ribbon, &mut resource_panel, true);
         });
 
         harness.get_by_label("项目").click();
@@ -463,8 +488,9 @@ mod tests {
     fn file_tab_opens_backstage() {
         let mut state = AppState::default();
         let mut ribbon = RibbonState::default();
+        let mut resource_panel = ResourcePanelState::default();
         let mut harness = Harness::builder().allow_missing_glyphs().build_ui(|ui| {
-            render_with_state(ui, &mut state, &mut ribbon, true);
+            render_with_state(ui, &mut state, &mut ribbon, &mut resource_panel, true);
         });
 
         harness.get_by_label("文件").click();
@@ -477,8 +503,9 @@ mod tests {
     fn workspace_tabs_remain_selectable_and_unimplemented_tabs_are_explicit() {
         let mut state = AppState::default();
         let mut ribbon = RibbonState::default();
+        let mut resource_panel = ResourcePanelState::default();
         let mut harness = Harness::builder().allow_missing_glyphs().build_ui(|ui| {
-            render_with_state(ui, &mut state, &mut ribbon, true);
+            render_with_state(ui, &mut state, &mut ribbon, &mut resource_panel, true);
         });
 
         harness.get_by_label("标定").click();
@@ -490,8 +517,9 @@ mod tests {
     fn no_project_ribbon_only_shows_file_tab() {
         let mut state = AppState::default();
         let mut ribbon = RibbonState::default();
+        let mut resource_panel = ResourcePanelState::default();
         let harness = Harness::builder().allow_missing_glyphs().build_ui(|ui| {
-            render_with_state(ui, &mut state, &mut ribbon, false);
+            render_with_state(ui, &mut state, &mut ribbon, &mut resource_panel, false);
         });
 
         assert!(harness.query_by_label("文件").is_some());
