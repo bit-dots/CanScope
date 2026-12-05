@@ -37,33 +37,51 @@ pub(super) fn render(
             ui.separator();
             render_edit_status(ui, state, error);
 
-            crate::ui::components::toolbar(ui, |ui| {
-                if crate::ui::components::icon_button(
-                    ui,
-                    Lucide::Plus,
-                    16.0,
-                    "新增通道",
-                    can_edit && panel_state.channels.len() < 16,
-                )
-                .clicked()
-                {
-                    add_channel(panel_state);
-                }
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if crate::ui::components::icon_button(
-                        ui,
-                        Lucide::Settings,
-                        16.0,
-                        "通道配置设置",
-                        can_edit,
-                    )
-                    .clicked()
-                    {
-                        panel_state.channel_settings_draft = panel_state.conflict;
-                        panel_state.channel_settings_open = true;
-                    }
-                });
-            });
+            let toolbar_height = crate::theme::TOOLBAR_HEIGHT;
+            ui.allocate_ui_with_layout(
+                Vec2::new(ui.available_width(), toolbar_height),
+                Layout::left_to_right(Align::Center),
+                |toolbar| {
+                    egui::Frame::NONE
+                        .fill(crate::theme::BG_SECONDARY)
+                        .stroke(egui::Stroke::new(1.0, crate::theme::BORDER))
+                        .show(toolbar, |toolbar| {
+                            toolbar.set_min_height(toolbar_height);
+                            toolbar.set_max_height(toolbar_height);
+                            toolbar.horizontal_centered(|toolbar| {
+                                if crate::ui::components::icon_button(
+                                    toolbar,
+                                    Lucide::Plus,
+                                    16.0,
+                                    "新增通道",
+                                    can_edit && panel_state.channels.len() < 16,
+                                )
+                                .clicked()
+                                {
+                                    add_channel(panel_state);
+                                }
+                                toolbar.with_layout(
+                                    Layout::right_to_left(Align::Center),
+                                    |toolbar| {
+                                        if crate::ui::components::icon_button(
+                                            toolbar,
+                                            Lucide::Settings,
+                                            16.0,
+                                            "通道配置设置",
+                                            can_edit,
+                                        )
+                                        .clicked()
+                                        {
+                                            panel_state.channel_settings_draft =
+                                                panel_state.conflict;
+                                            panel_state.channel_settings_open = true;
+                                        }
+                                    },
+                                );
+                            });
+                        });
+                },
+            );
 
             let main_height = (ui.available_height() - 44.0).max(80.0);
             ui.horizontal(|ui| {
