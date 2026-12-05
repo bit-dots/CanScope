@@ -26,7 +26,8 @@ pub use dbc::{
 };
 pub use frames::{
     FrameDirection, FrameFilter, FramePage, FrameRow, FrameTimeFormat, FrameType,
-    format_frame_time, logical_bus_id, matches_frame_filter, parse_can_id,
+    format_frame_time, logical_bus_id, matches_frame_filter, matches_frame_filter_with_time,
+    parse_can_id,
 };
 pub use panel::{PanelId, PanelKind, PanelRect, PanelSize, PanelWindow, SnapState};
 pub use persistence::{UI_LAYOUT_VERSION, UiLayout};
