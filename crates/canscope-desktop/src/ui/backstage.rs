@@ -260,12 +260,17 @@ fn render_content(
                 .floor() as usize)
                 .clamp(1, templates.len());
             for row in templates.chunks(columns) {
+                let item_spacing = ui.spacing().item_spacing.x;
+                ui.spacing_mut().item_spacing.x = 0.0;
                 ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = TEMPLATE_CARD_GAP;
-                    for &(icon, title, description, template) in row {
+                    for (index, &(icon, title, description, template)) in row.iter().enumerate() {
+                        if index > 0 {
+                            ui.add_space(TEMPLATE_CARD_GAP);
+                        }
                         template_card(ui, icon, title, description, template, actions);
                     }
                 });
+                ui.spacing_mut().item_spacing.x = item_spacing;
                 ui.add_space(12.0);
             }
         }
@@ -333,6 +338,7 @@ fn render_content(
                             );
                         },
                     );
+                    ui.advance_cursor_after_rect(rect);
                     let response = ui.interact(
                         rect,
                         ui.scope_id()
@@ -475,6 +481,7 @@ fn template_card(
             );
         },
     );
+    ui.advance_cursor_after_rect(rect);
     let response = ui.interact(
         rect,
         ui.scope_id().with(("template-card", title)),
@@ -549,5 +556,34 @@ mod tests {
         harness.run();
 
         let _ = harness.get_by_label("当前未打开工程");
+    }
+
+    #[test]
+    fn template_cards_have_a_visible_gap_and_share_a_row() {
+        let state = std::cell::RefCell::new(BackstageState {
+            open: true,
+            ..BackstageState::default()
+        });
+        let harness = Harness::builder()
+            .with_size(Vec2::new(1150.0, 760.0))
+            .allow_missing_glyphs()
+            .build_ui(|ui| {
+                render(ui.ctx(), &mut state.borrow_mut(), false, &[]);
+            });
+
+        let first = harness.get_by_label("CAN 分析 模板").rect();
+        let second = harness.get_by_label("DBC 信号分析 模板").rect();
+        let third = harness.get_by_label("空白工作区 模板").rect();
+
+        assert!(
+            second.left() - first.right() >= TEMPLATE_CARD_GAP,
+            "first: {first:?}, second: {second:?}"
+        );
+        assert!(
+            third.left() - second.right() >= TEMPLATE_CARD_GAP,
+            "second: {second:?}, third: {third:?}"
+        );
+        assert_eq!(first.top(), second.top());
+        assert_eq!(second.top(), third.top());
     }
 }
