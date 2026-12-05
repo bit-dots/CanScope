@@ -37,6 +37,7 @@ enum RangeHandle {
 }
 
 const RANGE_HANDLE_RADIUS: f32 = 6.0;
+const PLAYBACK_FOOTER_HEIGHT: f32 = 44.0;
 
 fn range_handle_x(rect: Rect, duration: f64, offset: f64) -> f32 {
     let left = rect.left() + RANGE_HANDLE_RADIUS;
@@ -240,7 +241,6 @@ pub fn render(
         ui.set_min_size(panel_size);
         ui.spacing_mut().item_spacing = Vec2::ZERO;
         let width = ui.available_width();
-        let height = ui.available_height();
         let name_width = ((width - 180.0).max(180.0) * 0.38)
             .clamp(180.0, 360.0)
             .min((width - 180.0).max(120.0));
@@ -258,7 +258,7 @@ pub fn render(
             playlist_mutable,
             &mut events,
         );
-        ui.separator();
+        playback_separator(ui, width);
         if !playlist_entries.is_empty() {
             render_playlist_header(
                 ui,
@@ -270,18 +270,15 @@ pub fn render(
                 state,
                 &mut events,
             );
-            ui.separator();
+            playback_separator(ui, width);
         }
 
-        let list_height = if playlist_entries.is_empty() {
-            (height - 40.0 - 52.0 - 2.0).max(0.0)
-        } else {
-            (height - 40.0 - 30.0 - 52.0 - 3.0).max(0.0)
-        };
+        let list_height = (ui.available_height() - PLAYBACK_FOOTER_HEIGHT - 1.0).max(0.0);
         ui.allocate_ui_with_layout(
             Vec2::new(width, list_height),
             Layout::top_down(Align::Min),
             |list_area| {
+                list_area.set_min_size(Vec2::new(width, list_height));
                 if playlist_entries.is_empty() {
                     render_empty_playlist(list_area);
                     return;
@@ -330,7 +327,7 @@ pub fn render(
             },
         );
 
-        ui.separator();
+        playback_separator(ui, width);
         render_footer(
             ui,
             panel_state,
@@ -352,6 +349,15 @@ pub fn render(
         &mut events,
     );
     events
+}
+
+fn playback_separator(ui: &mut Ui, width: f32) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 1.0), Sense::hover());
+    ui.painter().hline(
+        rect.x_range(),
+        rect.center().y,
+        Stroke::new(1.0, crate::theme::BORDER),
+    );
 }
 
 fn render_toolbar(
@@ -681,6 +687,18 @@ fn render_playlist_header(
                     );
                 },
             );
+            for x in [
+                header.max_rect().left() + 40.0,
+                header.max_rect().left() + 40.0 + name_width,
+            ] {
+                header.painter().line_segment(
+                    [
+                        pos2(x, header.max_rect().top()),
+                        pos2(x, header.max_rect().bottom()),
+                    ],
+                    Stroke::new(1.0, crate::theme::BORDER),
+                );
+            }
         },
     );
 }
@@ -857,44 +875,54 @@ fn render_playlist_row(
                 Vec2::new(timeline_width, ROW_HEIGHT),
                 Layout::top_down(Align::Min),
                 |cell| {
-                    cell.add_space(11.0);
-                    if let Some(duration) = entry
-                        .duration
-                        .filter(|duration| duration.is_finite() && *duration > 0.0)
-                    {
-                        let start = entry.play_start_offset;
-                        let end = entry.play_end_offset.unwrap_or(duration);
-                        let played_until = if entry.current {
-                            playback.current_time.map(|current_time| {
-                                current_time - entry.global_start_offset + entry.play_start_offset
-                            })
-                        } else {
-                            None
-                        };
-                        if let Some((start, end)) = cell
-                            .add_enabled_ui(playlist_mutable, |cell| {
-                                file_range_timeline(
-                                    cell,
-                                    index,
-                                    duration,
-                                    start,
-                                    end,
-                                    played_until,
-                                    playlist_mutable,
-                                    panel_state,
-                                )
-                            })
-                            .inner
-                        {
-                            events.push(state.apply(Command::Playback(
-                                PlaybackCommand::SetPlaylistEntryOffsets {
-                                    index,
-                                    start,
-                                    end: Some(end),
-                                },
-                            )));
-                        }
-                    }
+                    cell.horizontal(|line| {
+                        line.add_space(8.0);
+                        line.allocate_ui_with_layout(
+                            Vec2::new((timeline_width - 16.0).max(0.0), ROW_HEIGHT),
+                            Layout::top_down(Align::Min),
+                            |timeline| {
+                                timeline.add_space(11.0);
+                                if let Some(duration) = entry
+                                    .duration
+                                    .filter(|duration| duration.is_finite() && *duration > 0.0)
+                                {
+                                    let start = entry.play_start_offset;
+                                    let end = entry.play_end_offset.unwrap_or(duration);
+                                    let played_until = if entry.current {
+                                        playback.current_time.map(|current_time| {
+                                            current_time - entry.global_start_offset
+                                                + entry.play_start_offset
+                                        })
+                                    } else {
+                                        None
+                                    };
+                                    if let Some((start, end)) = timeline
+                                        .add_enabled_ui(playlist_mutable, |timeline| {
+                                            file_range_timeline(
+                                                timeline,
+                                                index,
+                                                duration,
+                                                start,
+                                                end,
+                                                played_until,
+                                                playlist_mutable,
+                                                panel_state,
+                                            )
+                                        })
+                                        .inner
+                                    {
+                                        events.push(state.apply(Command::Playback(
+                                            PlaybackCommand::SetPlaylistEntryOffsets {
+                                                index,
+                                                start,
+                                                end: Some(end),
+                                            },
+                                        )));
+                                    }
+                                }
+                            },
+                        );
+                    });
                 },
             );
         },
@@ -1004,16 +1032,15 @@ fn render_footer(
     events: &mut Vec<Event>,
     state: &mut AppState,
 ) {
-    let height = 48.0;
     let width = ui.available_width();
     ui.allocate_ui_with_layout(
-        Vec2::new(width, height),
+        Vec2::new(width, PLAYBACK_FOOTER_HEIGHT),
         Layout::top_down(Align::Min),
         |footer| {
             footer
                 .painter()
                 .rect_filled(footer.max_rect(), 0.0, crate::theme::BG_SECONDARY);
-            footer.add_space(5.0);
+            footer.add_space(6.0);
             footer.horizontal(|line| {
                 line.add_space(10.0);
                 let timeline_width = (line.available_width() - 20.0).max(0.0);
@@ -1031,7 +1058,7 @@ fn render_footer(
                 }
                 line.add_space(10.0);
             });
-            footer.add_space(2.0);
+            footer.add_space(4.0);
             footer.horizontal(|line| {
                 line.add_space(10.0);
                 line.label(
@@ -1060,7 +1087,7 @@ fn render_footer(
                 });
                 line.add_space(10.0);
             });
-            footer.add_space(4.0);
+            footer.add_space(6.0);
         },
     );
 }
@@ -1098,7 +1125,6 @@ fn render_global_timeline(
     }
     if duration > 0.0 {
         let progress = (seek_time / duration).clamp(0.0, 1.0) as f32;
-        painter.rect_filled(track, 2.0, crate::theme::BORDER);
         painter.rect_filled(
             Rect::from_min_max(
                 track.min,
@@ -1115,8 +1141,6 @@ fn render_global_timeline(
             );
         }
         let _ = response.clone().on_hover_text(format_time(seek_time));
-    } else {
-        painter.rect_filled(track, 2.0, crate::theme::BORDER);
     }
 
     seek_submission_time(
@@ -1641,17 +1665,22 @@ mod tests {
     fn empty_playlist_matches_legacy_empty_state_without_table_header() {
         let mut state = AppState::default();
         let mut panel_state = PlaybackPanelState::default();
-        let harness = Harness::builder().allow_missing_glyphs().build_ui(|ui| {
-            render(
-                ui,
-                &mut state,
-                &mut panel_state,
-                &PlaybackSnapshot::default(),
-                PlaybackMode::Continuous,
-                LoopScope::All,
-                &[],
-            );
-        });
+        let mut panel_bottom = 0.0;
+        let harness = Harness::builder()
+            .with_size([1000.0, 800.0])
+            .allow_missing_glyphs()
+            .build_ui(|ui| {
+                panel_bottom = ui.max_rect().bottom();
+                render(
+                    ui,
+                    &mut state,
+                    &mut panel_state,
+                    &PlaybackSnapshot::default(),
+                    PlaybackMode::Continuous,
+                    LoopScope::All,
+                    &[],
+                );
+            });
 
         for label in [
             "暂无回放文件",
@@ -1663,6 +1692,14 @@ mod tests {
         }
         assert_eq!(harness.query_all_by_label("文件名").count(), 0);
         assert_eq!(harness.query_all_by_label("时间轴").count(), 0);
+
+        let summary = harness.get_by_label("0/0 个文件 · --").rect();
+        drop(harness);
+        let footer_gap = panel_bottom - summary.bottom();
+        assert!(
+            footer_gap.abs() < 10.0,
+            "empty-playlist footer should be anchored at the panel bottom: panel_bottom={panel_bottom}, summary={summary:?}"
+        );
     }
 
     #[test]
