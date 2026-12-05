@@ -58,6 +58,23 @@ pub fn render(
             }
             continue;
         }
+        if panel.kind == PanelKind::Resource && panel.snap == canscope_app_core::SnapState::Left {
+            let width = panel
+                .rect
+                .width
+                .clamp(panel.min_size.width, 400.0)
+                .min(workspace_rect.width);
+            let anchored = PanelRect::new(
+                workspace_rect.x,
+                workspace_rect.y,
+                width,
+                workspace_rect.height,
+            );
+            if panel.rect != anchored {
+                changed_rects.push((panel.id, anchored));
+            }
+            continue;
+        }
         let width = panel
             .rect
             .width
@@ -93,13 +110,6 @@ pub fn render(
     let dbc_resources = session.dbc_resources();
     let channel_bindings = session.channel_bindings();
     let dbc_conflict = session.dbc_conflict_policy();
-    if !state
-        .panels
-        .iter()
-        .any(|panel| panel.kind == PanelKind::Resource && panel.visible)
-    {
-        resource_panel_state.discard_draft(&channel_bindings, dbc_conflict);
-    }
     let playlist_entries = session.playlist_entries();
     let start_time = state.session.source_meta.start_time.clone();
     let source_query_revision = session.source_query_revision();
@@ -378,9 +388,7 @@ pub fn render(
                                     resource_panel_state,
                                     &dbc_resources,
                                     &channel_bindings,
-                                    dbc_conflict,
                                     available_signal_groups,
-                                    dbc_error,
                                 ));
                             }
                             _ => {
@@ -393,6 +401,16 @@ pub fn render(
                 });
             });
     }
+    events.extend(crate::ui::resource::render_dialogs(
+        root.ctx(),
+        state,
+        resource_panel_state,
+        &dbc_resources,
+        &channel_bindings,
+        dbc_conflict,
+        available_signal_groups,
+        dbc_error,
+    ));
     events
 }
 
