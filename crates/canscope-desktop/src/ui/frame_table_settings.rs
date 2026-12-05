@@ -45,75 +45,107 @@ impl FrameTableSettingsWindow {
             return;
         }
 
-        let Self {
-            open,
-            draft: draft_option,
-            category,
-        } = self;
-        let Some(draft) = draft_option.as_mut() else {
-            *open = false;
+        let Some(draft) = self.draft.as_mut() else {
+            self.open = false;
             return;
         };
         let mut apply = false;
         let mut cancel = false;
+        let mut close_button = false;
+        let available = (ctx.content_rect().size() - Vec2::splat(24.0)).max(Vec2::ZERO);
+        let size = Vec2::new(820.0, 640.0).min(available);
+        let modal_response = egui::Modal::new(egui::Id::unique(egui::IdSalt::new(
+            "frame-table-settings-modal",
+        )))
+        .backdrop_color(crate::theme::OVERLAY_BG)
+        .frame(
+            egui::Frame::new()
+                .fill(crate::theme::BG_SECONDARY)
+                .stroke(egui::Stroke::new(1.0, crate::theme::BORDER))
+                .corner_radius(egui::CornerRadius::same(8))
+                .inner_margin(egui::Margin::same(0)),
+        )
+        .show(ctx, |ui| {
+            ui.set_min_size(size);
+            ui.set_max_size(size);
+            ui.spacing_mut().item_spacing = Vec2::ZERO;
 
-        egui::Window::new("报文监控设置")
-            .id(egui::Id::unique(egui::IdSalt::new(
-                "frame-table-settings-window",
-            )))
-            .open(open)
-            .default_size([720.0, 540.0])
-            .min_width(560.0)
-            .min_height(360.0)
-            .resizable(true)
-            .collapsible(false)
-            .show(ctx, |ui| {
-                let body_height = (ui.available_height() - 44.0).max(300.0);
-                ui.horizontal(|ui| {
-                    ui.allocate_ui_with_layout(
-                        Vec2::new(128.0, body_height),
-                        Layout::top_down(Align::Min),
-                        |nav| {
-                            for (item, label) in [
-                                (Category::Columns, "显示列"),
-                                (Category::Time, "时间显示"),
-                                (Category::CanId, "CAN ID 显示"),
-                                (Category::Behavior, "行为"),
-                            ] {
-                                if nav.selectable_label(*category == item, label).clicked() {
-                                    *category = item;
-                                }
+            ui.horizontal(|ui| {
+                ui.add_space(14.0);
+                ui.heading("报文监控设置");
+                ui.add_space(ui.available_width() - 50.0);
+                if crate::ui::components::icon_button_ghost_with_color(
+                    ui,
+                    egui_lucide::Lucide::X,
+                    15.0,
+                    crate::theme::TEXT_SECONDARY,
+                    "关闭",
+                    crate::theme::BG_TERTIARY,
+                    egui::Stroke::new(1.0, crate::theme::BORDER),
+                )
+                .clicked()
+                {
+                    close_button = true;
+                }
+                ui.add_space(8.0);
+            });
+            ui.separator();
+
+            let body_height = (ui.available_height() - 52.0).max(0.0);
+            ui.horizontal(|ui| {
+                ui.allocate_ui_with_layout(
+                    Vec2::new(168.0, body_height),
+                    Layout::top_down(Align::Min),
+                    |nav| {
+                        nav.set_min_width(168.0);
+                        nav.set_max_width(168.0);
+                        nav.set_min_height(body_height);
+                        nav.set_max_height(body_height);
+                        nav.add_space(12.0);
+                        for (item, label) in [
+                            (Category::Columns, "显示列"),
+                            (Category::Time, "时间显示"),
+                            (Category::CanId, "CAN ID 显示"),
+                            (Category::Behavior, "行为"),
+                        ] {
+                            if nav.selectable_label(self.category == item, label).clicked() {
+                                self.category = item;
                             }
-                        },
-                    );
-                    ui.separator();
-                    ui.allocate_ui_with_layout(
-                        Vec2::new((ui.available_width() - 140.0).max(0.0), body_height),
-                        Layout::top_down(Align::Min),
-                        |content| render_category(content, draft, *category, has_dbc),
-                    );
-                });
-
+                        }
+                    },
+                );
                 ui.separator();
-                ui.horizontal(|ui| {
-                    if ui.button("恢复默认").clicked() {
-                        let column_widths = draft.column_widths.clone();
-                        *draft = FrameSettings::default();
-                        draft.column_widths = column_widths;
-                    }
-                    ui.add_space((ui.available_width() - 190.0).max(0.0));
-                    if ui.button("取消").clicked() {
-                        cancel = true;
-                    }
+                ui.allocate_ui_with_layout(
+                    Vec2::new(ui.available_width().max(0.0), body_height),
+                    Layout::top_down(Align::Min),
+                    |content| {
+                        content.add_space(16.0);
+                        content.add_space(20.0);
+                        render_category(content, draft, self.category, has_dbc);
+                    },
+                );
+            });
+
+            ui.separator();
+            ui.horizontal(|ui| {
+                ui.add_space(16.0);
+                if ui.button("恢复默认").clicked() {
+                    let column_widths = draft.column_widths.clone();
+                    *draft = FrameSettings::default();
+                    draft.column_widths = column_widths;
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if ui.button("确定").clicked() {
                         apply = true;
                     }
+                    if ui.button("取消").clicked() {
+                        cancel = true;
+                    }
+                    ui.add_space(8.0);
                 });
             });
+        });
 
-        if ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
-            cancel = true;
-        }
         if apply {
             if !has_dbc {
                 draft
@@ -122,9 +154,9 @@ impl FrameTableSettingsWindow {
             }
             *settings = draft.clone();
         }
-        if apply || cancel || !*open {
-            *open = false;
-            *draft_option = None;
+        if apply || cancel || close_button || modal_response.should_close() {
+            self.open = false;
+            self.draft = None;
         }
     }
 }
