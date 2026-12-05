@@ -52,8 +52,8 @@ pub fn render(
         return events;
     }
 
-    egui::Panel::left("sidebar")
-        .exact_size(state.ui.sidebar_width)
+    egui::Frame::new()
+        .fill(crate::theme::BG_SECONDARY)
         .show(root, |ui| {
             ui.horizontal(|ui| {
                 ui.add(components::icon_with_color(
@@ -208,6 +208,10 @@ pub fn render(
                     state.ui.sidebar_width + handle.drag_delta().x,
                 ));
             }
+            ui.painter().line_segment(
+                [ui.max_rect().right_top(), ui.max_rect().right_bottom()],
+                egui::Stroke::new(1.0, crate::theme::BORDER),
+            );
         });
 
     if sidebar_state.add_signal_dialog {
