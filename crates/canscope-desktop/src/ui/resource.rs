@@ -31,12 +31,15 @@ pub struct ResourcePanelState {
     database_expanded: bool,
     database_help_open: bool,
     resource_picker_open: bool,
-    database_search: String,
+    database_expanded_paths: std::collections::BTreeSet<PathBuf>,
+    database_expanded_messages: std::collections::BTreeSet<String>,
+    database_properties_open: bool,
     expanded_nodes: std::collections::BTreeSet<String>,
     dirty: bool,
     channel_dialog_open: bool,
     database_dialog_open: bool,
     selected_resources: std::collections::BTreeSet<PathBuf>,
+    last_selected_resource: Option<PathBuf>,
     confirm_remove: Option<Vec<PathBuf>>,
 }
 
@@ -54,7 +57,9 @@ impl Default for ResourcePanelState {
             database_expanded: true,
             database_help_open: false,
             resource_picker_open: false,
-            database_search: String::new(),
+            database_expanded_paths: std::collections::BTreeSet::new(),
+            database_expanded_messages: std::collections::BTreeSet::new(),
+            database_properties_open: false,
             expanded_nodes: std::collections::BTreeSet::from([
                 "project:databases".to_string(),
                 "project:workspace".to_string(),
@@ -64,6 +69,7 @@ impl Default for ResourcePanelState {
             channel_dialog_open: false,
             database_dialog_open: false,
             selected_resources: std::collections::BTreeSet::new(),
+            last_selected_resource: None,
             confirm_remove: None,
         }
     }
@@ -158,28 +164,41 @@ pub fn render_dialogs(
         }
     }
     if panel_state.database_dialog_open {
-        let mut open = true;
-        egui::Window::new("数据库管理")
-            .open(&mut open)
-            .default_size([720.0, 520.0])
-            .resizable(true)
-            .collapsible(false)
-            .show(ctx, |ui| {
-                events.extend(database_manager::render(
-                    ui,
-                    state,
-                    panel_state,
-                    resources,
-                    bindings,
-                    conflict,
-                    signal_groups,
-                    error,
-                ));
-            });
-        panel_state.database_dialog_open = open;
+        let mut close_dialog = false;
+        let modal_response = egui::Modal::new(egui::Id::unique(egui::IdSalt::new(
+            "database-manager-modal",
+        )))
+        .backdrop_color(crate::theme::OVERLAY_BG)
+        .frame(
+            egui::Frame::new()
+                .fill(crate::theme::BG_SECONDARY)
+                .stroke(egui::Stroke::new(1.0, crate::theme::BORDER))
+                .corner_radius(egui::CornerRadius::same(10))
+                .inner_margin(egui::Margin::same(0)),
+        )
+        .show(ctx, |ui| {
+            let available = ctx.content_rect().size() - egui::vec2(32.0, 32.0);
+            let size = egui::vec2(800.0, 520.0).min(available);
+            ui.set_min_size(size);
+            ui.set_max_size(size);
+            events.extend(database_manager::render(
+                ui,
+                state,
+                panel_state,
+                resources,
+                bindings,
+                conflict,
+                signal_groups,
+                error,
+                &mut close_dialog,
+            ));
+        });
+        panel_state.database_dialog_open = !(close_dialog || modal_response.should_close());
         if !panel_state.database_dialog_open {
             panel_state.selected_resources.clear();
+            panel_state.last_selected_resource = None;
             panel_state.confirm_remove = None;
+            panel_state.database_properties_open = false;
         }
     }
     events
@@ -214,29 +233,6 @@ fn render_edit_status(ui: &mut Ui, state: &AppState, error: Option<&str>) {
     }
 }
 
-fn resource_matches_search(
-    resource: &DbcResource,
-    search: &str,
-    channels: &[ChannelBinding],
-    signal_groups: &[canscope_app_core::DbcSignalGroup],
-) -> bool {
-    let query = search.trim().to_lowercase();
-    query.is_empty()
-        || resource.name.to_lowercase().contains(&query)
-        || resource
-            .path
-            .to_string_lossy()
-            .to_lowercase()
-            .contains(&query)
-        || channels.iter().any(|channel| {
-            channel.dbc_paths.contains(&resource.path)
-                && format!("can {}", channel.bus_id + 1).contains(&query)
-        })
-        || signal_groups.iter().any(|group| {
-            group.dbc_name == resource.name && signal_group_matches_search(group, &query)
-        })
-}
-
 fn network_message_matches_search(
     message: &canscope_app_core::DbcNetworkMessage,
     search: &str,
@@ -262,22 +258,6 @@ fn network_signal_matches_search(
         || signal.name.to_lowercase().contains(&query)
         || signal.unit.to_lowercase().contains(&query)
         || format!("{}:{}", signal.start_bit, signal.bit_length).contains(&query)
-}
-
-fn signal_group_matches_search(group: &canscope_app_core::DbcSignalGroup, search: &str) -> bool {
-    let query = search.trim().to_lowercase();
-    query.is_empty()
-        || group.dbc_name.to_lowercase().contains(&query)
-        || group.message_name.to_lowercase().contains(&query)
-        || group.sender.to_lowercase().contains(&query)
-        || format!("can {}", group.bus_id + 1).contains(&query)
-        || format!("0x{:X}", group.can_id)
-            .to_lowercase()
-            .contains(&query)
-        || group.signals.iter().any(|signal| {
-            signal.name.to_lowercase().contains(&query)
-                || signal.unit.to_lowercase().contains(&query)
-        })
 }
 
 fn select_can_id_filter(state: &mut AppState, can_id: u32) -> Event {
@@ -434,79 +414,6 @@ mod tests {
     }
 
     #[test]
-    fn network_search_matches_channel_id_signal_and_unit() {
-        let group = canscope_app_core::DbcSignalGroup {
-            bus_id: 2,
-            dbc_name: "engine.dbc".into(),
-            message_name: "EngineStatus".into(),
-            sender: "ECU".into(),
-            can_id: 0x123,
-            is_extended: false,
-            signals: vec![canscope_app_core::ChartSignalRef {
-                key: canscope_chartdata::SeriesKey {
-                    bus_id: 2,
-                    can_id: 0x123,
-                    is_extended: false,
-                    signal_name: "Speed".into(),
-                },
-                name: "Speed".into(),
-                unit: "km/h".into(),
-                color: [72, 160, 220, 255],
-            }],
-        };
-
-        assert!(signal_group_matches_search(&group, "can 3"));
-        assert!(signal_group_matches_search(&group, "0x123"));
-        assert!(signal_group_matches_search(&group, "km/h"));
-        assert!(!signal_group_matches_search(&group, "unknown"));
-    }
-
-    #[test]
-    fn resource_search_matches_bound_channel_and_signal_metadata() {
-        let path = PathBuf::from("engine.dbc");
-        let resource = DbcResource {
-            path: path.clone(),
-            name: "engine.dbc".into(),
-            loaded: true,
-            error: None,
-        };
-        let mut channel = ChannelBinding::new(2);
-        channel.dbc_paths.push(path);
-        let group = canscope_app_core::DbcSignalGroup {
-            bus_id: 2,
-            dbc_name: "engine.dbc".into(),
-            message_name: "EngineStatus".into(),
-            sender: "ECU".into(),
-            can_id: 0x123,
-            is_extended: false,
-            signals: vec![canscope_app_core::ChartSignalRef {
-                key: canscope_chartdata::SeriesKey {
-                    bus_id: 2,
-                    can_id: 0x123,
-                    is_extended: false,
-                    signal_name: "Speed".into(),
-                },
-                name: "Speed".into(),
-                unit: "km/h".into(),
-                color: [72, 160, 220, 255],
-            }],
-        };
-
-        assert!(resource_matches_search(
-            &resource,
-            "CAN 3",
-            &[channel],
-            std::slice::from_ref(&group)
-        ));
-        assert!(resource_matches_search(
-            &resource,
-            "speed",
-            &[],
-            std::slice::from_ref(&group)
-        ));
-    }
-
-    #[test]
     fn project_ribbon_shortcuts_open_independent_dialogs() {
         for (button, channel_dialog, database_dialog) in
             [("通道", true, false), ("数据库", false, true)]
@@ -622,5 +529,117 @@ mod tests {
         let _ = harness.get_by_label("确定");
         let _ = harness.get_by_label("应用");
         let _ = harness.get_by_label("取消");
+    }
+
+    #[test]
+    fn database_manager_modal_renders_legacy_toolbar_and_resource_table() {
+        let mut app_state = AppState::default();
+        let mut panel_state = ResourcePanelState {
+            database_dialog_open: true,
+            ..ResourcePanelState::default()
+        };
+        let resources = vec![
+            DbcResource {
+                path: PathBuf::from("engine.dbc"),
+                name: "engine.dbc".into(),
+                loaded: true,
+                error: None,
+            },
+            DbcResource {
+                path: PathBuf::from("transmission.dbc"),
+                name: "transmission.dbc".into(),
+                loaded: true,
+                error: None,
+            },
+        ];
+        let mut channel = ChannelBinding::new(0);
+        channel.dbc_paths.push(PathBuf::from("engine.dbc"));
+        let bindings = vec![channel];
+        let harness = Harness::builder()
+            .with_size([1000.0, 800.0])
+            .allow_missing_glyphs()
+            .build_ui(|ui| {
+                render_dialogs(
+                    ui.ctx(),
+                    &mut app_state,
+                    &mut panel_state,
+                    &resources,
+                    &bindings,
+                    DbcConflictPolicy::LastWins,
+                    &[],
+                    None,
+                );
+            });
+
+        let title_y = harness.get_by_label("数据库").rect().center().y;
+        let add_y = harness.get_by_label("添加文件").rect().center().y;
+        let engine_y = harness.get_by_label("engine.dbc").rect().center().y;
+        let transmission_y = harness.get_by_label("transmission.dbc").rect().center().y;
+        assert!(add_y > title_y);
+        assert!(
+            ((transmission_y - engine_y) - 30.0).abs() < 2.0,
+            "database resource rows should match the legacy table density"
+        );
+        let _ = harness.get_by_label("移除选中文件");
+        let _ = harness.get_by_label("属性");
+        let _ = harness.get_by_label("清空全部");
+        let _ = harness.get_by_label("文件名");
+        let _ = harness.get_by_label("类型");
+        let _ = harness.get_by_label("通道");
+        let _ = harness.get_by_label("通道: engine.dbc");
+    }
+
+    #[test]
+    fn database_manager_channel_binding_and_properties_follow_selection() {
+        let mut app_state = AppState::default();
+        let mut panel_state = ResourcePanelState {
+            database_dialog_open: true,
+            ..ResourcePanelState::default()
+        };
+        let path = PathBuf::from("engine.dbc");
+        let resources = vec![DbcResource {
+            path: path.clone(),
+            name: "engine.dbc".into(),
+            loaded: true,
+            error: None,
+        }];
+        let bindings = vec![ChannelBinding::new(0)];
+        let mut emitted_events = Vec::new();
+        let mut harness = Harness::builder()
+            .with_size([1000.0, 800.0])
+            .allow_missing_glyphs()
+            .build_ui(|ui| {
+                emitted_events.extend(render_dialogs(
+                    ui.ctx(),
+                    &mut app_state,
+                    &mut panel_state,
+                    &resources,
+                    &bindings,
+                    DbcConflictPolicy::LastWins,
+                    &[],
+                    None,
+                ));
+            });
+
+        harness.get_by_label("通道: engine.dbc").click();
+        harness.run();
+        harness.get_by_label("CAN 1").click();
+        harness.run();
+        harness.get_by_label("选择 engine.dbc").click();
+        harness.run();
+        harness.get_by_label("属性").click();
+        harness.run();
+        drop(harness);
+
+        assert!(emitted_events.iter().any(|event| matches!(
+            event,
+            Event::DbcCommandRequested(DbcCommand::SetChannelBindings {
+                bus_id: 0,
+                paths,
+                ..
+            }) if paths == &vec![path.clone()]
+        )));
+        assert!(panel_state.selected_resources.contains(&path));
+        assert!(panel_state.database_properties_open);
     }
 }
