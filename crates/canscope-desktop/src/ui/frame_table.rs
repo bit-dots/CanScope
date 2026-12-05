@@ -14,6 +14,7 @@ use egui_lucide::Lucide;
 
 use crate::data::session_runtime::{FrameLog, SessionRuntime};
 use crate::theme::{CHANGE_BYTE_BG, ERROR, mono_font, sans_font};
+use crate::ui::frame_table_settings::FrameTableSettingsWindow;
 
 const ROW_HEIGHT: f32 = 28.0;
 const UTILITY_COLUMN_WIDTH: f32 = 22.0;
@@ -169,6 +170,7 @@ pub struct FrameTableState {
     resizing_column: Option<(usize, f32)>,
     decoded_cache_revision: Option<u64>,
     pub clear_requested: bool,
+    settings_window: FrameTableSettingsWindow,
 }
 
 impl FrameTableState {
@@ -705,49 +707,19 @@ fn render_toolbar(
             {
                 app_state.settings.frame.auto_scroll = !app_state.settings.frame.auto_scroll;
             }
-            toolbar_menu_button(toolbar, Lucide::Settings, "报文监控设置", |ui| {
-                for column in [
-                    FrameColumn::Time,
-                    FrameColumn::Channel,
-                    FrameColumn::CanId,
-                    FrameColumn::Name,
-                    FrameColumn::Type,
-                    FrameColumn::Direction,
-                    FrameColumn::Dlc,
-                    FrameColumn::Data,
-                    FrameColumn::Signals,
-                ] {
-                    let mut visible = app_state.settings.frame.visible_columns.contains(&column);
-                    if ui.checkbox(&mut visible, column_label(column)).changed() {
-                        if visible {
-                            app_state.settings.frame.visible_columns.push(column);
-                            app_state
-                                .settings
-                                .frame
-                                .visible_columns
-                                .sort_by_key(|column| column_index(*column));
-                        } else if app_state.settings.frame.visible_columns.len() > 1 {
-                            app_state
-                                .settings
-                                .frame
-                                .visible_columns
-                                .retain(|candidate| *candidate != column);
-                        }
-                    }
-                }
-                ui.separator();
-                ui.checkbox(&mut app_state.settings.frame.highlight_changes, "变化高亮");
-                ui.selectable_value(
-                    &mut app_state.settings.frame.can_id_format,
-                    "0x".to_string(),
-                    "ID: 0x 前缀",
-                );
-                ui.selectable_value(
-                    &mut app_state.settings.frame.can_id_format,
-                    "no-prefix".to_string(),
-                    "ID: 无前缀",
-                );
-            });
+            if crate::ui::components::icon_button_ghost_with_color(
+                toolbar,
+                Lucide::Settings,
+                16.0,
+                crate::theme::TEXT_SECONDARY,
+                "打开报文监控设置",
+                crate::theme::BG_TERTIARY,
+                egui::Stroke::new(1.0, crate::theme::BORDER),
+            )
+            .clicked()
+            {
+                state.settings_window.open(&app_state.settings.frame);
+            }
         },
     );
 }
@@ -1089,6 +1061,11 @@ pub fn render(
         state.search_open = false;
     }
     render_toolbar(ui, state, app_state, display_log, now, revision);
+    state.settings_window.render(
+        ui.ctx(),
+        &mut app_state.settings.frame,
+        !session.dbc_resources().is_empty(),
+    );
     if state.search_open {
         render_search_bar(ui, state);
     }
@@ -3003,6 +2980,52 @@ mod tests {
         let state = state.borrow();
         assert!(state.table_paused);
         assert_eq!(state.paused_snapshot.as_ref().map(FrameLog::len), Some(1));
+    }
+
+    #[test]
+    fn frame_settings_window_applies_only_on_confirm() {
+        let log = FrameLog::default();
+        let session = SessionRuntime::default();
+        let state = Rc::new(RefCell::new(FrameTableState::default()));
+        let app_state = Rc::new(RefCell::new(AppState::default()));
+        let state_for_ui = Rc::clone(&state);
+        let app_state_for_ui = Rc::clone(&app_state);
+        let mut harness = Harness::builder()
+            .allow_missing_glyphs()
+            .with_accessibility_check(false)
+            .build_ui(|ui| {
+                render(
+                    ui,
+                    &mut state_for_ui.borrow_mut(),
+                    &mut app_state_for_ui.borrow_mut(),
+                    &log,
+                    &session,
+                    0,
+                    None,
+                );
+            });
+
+        harness.get_by_label("打开报文监控设置").click();
+        harness.run();
+        assert!(state.borrow().settings_window.is_open());
+        harness.get_by_label("行为").click();
+        harness.run();
+        harness.get_by_label("变化字节高亮").click();
+        harness.run();
+        assert!(app_state.borrow().settings.frame.highlight_changes);
+        harness.get_by_label("取消").click();
+        harness.run();
+        assert!(app_state.borrow().settings.frame.highlight_changes);
+
+        harness.get_by_label("打开报文监控设置").click();
+        harness.run();
+        harness.get_by_label("行为").click();
+        harness.run();
+        harness.get_by_label("变化字节高亮").click();
+        harness.run();
+        harness.get_by_label("确定").click();
+        harness.run();
+        assert!(!app_state.borrow().settings.frame.highlight_changes);
     }
 
     #[test]

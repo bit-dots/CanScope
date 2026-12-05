@@ -1,6 +1,7 @@
 pub mod backstage;
 pub mod components;
 pub mod frame_table;
+pub mod frame_table_settings;
 pub mod playback;
 pub mod resource;
 pub mod ribbon;
