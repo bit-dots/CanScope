@@ -70,6 +70,7 @@ pub struct CanScopeApp {
     sidebar_state: SidebarState,
     ribbon_state: ui::ribbon::RibbonState,
     available_signal_groups: Vec<canscope_app_core::DbcSignalGroup>,
+    available_dbc_network_messages: Vec<canscope_app_core::DbcNetworkMessage>,
     available_signals_revision: u64,
     dbc_error: Option<String>,
     egui_ctx: egui::Context,
@@ -271,6 +272,7 @@ impl CanScopeApp {
         let (new_project_dialog_sender, new_project_dialog_receiver) = std::sync::mpsc::channel();
         let (project_save_dialog_sender, project_save_dialog_receiver) = std::sync::mpsc::channel();
         let available_signal_groups = collect_available_signal_groups(&session);
+        let available_dbc_network_messages = session.dbc_network_messages();
         let available_signals_revision = session.dbc_revision();
         let (project_error, restoring_last_project) = match (&restore_path, initial_project_error) {
             (Some(_), error) => (error, true),
@@ -291,6 +293,7 @@ impl CanScopeApp {
             sidebar_state: SidebarState::default(),
             ribbon_state: ui::ribbon::RibbonState::default(),
             available_signal_groups,
+            available_dbc_network_messages,
             available_signals_revision,
             dbc_error,
             egui_ctx: cc.egui_ctx.clone(),
@@ -436,6 +439,7 @@ impl App for CanScopeApp {
             ));
             if self.available_signals_revision != self.session.dbc_revision() {
                 self.available_signal_groups = collect_available_signal_groups(&self.session);
+                self.available_dbc_network_messages = self.session.dbc_network_messages();
                 self.available_signals_revision = self.session.dbc_revision();
             }
             let time_format = self
@@ -461,6 +465,7 @@ impl App for CanScopeApp {
                 &mut self.sidebar_state,
                 &signals,
                 &self.available_signal_groups,
+                &self.available_dbc_network_messages,
                 self.dbc_error.as_deref(),
                 latest,
                 self.target_format,
@@ -725,6 +730,7 @@ impl CanScopeApp {
         self.sidebar_state = SidebarState::default();
         self.ribbon_state = ui::ribbon::RibbonState::default();
         self.available_signal_groups.clear();
+        self.available_dbc_network_messages.clear();
         self.available_signals_revision = self.session.dbc_revision();
         self.project_error = None;
     }
@@ -899,6 +905,7 @@ impl CanScopeApp {
         }
         self.chart_client.set_signals(signals);
         self.available_signal_groups = collect_available_signal_groups(&self.session);
+        self.available_dbc_network_messages = self.session.dbc_network_messages();
         self.available_signals_revision = self.session.dbc_revision();
         self.project_error = None;
         match config::record_recent_project(&path, &self.state.session.project.config.name) {
