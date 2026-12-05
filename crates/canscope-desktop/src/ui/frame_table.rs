@@ -1927,16 +1927,14 @@ fn effective_column_widths(
     }
     if columns.contains(&FrameColumn::Data) {
         let data_index = column_index(FrameColumn::Data);
-        if settings.column_widths[data_index] == defaults[data_index] {
-            let fixed_width: f32 = columns
-                .iter()
-                .filter(|column| **column != FrameColumn::Data)
-                .map(|column| widths[column_index(*column)])
-                .sum();
-            widths[data_index] = widths[data_index]
-                .max(available_width - UTILITY_COLUMN_WIDTH - fixed_width)
-                .max(column_min_width(FrameColumn::Data));
-        }
+        let fixed_width: f32 = columns
+            .iter()
+            .filter(|column| **column != FrameColumn::Data)
+            .map(|column| widths[column_index(*column)])
+            .sum();
+        widths[data_index] = widths[data_index]
+            .max(available_width - UTILITY_COLUMN_WIDTH - fixed_width)
+            .max(column_min_width(FrameColumn::Data));
     }
     widths
 }
@@ -2047,14 +2045,16 @@ fn render_column_header(
         );
         if resize.drag_started() {
             state.resizing_column = Some(index);
-            if *column == FrameColumn::Data {
-                settings.column_widths[index] = width;
-            }
         }
         if resize.dragged() {
             if let Some(resizing_index) = state.resizing_column
                 && resizing_index == index
+                && resize.drag_delta().x != 0.0
             {
+                if *column == FrameColumn::Data && settings.column_widths[index] == defaults[index]
+                {
+                    settings.column_widths[index] = width;
+                }
                 settings.column_widths[index] = (settings.column_widths[index]
                     + resize.drag_delta().x)
                     .clamp(column_min_width(*column), column_max_width(*column));
@@ -3260,7 +3260,16 @@ mod tests {
         let mut resized_settings = settings.clone();
         resized_settings.column_widths[column_index(FrameColumn::Data)] = 400.0;
         let resized_widths = effective_column_widths(&resized_settings, &columns, 900.0);
-        assert_eq!(resized_widths[column_index(FrameColumn::Data)], 400.0);
+        assert_eq!(
+            resized_widths[column_index(FrameColumn::Data)],
+            900.0
+                - UTILITY_COLUMN_WIDTH
+                - columns
+                    .iter()
+                    .filter(|column| **column != FrameColumn::Data)
+                    .map(|column| resized_widths[column_index(*column)])
+                    .sum::<f32>()
+        );
         assert!(visible_frame_columns(&settings, true).contains(&FrameColumn::Name));
         assert!(!settings.visible_columns.contains(&FrameColumn::Signals));
     }
@@ -3309,7 +3318,7 @@ mod tests {
     }
 
     #[test]
-    fn dragging_the_filled_data_column_boundary_resizes_it() {
+    fn dragging_the_filled_data_column_boundary_expands_it() {
         let settings = Rc::new(RefCell::new(canscope_app_core::FrameSettings::default()));
         let state = Rc::new(RefCell::new(FrameTableState::default()));
         let layout = Rc::new(RefCell::new(None));
@@ -3341,12 +3350,16 @@ mod tests {
             });
         let (origin, total_width) = layout.borrow().unwrap();
         let start = origin + egui::vec2(total_width, 16.0);
-        let end = start - egui::vec2(80.0, 0.0);
+        let end = start + egui::vec2(80.0, 0.0);
 
         harness.hover_at(start);
         harness.run();
         harness.drag_at(start);
         harness.run();
+        assert_eq!(
+            settings.borrow().column_widths[column_index(FrameColumn::Data)],
+            0.0
+        );
         harness.hover_at(end);
         harness.run();
         harness.drop_at(end);
@@ -3364,7 +3377,7 @@ mod tests {
                     .filter(|column| **column != FrameColumn::Data)
                     .map(|column| widths[column_index(*column)])
                     .sum::<f32>()
-                - 80.0
+                + 80.0
         );
     }
 
