@@ -119,7 +119,10 @@ impl AppState {
             Command::OpenPanel(kind) => {
                 if matches!(
                     kind,
-                    PanelKind::Chart | PanelKind::FrameMonitor | PanelKind::Playback
+                    PanelKind::Chart
+                        | PanelKind::FrameMonitor
+                        | PanelKind::Playback
+                        | PanelKind::Resource
                 ) {
                     if let Some(existing_id) = self
                         .panels
@@ -133,7 +136,10 @@ impl AppState {
                     }
                     let id = self.allocate_panel_id();
                     let z = self.next_z();
-                    let rect = default_panel_rect(&self.workspace);
+                    let mut rect = default_panel_rect(&self.workspace);
+                    if kind == PanelKind::Resource {
+                        rect.width = 280.0;
+                    }
                     self.panels.push(PanelWindow {
                         id,
                         kind,
@@ -141,18 +147,24 @@ impl AppState {
                             PanelKind::Chart => "曲线".to_string(),
                             PanelKind::FrameMonitor => "报文".to_string(),
                             PanelKind::Playback => "回放".to_string(),
-                            PanelKind::Resource => "资源".to_string(),
+                            PanelKind::Resource => "资源管理器".to_string(),
                             PanelKind::Placeholder => "面板".to_string(),
                         },
                         rect,
                         z,
                         visible: true,
                         minimized: false,
-                        snap: SnapState::Floating,
+                        snap: if kind == PanelKind::Resource {
+                            SnapState::Left
+                        } else {
+                            SnapState::Floating
+                        },
                         pre_max: None,
                         pre_snap: None,
                         min_size: PanelSize {
-                            width: if kind == PanelKind::FrameMonitor {
+                            width: if kind == PanelKind::Resource {
+                                240.0
+                            } else if kind == PanelKind::FrameMonitor {
                                 560.0
                             } else {
                                 320.0
@@ -176,7 +188,7 @@ impl AppState {
                         id,
                         kind,
                         title: match kind {
-                            PanelKind::Resource => "资源".to_string(),
+                            PanelKind::Resource => "资源管理器".to_string(),
                             PanelKind::Placeholder => "面板".to_string(),
                             PanelKind::Chart => "曲线".to_string(),
                             PanelKind::FrameMonitor => "报文".to_string(),
@@ -727,6 +739,26 @@ mod tests {
         assert_eq!(second, Event::PanelFocused(first_id));
         assert_eq!(state.panels.len(), 1);
         assert_eq!(state.panels[0].kind, PanelKind::Chart);
+    }
+
+    #[test]
+    fn opening_resource_manager_is_limited_to_one_left_panel() {
+        let mut state = AppState::default();
+        state.workspace = PanelRect::new(0.0, 0.0, 1200.0, 800.0);
+
+        let first = state.apply(Command::OpenPanel(PanelKind::Resource));
+        let first_id = match first {
+            Event::PanelOpened(id) => id,
+            other => panic!("unexpected event: {other:?}"),
+        };
+        let second = state.apply(Command::OpenPanel(PanelKind::Resource));
+
+        assert_eq!(second, Event::PanelFocused(first_id));
+        assert_eq!(state.panels.len(), 1);
+        assert_eq!(state.panels[0].kind, PanelKind::Resource);
+        assert_eq!(state.panels[0].title, "资源管理器");
+        assert_eq!(state.panels[0].snap, SnapState::Left);
+        assert_eq!(state.panels[0].rect.width, 280.0);
     }
 
     #[test]
