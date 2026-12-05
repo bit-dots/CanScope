@@ -16,6 +16,8 @@ use crate::data::session_runtime::{FrameLog, SessionRuntime};
 use crate::theme::{CHANGE_BYTE_BG, ERROR, mono_font, sans_font};
 
 const ROW_HEIGHT: f32 = 28.0;
+const UTILITY_COLUMN_WIDTH: f32 = 22.0;
+const FILTER_BAR_HEIGHT: f32 = 30.0;
 const SOURCE_PAGE_SIZE: usize = 512;
 const FILTER_DEBOUNCE_SECONDS: f64 = 0.2;
 
@@ -495,6 +497,32 @@ fn source_query_for_display(
     })
 }
 
+fn toolbar_menu_button(ui: &mut Ui, icon: Lucide, tooltip: &str, contents: impl FnOnce(&mut Ui)) {
+    ui.scope(|ui| {
+        let widgets = &mut ui.visuals_mut().widgets;
+        widgets.inactive.bg_fill = egui::Color32::TRANSPARENT;
+        widgets.inactive.weak_bg_fill = egui::Color32::TRANSPARENT;
+        widgets.inactive.bg_stroke = egui::Stroke::NONE;
+        widgets.hovered.bg_fill = crate::theme::BG_TERTIARY;
+        widgets.hovered.weak_bg_fill = crate::theme::BG_TERTIARY;
+        widgets.hovered.bg_stroke = egui::Stroke::new(1.0, crate::theme::BORDER);
+        widgets.active.bg_fill = crate::theme::BG_TERTIARY;
+        widgets.active.weak_bg_fill = crate::theme::BG_TERTIARY;
+        widgets.active.bg_stroke = egui::Stroke::new(1.0, crate::theme::BORDER);
+        widgets.open.bg_fill = crate::theme::BG_TERTIARY;
+        widgets.open.weak_bg_fill = crate::theme::BG_TERTIARY;
+        widgets.open.bg_stroke = egui::Stroke::new(1.0, crate::theme::BORDER);
+
+        let button = egui::Button::image(crate::ui::components::icon(icon, 14.0).image())
+            .right_text(crate::ui::components::icon(Lucide::ChevronDown, 10.0).image())
+            .min_size(egui::vec2(28.0, 28.0))
+            .corner_radius(3.0);
+        let (response, _) =
+            egui::containers::menu::MenuButton::from_button(button).ui(ui, contents);
+        let _ = response.on_hover_text(tooltip);
+    });
+}
+
 fn render_toolbar(
     ui: &mut Ui,
     state: &mut FrameTableState,
@@ -555,20 +583,6 @@ fn render_toolbar(
             {
                 state.search_open = !state.search_open;
                 state.search_focus_requested = state.search_open;
-            }
-            if button(
-                toolbar,
-                Lucide::ListFilter,
-                if state.filter_bar_open {
-                    crate::theme::ACCENT
-                } else {
-                    crate::theme::TEXT_SECONDARY
-                },
-                "筛选条件",
-            )
-            .clicked()
-            {
-                state.filter_bar_open = !state.filter_bar_open;
             }
             if state.clear_confirm_until.is_some_and(|until| now > until) {
                 state.clear_confirm_until = None;
@@ -639,21 +653,19 @@ fn render_toolbar(
                     state.last_snapshot_update = None;
                 }
             }
-            egui::ComboBox::from_id_salt("frame-time-format")
-                .selected_text(time_format_label(app_state.settings.frame.time_format))
-                .show_ui(toolbar, |ui| {
-                    for format in [
-                        FrameTimeFormat::Absolute,
-                        FrameTimeFormat::RelativeToStart,
-                        FrameTimeFormat::RelativeToPrev,
-                    ] {
-                        ui.selectable_value(
-                            &mut app_state.settings.frame.time_format,
-                            format,
-                            time_format_label(format),
-                        );
-                    }
-                });
+            toolbar_menu_button(toolbar, Lucide::ListClock, "时间显示格式", |ui| {
+                for format in [
+                    FrameTimeFormat::Absolute,
+                    FrameTimeFormat::RelativeToStart,
+                    FrameTimeFormat::RelativeToPrev,
+                ] {
+                    ui.selectable_value(
+                        &mut app_state.settings.frame.time_format,
+                        format,
+                        time_format_label(format),
+                    );
+                }
+            });
             if button(
                 toolbar,
                 Lucide::ArrowBigDownDash,
@@ -672,7 +684,7 @@ fn render_toolbar(
             {
                 app_state.settings.frame.auto_scroll = !app_state.settings.frame.auto_scroll;
             }
-            toolbar.menu_button("列", |ui| {
+            toolbar_menu_button(toolbar, Lucide::Settings, "报文监控设置", |ui| {
                 for column in [
                     FrameColumn::Time,
                     FrameColumn::Channel,
@@ -719,8 +731,8 @@ fn render_toolbar(
     );
 }
 
-fn render_filter_bar(ui: &mut Ui, filter: &mut FrameFilter) {
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 32.0), Sense::hover());
+fn render_filter_bar(ui: &mut Ui, filter: &mut FrameFilter, width: f32) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, FILTER_BAR_HEIGHT), Sense::hover());
     ui.painter()
         .rect_filled(rect, 0.0, crate::theme::BG_SECONDARY);
     ui.painter().line_segment(
@@ -732,96 +744,91 @@ fn render_filter_bar(ui: &mut Ui, filter: &mut FrameFilter) {
             .max_rect(rect.shrink2(Vec2::new(8.0, 3.0)))
             .layout(Layout::left_to_right(Align::Center)),
         |bar| {
-            egui::ScrollArea::horizontal()
-                .id_salt("frame-filter-controls")
-                .auto_shrink([false, false])
-                .show(bar, |bar| {
-                    bar.horizontal(|bar| {
-                        bar.add(
-                            egui::TextEdit::singleline(&mut filter.can_id)
-                                .hint_text("CAN ID")
-                                .desired_width(90.0),
-                        );
-                        egui::ComboBox::from_id_salt("frame-channel-filter")
-                            .selected_text(filter.channel.map_or_else(
-                                || "所有通道".to_string(),
-                                |channel| format!("CAN {}", channel + 1),
-                            ))
-                            .show_ui(bar, |ui| {
-                                ui.selectable_value(&mut filter.channel, None, "所有通道");
-                                for channel in 0..16 {
-                                    ui.selectable_value(
-                                        &mut filter.channel,
-                                        Some(channel),
-                                        format!("CAN {}", channel + 1),
-                                    );
-                                }
-                            });
-                        bar.add(
-                            egui::TextEdit::singleline(&mut filter.name)
-                                .hint_text("报文名")
-                                .desired_width(100.0),
-                        );
-                        bar.add(
-                            egui::TextEdit::singleline(&mut filter.data_hex)
-                                .hint_text("数据字节")
-                                .desired_width(90.0),
-                        );
-                        let mut filter_dlc = filter.dlc.is_some();
-                        if bar.checkbox(&mut filter_dlc, "DLC").changed() {
-                            filter.dlc = filter_dlc.then_some(0);
-                        }
-                        if let Some(dlc) = &mut filter.dlc {
-                            bar.add(egui::DragValue::new(dlc).range(0..=64));
-                        }
-                        let mut filter_time_start = filter.time_start.is_some();
-                        if bar.checkbox(&mut filter_time_start, "从").changed() {
-                            filter.time_start = filter_time_start.then_some(0.0);
-                        }
-                        if let Some(time_start) = &mut filter.time_start {
-                            bar.add(egui::DragValue::new(time_start).speed(0.1).suffix("s"));
-                        }
-                        let mut filter_time_end = filter.time_end.is_some();
-                        if bar.checkbox(&mut filter_time_end, "到").changed() {
-                            filter.time_end = filter_time_end.then_some(0.0);
-                        }
-                        if let Some(time_end) = &mut filter.time_end {
-                            bar.add(egui::DragValue::new(time_end).speed(0.1).suffix("s"));
-                        }
-                        egui::ComboBox::from_id_salt("frame-type-filter")
-                            .selected_text(frame_type_label(filter.frame_type))
-                            .show_ui(bar, |ui| {
-                                for frame_type in [
-                                    FrameType::Any,
-                                    FrameType::Can,
-                                    FrameType::CanFd,
-                                    FrameType::Error,
-                                ] {
-                                    ui.selectable_value(
-                                        &mut filter.frame_type,
-                                        frame_type,
-                                        frame_type_label(frame_type),
-                                    );
-                                }
-                            });
-                        egui::ComboBox::from_id_salt("frame-direction-filter")
-                            .selected_text(direction_label(filter.direction))
-                            .show_ui(bar, |ui| {
-                                for direction in
-                                    [FrameDirection::Any, FrameDirection::Rx, FrameDirection::Tx]
-                                {
-                                    ui.selectable_value(
-                                        &mut filter.direction,
-                                        direction,
-                                        direction_label(direction),
-                                    );
-                                }
-                            });
-                        if bar.small_button("清除筛选").clicked() {
-                            *filter = FrameFilter::default();
+            bar.horizontal(|bar| {
+                bar.add(
+                    egui::TextEdit::singleline(&mut filter.can_id)
+                        .hint_text("CAN ID")
+                        .desired_width(90.0),
+                );
+                egui::ComboBox::from_id_salt("frame-channel-filter")
+                    .selected_text(filter.channel.map_or_else(
+                        || "所有通道".to_string(),
+                        |channel| format!("CAN {}", channel + 1),
+                    ))
+                    .show_ui(bar, |ui| {
+                        ui.selectable_value(&mut filter.channel, None, "所有通道");
+                        for channel in 0..16 {
+                            ui.selectable_value(
+                                &mut filter.channel,
+                                Some(channel),
+                                format!("CAN {}", channel + 1),
+                            );
                         }
                     });
-                });
+                bar.add(
+                    egui::TextEdit::singleline(&mut filter.name)
+                        .hint_text("报文名")
+                        .desired_width(100.0),
+                );
+                bar.add(
+                    egui::TextEdit::singleline(&mut filter.data_hex)
+                        .hint_text("数据字节")
+                        .desired_width(90.0),
+                );
+                let mut filter_dlc = filter.dlc.is_some();
+                if bar.checkbox(&mut filter_dlc, "DLC").changed() {
+                    filter.dlc = filter_dlc.then_some(0);
+                }
+                if let Some(dlc) = &mut filter.dlc {
+                    bar.add(egui::DragValue::new(dlc).range(0..=64));
+                }
+                let mut filter_time_start = filter.time_start.is_some();
+                if bar.checkbox(&mut filter_time_start, "从").changed() {
+                    filter.time_start = filter_time_start.then_some(0.0);
+                }
+                if let Some(time_start) = &mut filter.time_start {
+                    bar.add(egui::DragValue::new(time_start).speed(0.1).suffix("s"));
+                }
+                let mut filter_time_end = filter.time_end.is_some();
+                if bar.checkbox(&mut filter_time_end, "到").changed() {
+                    filter.time_end = filter_time_end.then_some(0.0);
+                }
+                if let Some(time_end) = &mut filter.time_end {
+                    bar.add(egui::DragValue::new(time_end).speed(0.1).suffix("s"));
+                }
+                egui::ComboBox::from_id_salt("frame-type-filter")
+                    .selected_text(frame_type_label(filter.frame_type))
+                    .show_ui(bar, |ui| {
+                        for frame_type in [
+                            FrameType::Any,
+                            FrameType::Can,
+                            FrameType::CanFd,
+                            FrameType::Error,
+                        ] {
+                            ui.selectable_value(
+                                &mut filter.frame_type,
+                                frame_type,
+                                frame_type_label(frame_type),
+                            );
+                        }
+                    });
+                egui::ComboBox::from_id_salt("frame-direction-filter")
+                    .selected_text(direction_label(filter.direction))
+                    .show_ui(bar, |ui| {
+                        for direction in
+                            [FrameDirection::Any, FrameDirection::Rx, FrameDirection::Tx]
+                        {
+                            ui.selectable_value(
+                                &mut filter.direction,
+                                direction,
+                                direction_label(direction),
+                            );
+                        }
+                    });
+                if bar.small_button("清除筛选").clicked() {
+                    *filter = FrameFilter::default();
+                }
+            });
         },
     );
 }
@@ -947,9 +954,6 @@ pub fn render(
         state.search_open = false;
     }
     render_toolbar(ui, state, app_state, display_log, now, revision);
-    if state.filter_bar_open {
-        render_filter_bar(ui, &mut state.filter);
-    }
     if state.search_open {
         render_search_bar(ui, state);
     }
@@ -1052,16 +1056,21 @@ pub fn render(
                         .id_salt("frame-table-horizontal")
                         .auto_shrink([false, false])
                         .show(table_area, |ui| {
-                            render_column_header(ui, state, &mut app_state.settings.frame);
-                            let columns = app_state.settings.frame.visible_columns.clone();
-                            let widths = app_state.settings.frame.column_widths.clone();
+                            let settings = &mut app_state.settings.frame;
+                            let columns = visible_frame_columns(
+                                settings,
+                                !session.dbc_resources().is_empty(),
+                            );
+                            let widths =
+                                effective_column_widths(settings, &columns, ui.available_width());
+                            let total_width =
+                                render_column_header(ui, state, settings, &columns, &widths);
+                            if state.filter_bar_open {
+                                render_filter_bar(ui, &mut state.filter, total_width);
+                            }
                             let time_format = app_state.settings.frame.time_format;
                             let can_id_prefix = app_state.settings.frame.can_id_format == "0x";
                             let now = ui.input(|input| input.time);
-                            let total_width: f32 = columns
-                                .iter()
-                                .map(|column| widths[column_index(*column)])
-                                .sum();
                             let mut rows_scroll = egui::ScrollArea::vertical()
                                 .id_salt("frame-table-rows")
                                 .auto_shrink([false, false])
@@ -1250,6 +1259,11 @@ pub fn render(
                                             state.scroll_to_index = None;
                                         }
                                         ui.horizontal(|ui| {
+                                            ui.spacing_mut().item_spacing.x = 0.0;
+                                            ui.allocate_exact_size(
+                                                Vec2::new(UTILITY_COLUMN_WIDTH, ROW_HEIGHT),
+                                                Sense::hover(),
+                                            );
                                             for column in &columns {
                                                 let width = widths[column_index(*column)];
                                                 let text = match column {
@@ -1552,6 +1566,8 @@ fn render_signal_subrow(
     ui.painter()
         .rect_filled(row_rect, 0.0, ui.visuals().widgets.noninteractive.bg_fill);
     ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        ui.allocate_exact_size(Vec2::new(UTILITY_COLUMN_WIDTH, ROW_HEIGHT), Sense::hover());
         for column in columns {
             let width = widths[column_index(*column)];
             let text = if *column == FrameColumn::Signals {
@@ -1660,11 +1676,67 @@ fn render_statusbar(
     );
 }
 
+fn visible_frame_columns(
+    settings: &canscope_app_core::FrameSettings,
+    has_dbc: bool,
+) -> Vec<FrameColumn> {
+    if settings.visible_columns.is_empty() {
+        return vec![FrameColumn::Time];
+    }
+    settings
+        .visible_columns
+        .iter()
+        .copied()
+        .filter(|column| has_dbc || !matches!(column, FrameColumn::Name | FrameColumn::Signals))
+        .collect()
+}
+
+fn column_min_width(column: FrameColumn) -> f32 {
+    match column {
+        FrameColumn::Time => 80.0,
+        FrameColumn::Channel => 48.0,
+        FrameColumn::CanId => 64.0,
+        FrameColumn::Name => 80.0,
+        FrameColumn::Type => 48.0,
+        FrameColumn::Direction => 42.0,
+        FrameColumn::Dlc => 40.0,
+        FrameColumn::Data | FrameColumn::Signals => 100.0,
+    }
+}
+
+fn effective_column_widths(
+    settings: &canscope_app_core::FrameSettings,
+    columns: &[FrameColumn],
+    available_width: f32,
+) -> Vec<f32> {
+    let defaults = canscope_app_core::FrameSettings::default().column_widths;
+    let mut widths = settings.column_widths.clone();
+    widths.resize(defaults.len(), 100.0);
+    for column in columns {
+        let index = column_index(*column);
+        widths[index] = widths[index].clamp(column_min_width(*column), 600.0);
+    }
+    if columns.contains(&FrameColumn::Data) {
+        let fixed_width: f32 = columns
+            .iter()
+            .filter(|column| **column != FrameColumn::Data)
+            .map(|column| widths[column_index(*column)])
+            .sum();
+        let data_index = column_index(FrameColumn::Data);
+        widths[data_index] = widths[data_index]
+            .max(available_width - UTILITY_COLUMN_WIDTH - fixed_width)
+            .clamp(column_min_width(FrameColumn::Data), 600.0);
+    }
+    widths
+}
+
 fn render_column_header(
     ui: &mut Ui,
     state: &mut FrameTableState,
     settings: &mut canscope_app_core::FrameSettings,
-) {
+    columns: &[FrameColumn],
+    widths: &[f32],
+) -> f32 {
     let defaults = canscope_app_core::FrameSettings::default().column_widths;
     if settings.column_widths.len() < defaults.len() {
         settings.column_widths.resize(defaults.len(), 100.0);
@@ -1675,11 +1747,11 @@ fn render_column_header(
     settings
         .visible_columns
         .retain(|column| settings.column_widths.get(column_index(*column)).is_some());
-    let total_width: f32 = settings
-        .visible_columns
-        .iter()
-        .map(|column| settings.column_widths[column_index(*column)])
-        .sum();
+    let total_width = UTILITY_COLUMN_WIDTH
+        + columns
+            .iter()
+            .map(|column| widths[column_index(*column)])
+            .sum::<f32>();
     let (table_header, _) = ui.allocate_exact_size(Vec2::new(total_width, 32.0), Sense::hover());
     ui.painter()
         .rect_filled(table_header, 0.0, crate::theme::BG_SECONDARY);
@@ -1687,11 +1759,57 @@ fn render_column_header(
         [table_header.left_bottom(), table_header.right_bottom()],
         egui::Stroke::new(2.0, crate::theme::BORDER),
     );
-    let mut x = table_header.left();
-    for column in &settings.visible_columns {
+    let filter_toggle_rect = egui::Rect::from_center_size(
+        egui::pos2(
+            table_header.left() + UTILITY_COLUMN_WIDTH * 0.5,
+            table_header.center().y,
+        ),
+        Vec2::splat(18.0),
+    );
+    let filter_toggle = ui.put(
+        filter_toggle_rect,
+        egui::Button::image(
+            crate::ui::components::icon(
+                if state.filter_bar_open {
+                    Lucide::ChevronDown
+                } else {
+                    Lucide::ChevronRight
+                },
+                11.0,
+            )
+            .image(),
+        )
+        .frame(false)
+        .min_size(Vec2::splat(18.0)),
+    );
+    let filter_toggle_label = if state.filter_bar_open {
+        "关闭筛选"
+    } else {
+        "打开筛选"
+    };
+    filter_toggle
+        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, filter_toggle_label));
+    let filter_toggle = filter_toggle.on_hover_text(filter_toggle_label);
+    if filter_toggle.clicked() {
+        state.filter_bar_open = !state.filter_bar_open;
+    }
+    ui.painter().line_segment(
+        [
+            egui::pos2(
+                table_header.left() + UTILITY_COLUMN_WIDTH,
+                table_header.top(),
+            ),
+            egui::pos2(
+                table_header.left() + UTILITY_COLUMN_WIDTH,
+                table_header.bottom(),
+            ),
+        ],
+        egui::Stroke::new(1.0, crate::theme::BORDER),
+    );
+    let mut x = table_header.left() + UTILITY_COLUMN_WIDTH;
+    for column in columns {
         let index = column_index(*column);
-        let width = settings.column_widths[index].clamp(48.0, 600.0);
-        settings.column_widths[index] = width;
+        let width = widths[index];
         let cell = egui::Rect::from_min_size(
             egui::pos2(x, table_header.top()),
             Vec2::new(width, table_header.height()),
@@ -1717,14 +1835,14 @@ fn render_column_header(
             Sense::drag(),
         );
         if resize.drag_started() {
-            state.resizing_column = Some((index, settings.column_widths[index]));
+            state.resizing_column = Some((index, width));
         }
         if resize.dragged() {
             if let Some((resizing_index, starting_width)) = state.resizing_column
                 && resizing_index == index
             {
-                settings.column_widths[index] =
-                    (starting_width + resize.drag_delta().x).clamp(48.0, 600.0);
+                settings.column_widths[index] = (starting_width + resize.drag_delta().x)
+                    .clamp(column_min_width(*column), 600.0);
             }
         }
         if resize.drag_stopped() {
@@ -1735,6 +1853,7 @@ fn render_column_header(
         }
         x += width;
     }
+    total_width
 }
 
 fn frame_type_name(frame: &canscope_core::CanFrame) -> String {
@@ -2744,6 +2863,34 @@ mod tests {
     }
 
     #[test]
+    fn default_table_columns_match_legacy_and_fill_the_viewport() {
+        let settings = canscope_app_core::FrameSettings::default();
+        let columns = visible_frame_columns(&settings, false);
+
+        assert_eq!(
+            columns,
+            vec![
+                FrameColumn::Time,
+                FrameColumn::Channel,
+                FrameColumn::CanId,
+                FrameColumn::Type,
+                FrameColumn::Direction,
+                FrameColumn::Dlc,
+                FrameColumn::Data,
+            ]
+        );
+        let widths = effective_column_widths(&settings, &columns, 900.0);
+        let table_width = UTILITY_COLUMN_WIDTH
+            + columns
+                .iter()
+                .map(|column| widths[column_index(*column)])
+                .sum::<f32>();
+        assert_eq!(table_width, 900.0);
+        assert!(visible_frame_columns(&settings, true).contains(&FrameColumn::Name));
+        assert!(!settings.visible_columns.contains(&FrameColumn::Signals));
+    }
+
+    #[test]
     fn search_filter_and_properties_panels_toggle_from_the_toolbar() {
         let log = FrameLog::default();
         let session = SessionRuntime::default();
@@ -2772,7 +2919,7 @@ mod tests {
         harness.run();
         assert!(state.borrow().search_open);
 
-        harness.get_by_label("筛选条件").click();
+        harness.get_by_label("打开筛选").click();
         harness.run();
         assert!(state.borrow().filter_bar_open);
 
