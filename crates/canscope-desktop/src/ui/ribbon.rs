@@ -112,7 +112,7 @@ pub fn render_with_state(
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
                             ui.set_min_height(CONTENT_HEIGHT - 2.0);
-                            ui.horizontal(|ui| {
+                            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                                 render_tab_content(
                                     ui,
                                     state,
@@ -422,6 +422,16 @@ mod tests {
             render_with_state(ui, &mut state, &mut ribbon, true);
         });
 
+        let curve_rect = harness.get_by_label("曲线").rect();
+        let content_center = TAB_HEIGHT + CONTENT_HEIGHT / 2.0;
+        assert!(
+            curve_rect.bottom() <= RIBBON_HEIGHT,
+            "Ribbon button extends past the bottom of its panel"
+        );
+        assert!(
+            (curve_rect.center().y - content_center).abs() <= 5.0,
+            "Ribbon button is not vertically centered in the content area"
+        );
         harness.get_by_label("曲线").click();
         harness.run();
         drop(harness);
