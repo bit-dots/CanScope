@@ -40,7 +40,7 @@ impl Default for FrameSettings {
                 FrameColumn::Dlc,
                 FrameColumn::Data,
             ],
-            column_widths: vec![110.0, 48.0, 72.0, 120.0, 48.0, 42.0, 40.0, 210.0, 160.0],
+            column_widths: vec![120.0, 55.0, 50.0, 120.0, 60.0, 44.0, 40.0, 0.0, 160.0],
             time_format: crate::FrameTimeFormat::default(),
             can_id_format: "0x".into(),
             auto_scroll: true,
@@ -244,7 +244,7 @@ mod tests {
         );
         assert_eq!(settings.frame.column_widths.len(), 9);
         assert_eq!(settings.frame.column_widths[0], 32.0);
-        assert_eq!(settings.frame.column_widths[1], 48.0);
+        assert_eq!(settings.frame.column_widths[1], 55.0);
         assert_eq!(settings.frame.monitor_refresh_rate, 1);
         assert_eq!(settings.cache.memory_limit_mb, Some(16));
         assert_eq!(settings.cache.full_policy, "evict-oldest");
