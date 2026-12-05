@@ -195,9 +195,9 @@ impl FrameTableState {
         let filter = self
             .source_filter
             .clone()
-            .filter(|filter| *filter != FrameFilter::default())
-            .unwrap_or_else(|| self.applied_filter.clone());
-        self.paused_source_query = (filter != FrameFilter::default()).then(|| {
+            .and_then(|filter| source_query_filter(&filter))
+            .or_else(|| source_query_filter(&self.applied_filter));
+        self.paused_source_query = filter.map(|filter| {
             let revision = if self.source_filter.as_ref() == Some(&filter) {
                 self.source_revision
             } else {
@@ -515,11 +515,19 @@ fn source_query_for_display(
         return state.paused_source_query.clone();
     }
 
-    (state.applied_filter != FrameFilter::default()).then(|| PausedSourceQuery {
-        filter: state.applied_filter.clone(),
+    source_query_filter(&state.applied_filter).map(|filter| PausedSourceQuery {
+        filter,
         revision: current_revision,
         snapshot: None,
     })
+}
+
+fn source_query_filter(filter: &FrameFilter) -> Option<FrameFilter> {
+    let mut filter = filter.clone();
+    if filter.time_text.trim().is_empty() {
+        filter.time_format = FrameTimeFormat::default();
+    }
+    (filter != FrameFilter::default()).then_some(filter)
 }
 
 fn toolbar_menu_button(ui: &mut Ui, icon: Lucide, tooltip: &str, contents: impl FnOnce(&mut Ui)) {
@@ -2865,6 +2873,41 @@ mod tests {
         state.applied_filter.can_id = "0x100".into();
 
         assert!(source_query_for_display(&state, 1).is_none());
+    }
+
+    #[test]
+    fn absolute_time_display_without_a_time_filter_does_not_activate_source_query() {
+        let mut state = FrameTableState::default();
+        state.applied_filter.time_format = FrameTimeFormat::Absolute;
+
+        assert!(source_query_for_display(&state, 1).is_none());
+
+        state.table_paused = true;
+        state.freeze_source_query(1);
+        assert!(state.paused_source_query.is_none());
+    }
+
+    #[test]
+    fn source_query_ignores_time_format_unless_filtering_by_time_text() {
+        let filter = FrameFilter {
+            can_id: "0x100".into(),
+            time_format: FrameTimeFormat::Absolute,
+            ..FrameFilter::default()
+        };
+        assert_eq!(
+            source_query_filter(&filter).unwrap().time_format,
+            FrameTimeFormat::default()
+        );
+
+        let time_filter = FrameFilter {
+            time_text: "11:31".into(),
+            time_format: FrameTimeFormat::Absolute,
+            ..FrameFilter::default()
+        };
+        assert_eq!(
+            source_query_filter(&time_filter).unwrap().time_format,
+            FrameTimeFormat::Absolute
+        );
     }
 
     #[test]
