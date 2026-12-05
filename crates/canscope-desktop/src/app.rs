@@ -91,6 +91,7 @@ pub struct CanScopeApp {
     ready_dbc_imports: VecDeque<(u64, PathBuf, Result<Dbc, String>)>,
     pending_project_switch: Option<PendingProjectSwitch>,
     pending_new_project_template: Option<ui::backstage::NewProjectTemplate>,
+    allow_dirty_close: bool,
     recent_projects: Vec<RecentProjectEntry>,
     restoring_last_project: bool,
     settings_draft: Option<canscope_app_core::AppSettings>,
@@ -314,6 +315,7 @@ impl CanScopeApp {
             ready_dbc_imports: VecDeque::new(),
             pending_project_switch: None,
             pending_new_project_template: None,
+            allow_dirty_close: false,
             recent_projects,
             restoring_last_project,
             settings_draft: None,
@@ -382,7 +384,15 @@ impl App for CanScopeApp {
         self.state.apply(Command::SetSessionSnapshot(Box::new(
             self.session.snapshot(),
         )));
-        if cancel_close_for_dirty_project(&root.ctx(), self.state.session.project.dirty) {
+        let close_approved = self.allow_dirty_close;
+        if close_approved && root.ctx().input(|input| input.viewport().close_requested()) {
+            self.allow_dirty_close = false;
+        }
+        if cancel_close_for_dirty_project(
+            &root.ctx(),
+            self.state.session.project.dirty,
+            close_approved,
+        ) {
             self.pending_project_switch = Some(PendingProjectSwitch::Close);
         }
         if self.state.session.project.dirty
@@ -598,6 +608,15 @@ impl App for CanScopeApp {
                     self.save_project(false)
                 }
                 Some(ProjectSwitchDecision::Save) => self.apply_pending_project_switch(),
+                Some(ProjectSwitchDecision::Discard)
+                    if matches!(
+                        self.pending_project_switch,
+                        Some(PendingProjectSwitch::Close)
+                    ) =>
+                {
+                    self.allow_dirty_close = true;
+                    self.apply_pending_project_switch();
+                }
                 Some(ProjectSwitchDecision::Discard) => self.apply_pending_project_switch(),
                 Some(ProjectSwitchDecision::Cancel) => {
                     self.pending_project_switch = None;
@@ -1151,9 +1170,7 @@ impl CanScopeApp {
             Ok(()) => {
                 let recent_result = config::record_recent_project(&path, &project.name);
                 self.session.mark_project_saved(path.clone(), project);
-                self.state.apply(Command::SetSessionSnapshot(Box::new(
-                    self.session.snapshot(),
-                )));
+                apply_saved_project_snapshot(&mut self.state, self.session.snapshot());
                 self.project_error = match recent_result {
                     Ok(projects) => {
                         self.recent_projects = projects;
@@ -1555,14 +1572,26 @@ fn restore_project_path(
     }
 }
 
-fn cancel_close_for_dirty_project(ctx: &egui::Context, project_dirty: bool) -> bool {
+fn cancel_close_for_dirty_project(
+    ctx: &egui::Context,
+    project_dirty: bool,
+    close_approved: bool,
+) -> bool {
     let close_requested = ctx.input(|input| input.viewport().close_requested());
-    if close_requested && project_dirty {
+    if close_requested && project_dirty && !close_approved {
         ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         true
     } else {
         false
     }
+}
+
+fn apply_saved_project_snapshot(
+    state: &mut AppState,
+    snapshot: canscope_app_core::SessionSnapshot,
+) {
+    state.session.project.dirty = false;
+    state.apply(Command::SetSessionSnapshot(Box::new(snapshot)));
 }
 
 fn unsaved_close_action_button(
@@ -1953,7 +1982,7 @@ mod tests {
         let mut cancelled = false;
 
         let mut output = context.run_ui(input, |_| {
-            cancelled = cancel_close_for_dirty_project(&context, true);
+            cancelled = cancel_close_for_dirty_project(&context, true, false);
         });
         let sent_cancel_close = output
             .viewport_output
@@ -1967,6 +1996,49 @@ mod tests {
             sent_cancel_close,
             "dirty close requests must be cancelled before showing confirmation"
         );
+    }
+
+    #[test]
+    fn approved_dirty_project_close_request_is_not_cancelled_again() {
+        let context = egui::Context::default();
+        let mut input = egui::RawInput::default();
+        input
+            .viewports
+            .entry(egui::ViewportId::ROOT)
+            .or_default()
+            .events = vec![egui::ViewportEvent::Close];
+        let mut cancelled = true;
+
+        let mut output = context.run_ui(input, |_| {
+            cancelled = cancel_close_for_dirty_project(&context, true, true);
+        });
+        let sent_cancel_close = output
+            .viewport_output
+            .get(&egui::ViewportId::ROOT)
+            .unwrap()
+            .commands
+            .contains(&egui::ViewportCommand::CancelClose);
+        output.textures_delta.clear();
+        assert!(!cancelled);
+        assert!(
+            !sent_cancel_close,
+            "an explicitly approved dirty close must not be cancelled"
+        );
+    }
+
+    #[test]
+    fn saving_project_clears_dirty_editor_state_before_snapshot_sync() {
+        let mut state = AppState::default();
+        state.session.project.dirty = true;
+        state.session.project.config.name = "未保存名称".into();
+        let mut snapshot = state.session.clone();
+        snapshot.project.dirty = false;
+        snapshot.project.config.name = "已保存名称".into();
+
+        apply_saved_project_snapshot(&mut state, snapshot);
+
+        assert!(!state.session.project.dirty);
+        assert_eq!(state.session.project.config.name, "已保存名称");
     }
 
     #[test]
@@ -2015,6 +2087,24 @@ mod tests {
     }
 
     #[test]
+    fn unsaved_app_close_dialog_save_button_requests_save() {
+        let mut decision = None;
+        let mut harness = Harness::builder()
+            .allow_missing_glyphs()
+            .with_accessibility_check(false)
+            .build_ui(|ui| {
+                if let Some(selected) = show_unsaved_close_dialog(ui.ctx(), "示例工程") {
+                    decision = Some(selected);
+                }
+            });
+
+        harness.get_by_label("保存并关闭").click();
+        harness.run();
+        drop(harness);
+        assert!(matches!(decision, Some(ProjectSwitchDecision::Save)));
+    }
+
+    #[test]
     fn unsaved_close_action_button_receives_pointer_hover() {
         let hovered = std::cell::Cell::new(false);
         let mut harness = Harness::builder()
@@ -2060,7 +2150,7 @@ mod tests {
         let mut cancelled = true;
 
         let mut output = context.run_ui(input, |_| {
-            cancelled = cancel_close_for_dirty_project(&context, false);
+            cancelled = cancel_close_for_dirty_project(&context, false, false);
         });
         let sent_cancel_close = output
             .viewport_output
