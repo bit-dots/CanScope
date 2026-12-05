@@ -7,7 +7,8 @@ use crate::ui::components;
 use crate::ui::frame_table::FrameTableState;
 use crate::ui::playback::PlaybackPanelState;
 use crate::ui::resource::ResourcePanelState;
-use canscope_app_core::{AppState, Event, PanelKind, PanelRect};
+use crate::ui::sidebar::SidebarState;
+use canscope_app_core::{AppState, ChartSignalRef, Event, PanelKind, PanelRect};
 use egui::{Align2, Area, Id, Pos2, Sense, Ui};
 use egui_lucide::Lucide;
 
@@ -25,6 +26,8 @@ pub fn render(
     frame_table_state: &mut FrameTableState,
     playback_panel_state: &mut PlaybackPanelState,
     resource_panel_state: &mut ResourcePanelState,
+    sidebar_state: &mut SidebarState,
+    signals: &[ChartSignalRef],
     available_signal_groups: &[canscope_app_core::DbcSignalGroup],
     dbc_error: Option<&str>,
     latest: f64,
@@ -303,14 +306,48 @@ pub fn render(
                         match panel.kind {
                             PanelKind::Chart => {
                                 let content = ui.available_rect_before_wrap();
-                                crate::chart::render(
-                                    ui,
-                                    content,
-                                    state,
-                                    chart_client,
-                                    latest,
-                                    target_format,
-                                );
+                                if state.ui.sidebar_visible {
+                                    ui.horizontal(|ui| {
+                                        let item_spacing = ui.spacing().item_spacing.x;
+                                        ui.spacing_mut().item_spacing.x = 0.0;
+                                        ui.allocate_ui_with_layout(
+                                            egui::vec2(state.ui.sidebar_width, content.height()),
+                                            egui::Layout::top_down(egui::Align::Min),
+                                            |sidebar_ui| {
+                                                sidebar_ui.spacing_mut().item_spacing.x =
+                                                    item_spacing;
+                                                events.extend(crate::ui::sidebar::render(
+                                                    sidebar_ui,
+                                                    state,
+                                                    sidebar_state,
+                                                    signals,
+                                                    available_signal_groups,
+                                                    chart_client,
+                                                    latest,
+                                                ));
+                                            },
+                                        );
+                                        ui.spacing_mut().item_spacing.x = item_spacing;
+                                        let chart_content = ui.available_rect_before_wrap();
+                                        crate::chart::render(
+                                            ui,
+                                            chart_content,
+                                            state,
+                                            chart_client,
+                                            latest,
+                                            target_format,
+                                        );
+                                    });
+                                } else {
+                                    crate::chart::render(
+                                        ui,
+                                        content,
+                                        state,
+                                        chart_client,
+                                        latest,
+                                        target_format,
+                                    );
+                                }
                             }
                             PanelKind::FrameMonitor => {
                                 events.extend(crate::ui::frame_table::render(
