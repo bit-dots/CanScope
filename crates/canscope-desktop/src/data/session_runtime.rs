@@ -641,6 +641,10 @@ impl SessionRuntime {
         self.driver.session.dbc.bound_signal_groups(bus_id)
     }
 
+    pub fn dbc_network_messages(&self) -> Vec<canscope_app_core::DbcNetworkMessage> {
+        self.driver.session.dbc.network_messages()
+    }
+
     pub fn dbc_signals(&self, bus_id: u8) -> Vec<ChartSignalRef> {
         self.driver.session.dbc.chart_signals(bus_id)
     }
