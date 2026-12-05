@@ -43,13 +43,7 @@ pub fn render(
         chart_client.release_pin();
     }
 
-    let central = root.available_rect_before_wrap();
-    let workspace_rect = PanelRect::new(
-        central.min.x,
-        central.min.y,
-        central.width(),
-        central.height(),
-    );
+    let workspace_rect = workspace_rect(root);
     state.workspace = workspace_rect;
     let mut changed_rects = Vec::new();
     for panel in &state.panels {
@@ -149,7 +143,7 @@ pub fn render(
 
         Area::new(Id::unique(("panel", panel_id.0)))
             .fixed_pos(rect.min)
-            .constrain(false)
+            .constrain_to(app_rect_to_egui(workspace_rect))
             .show(root, |ui| {
                 ui.allocate_ui(rect.size(), |ui| {
                     let frame = egui::Frame::new()
@@ -539,4 +533,38 @@ fn app_rect_to_egui(rect: PanelRect) -> egui::Rect {
         Pos2::new(rect.x, rect.y),
         egui::vec2(rect.width, rect.height),
     )
+}
+
+fn workspace_rect(root: &Ui) -> PanelRect {
+    let available = root.available_rect_before_wrap();
+    PanelRect::new(
+        available.min.x,
+        available.min.y,
+        available.width(),
+        available.height(),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui_kittest::Harness;
+
+    #[test]
+    fn workspace_rect_excludes_reserved_top_and_bottom_panels() {
+        let mut harness = Harness::builder().with_size([800.0, 600.0]).build_ui(|ui| {
+            let bounds = ui.max_rect();
+            egui::Panel::top("test-ribbon")
+                .exact_size(64.0)
+                .show(ui, |_| {});
+            egui::Panel::bottom("test-statusbar")
+                .exact_size(24.0)
+                .show(ui, |_| {});
+
+            let workspace = workspace_rect(ui);
+            assert_eq!(workspace.y, bounds.top() + 64.0);
+            assert_eq!(workspace.height, bounds.height() - 88.0);
+        });
+        harness.run();
+    }
 }
