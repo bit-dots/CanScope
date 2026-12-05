@@ -164,6 +164,7 @@ pub struct FrameTableState {
     property_panel_width: Option<f32>,
     property_panel_split: Option<f32>,
     scroll_to_index: Option<usize>,
+    auto_follow_offset: Option<f32>,
     last_seen_sequence: u64,
     last_frame_by_key: HashMap<(u8, u32, bool), (u64, canscope_core::CanFrame)>,
     changed_by_sequence: HashMap<u64, (u64, f64)>,
@@ -1211,7 +1212,11 @@ pub fn render(
                                 .id_salt("frame-table-rows")
                                 .auto_shrink([false, false])
                                 .stick_to_bottom(app_state.settings.frame.auto_scroll);
-                            if let Some(index) = state.scroll_to_index {
+                            if app_state.settings.frame.auto_scroll {
+                                rows_scroll = rows_scroll.vertical_scroll_offset(
+                                    state.auto_follow_offset.unwrap_or(0.0),
+                                );
+                            } else if let Some(index) = state.scroll_to_index {
                                 rows_scroll = rows_scroll.vertical_scroll_offset(
                                     flattened_index(index, &state.expanded_rows) as f32
                                         * ROW_HEIGHT,
@@ -1752,6 +1757,8 @@ pub fn render(
                                     }
                                 },
                             );
+                            state.auto_follow_offset =
+                                Some((body.content_size.y - body.inner_rect.height()).max(0.0));
                             if total == 0 {
                                 let icon_rect = egui::Rect::from_center_size(
                                     body.inner_rect.center(),
@@ -3726,6 +3733,52 @@ mod tests {
         harness.get_by_label("TX: 1");
         harness.get_by_label("Err: 1");
         harness.get_by_label("2 / 2");
+    }
+
+    #[test]
+    fn auto_follow_returns_to_latest_row_after_manual_scroll() {
+        let mut log = FrameLog::default();
+        for index in 0..40 {
+            log.append_test_row(frame(index as f64, 0x100));
+        }
+        let session = SessionRuntime::default();
+        let state = Rc::new(RefCell::new(FrameTableState::default()));
+        let app_state = Rc::new(RefCell::new(AppState::default()));
+        app_state.borrow_mut().settings.frame.time_format = FrameTimeFormat::RelativeToStart;
+        app_state.borrow_mut().settings.frame.highlight_changes = false;
+        let state_for_ui = Rc::clone(&state);
+        let app_state_for_ui = Rc::clone(&app_state);
+        let mut harness = Harness::builder()
+            .with_size([900.0, 300.0])
+            .allow_missing_glyphs()
+            .with_accessibility_check(false)
+            .build_ui(|ui| {
+                render(
+                    ui,
+                    &mut state_for_ui.borrow_mut(),
+                    &mut app_state_for_ui.borrow_mut(),
+                    &log,
+                    &session,
+                    0,
+                    None,
+                );
+            });
+        let latest_row = harness.get_by_label("39.000000").rect();
+
+        harness.hover_at(egui::pos2(400.0, 180.0));
+        harness.run();
+        harness.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, 120.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+            modifiers: egui::Modifiers::NONE,
+        });
+        harness.step();
+
+        let latest_row_after_scroll = harness.get_by_label("39.000000").rect();
+        assert_eq!(latest_row_after_scroll.top(), latest_row.top());
+        assert!(app_state.borrow().settings.frame.auto_scroll);
     }
 
     #[test]
