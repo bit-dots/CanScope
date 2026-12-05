@@ -1,5 +1,5 @@
 use canscope_app_core::{FrameColumn, FrameSettings, FrameTimeFormat};
-use egui::{Align, Context, Layout, Vec2};
+use egui::{Align, Align2, Context, Layout, Pos2, Sense, Vec2};
 
 const COLUMNS: [FrameColumn; 8] = [
     FrameColumn::Time,
@@ -101,27 +101,46 @@ impl FrameTableSettingsWindow {
                         nav.set_max_width(168.0);
                         nav.set_min_height(body_height);
                         nav.set_max_height(body_height);
-                        nav.add_space(12.0);
+                        nav.painter()
+                            .rect_filled(nav.max_rect(), 0.0, crate::theme::BG_PRIMARY);
+                        nav.spacing_mut().item_spacing.y = 3.0;
+                        nav.add_space(16.0);
                         for (item, label) in [
                             (Category::Columns, "显示列"),
                             (Category::Time, "时间显示"),
                             (Category::CanId, "CAN ID 显示"),
                             (Category::Behavior, "行为"),
                         ] {
-                            if nav.selectable_label(self.category == item, label).clicked() {
+                            let mut clicked = false;
+                            nav.horizontal(|row| {
+                                row.add_space(10.0);
+                                clicked = row
+                                    .add_sized(
+                                        Vec2::new(148.0, 30.0),
+                                        egui::Button::new(label).selected(self.category == item),
+                                    )
+                                    .clicked();
+                            });
+                            if clicked {
                                 self.category = item;
                             }
                         }
                     },
                 );
                 ui.separator();
+                ui.add_space(26.0);
                 ui.allocate_ui_with_layout(
                     Vec2::new(ui.available_width().max(0.0), body_height),
                     Layout::top_down(Align::Min),
                     |content| {
-                        content.add_space(16.0);
-                        content.add_space(20.0);
-                        render_category(content, draft, self.category, has_dbc);
+                        content.add_space(22.0);
+                        render_category(
+                            content,
+                            draft,
+                            self.category,
+                            has_dbc,
+                            content.available_width(),
+                        );
                     },
                 );
             });
@@ -166,72 +185,183 @@ fn render_category(
     settings: &mut FrameSettings,
     category: Category,
     has_dbc: bool,
+    width: f32,
 ) {
+    let title = match category {
+        Category::Columns => "显示列",
+        Category::Time => "时间显示",
+        Category::CanId => "CAN ID 显示",
+        Category::Behavior => "行为",
+    };
+    ui.label(
+        egui::RichText::new(title)
+            .size(15.0)
+            .strong()
+            .color(crate::theme::TEXT_PRIMARY),
+    );
+    ui.add_space(18.0);
+
     match category {
         Category::Columns => {
-            ui.heading("显示列");
-            ui.separator();
-            ui.horizontal_wrapped(|ui| {
-                for column in COLUMNS {
-                    let mut visible = settings.visible_columns.contains(&column);
-                    let enabled = has_dbc || column != FrameColumn::Name;
-                    if ui
-                        .add_enabled(
-                            enabled,
-                            egui::Checkbox::new(&mut visible, column_label(column)),
-                        )
-                        .changed()
-                    {
-                        if visible {
-                            settings.visible_columns.push(column);
-                            settings
-                                .visible_columns
-                                .sort_by_key(|column| column_index(*column));
-                        } else {
-                            settings
-                                .visible_columns
-                                .retain(|candidate| *candidate != column);
+            let column_width = ((width - 12.0) / 2.0).max(0.0);
+            for row in COLUMNS.chunks(2) {
+                ui.horizontal(|ui| {
+                    for column in row {
+                        let mut visible = settings.visible_columns.contains(column);
+                        let enabled = has_dbc || *column != FrameColumn::Name;
+                        if ui
+                            .add_enabled_ui(enabled, |ui| {
+                                ui.add_sized(
+                                    Vec2::new(column_width, 28.0),
+                                    egui::Checkbox::new(&mut visible, column_label(*column)),
+                                )
+                            })
+                            .inner
+                            .changed()
+                        {
+                            if visible {
+                                settings.visible_columns.push(*column);
+                                settings
+                                    .visible_columns
+                                    .sort_by_key(|column| column_index(*column));
+                            } else {
+                                settings
+                                    .visible_columns
+                                    .retain(|candidate| candidate != column);
+                            }
+                        }
+                        if row.last() != Some(column) {
+                            ui.add_space(12.0);
                         }
                     }
-                }
-            });
+                });
+                ui.add_space(4.0);
+            }
         }
         Category::Time => {
-            ui.heading("时间显示");
-            ui.separator();
             for format in [
                 FrameTimeFormat::Absolute,
                 FrameTimeFormat::RelativeToStart,
                 FrameTimeFormat::RelativeToPrev,
             ] {
-                ui.radio_value(&mut settings.time_format, format, time_format_label(format));
+                if ui
+                    .add_sized(
+                        Vec2::new(width, 32.0),
+                        egui::RadioButton::new(
+                            settings.time_format == format,
+                            time_format_label(format),
+                        ),
+                    )
+                    .clicked()
+                {
+                    settings.time_format = format;
+                }
             }
         }
         Category::CanId => {
-            ui.heading("CAN ID 显示");
-            ui.separator();
-            ui.radio_value(
-                &mut settings.can_id_format,
-                "no-prefix".to_string(),
-                "无前缀 (7E8)",
-            );
-            ui.radio_value(
-                &mut settings.can_id_format,
-                "0x".to_string(),
-                "0x 前缀 (0x7E8)",
-            );
+            for (format, label) in [("no-prefix", "无前缀 (7E8)"), ("0x", "0x 前缀 (0x7E8)")] {
+                if ui
+                    .add_sized(
+                        Vec2::new(width, 32.0),
+                        egui::RadioButton::new(settings.can_id_format == format, label),
+                    )
+                    .clicked()
+                {
+                    settings.can_id_format = format.to_string();
+                }
+            }
         }
         Category::Behavior => {
-            ui.heading("行为");
-            ui.separator();
-            ui.checkbox(&mut settings.auto_scroll, "自动滚动");
-            ui.checkbox(&mut settings.highlight_changes, "变化字节高亮");
-            ui.horizontal(|ui| {
-                ui.label("监控刷新频率（次/秒）");
-                ui.add(egui::DragValue::new(&mut settings.monitor_refresh_rate).range(1..=30));
-            });
+            render_toggle_row(
+                ui,
+                width,
+                &mut settings.auto_scroll,
+                "自动滚动",
+                "新帧到达时自动滚动到底部",
+            );
+            ui.add_space(6.0);
+            render_toggle_row(
+                ui,
+                width,
+                &mut settings.highlight_changes,
+                "变化字节高亮",
+                "相邻帧变化字节短暂闪烁提示",
+            );
+            ui.add_space(6.0);
+            ui.allocate_ui_with_layout(
+                Vec2::new(width, 32.0),
+                Layout::left_to_right(Align::Center),
+                |row| {
+                    row.label("监控刷新频率（次/秒）");
+                    row.with_layout(Layout::right_to_left(Align::Center), |field| {
+                        field.add_sized(
+                            Vec2::new(120.0, 28.0),
+                            egui::DragValue::new(&mut settings.monitor_refresh_rate).range(1..=30),
+                        );
+                    });
+                },
+            );
         }
     }
+}
+
+fn render_toggle_row(
+    ui: &mut egui::Ui,
+    width: f32,
+    value: &mut bool,
+    title: &str,
+    description: &str,
+) {
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 44.0), Sense::click());
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, *value, title));
+    if response.clicked() {
+        *value = !*value;
+    }
+
+    let painter = ui.painter();
+    if response.hovered() {
+        painter.rect_filled(rect, 5.0, crate::theme::BG_TERTIARY);
+    }
+    painter.text(
+        Pos2::new(rect.left() + 6.0, rect.top() + 6.0),
+        Align2::LEFT_TOP,
+        title,
+        crate::theme::sans_font(13.0, 400),
+        crate::theme::TEXT_PRIMARY,
+    );
+    painter.text(
+        Pos2::new(rect.left() + 6.0, rect.top() + 24.0),
+        Align2::LEFT_TOP,
+        description,
+        crate::theme::sans_font(11.0, 400),
+        crate::theme::TEXT_SECONDARY,
+    );
+
+    let switch = egui::Rect::from_min_size(
+        Pos2::new(rect.right() - 42.0, rect.center().y - 10.0),
+        Vec2::new(36.0, 20.0),
+    );
+    painter.rect_filled(
+        switch,
+        10.0,
+        if *value {
+            crate::theme::ACCENT
+        } else {
+            crate::theme::BORDER
+        },
+    );
+    painter.circle_filled(
+        Pos2::new(
+            if *value {
+                switch.right() - 10.0
+            } else {
+                switch.left() + 10.0
+            },
+            switch.center().y,
+        ),
+        8.0,
+        crate::theme::TEXT_PRIMARY,
+    );
 }
 
 fn column_label(column: FrameColumn) -> &'static str {
@@ -264,8 +394,8 @@ fn column_index(column: FrameColumn) -> usize {
 
 fn time_format_label(format: FrameTimeFormat) -> &'static str {
     match format {
-        FrameTimeFormat::Absolute => "绝对时间（时:分:秒.毫秒）",
-        FrameTimeFormat::RelativeToStart => "相对于测量起始时间（秒）",
-        FrameTimeFormat::RelativeToPrev => "相对于上一帧的时间（秒）",
+        FrameTimeFormat::Absolute => "绝对时间 (时:分:秒.毫秒)",
+        FrameTimeFormat::RelativeToStart => "相对于测量起始时间 (秒)",
+        FrameTimeFormat::RelativeToPrev => "相对于上一帧的时间 (秒)",
     }
 }
