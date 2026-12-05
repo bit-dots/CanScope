@@ -13,7 +13,9 @@ use egui::{Align, Layout, Sense, Ui, UiBuilder, Vec2};
 use egui_lucide::Lucide;
 
 use crate::data::session_runtime::{FrameLog, SessionRuntime};
-use crate::theme::{CHANGE_BYTE_BG, ERROR, mono_font, sans_font};
+use crate::theme::{
+    ACCENT, ACCENT_HOVER, CHANGE_BYTE_BG, ERROR, SUCCESS, TEXT_SECONDARY, mono_font, sans_font,
+};
 use crate::ui::frame_table_settings::FrameTableSettingsWindow;
 
 const ROW_HEIGHT: f32 = 28.0;
@@ -1317,16 +1319,14 @@ pub fn render(
                                                 state.changed_by_sequence.get(&sequence)
                                             })
                                             .is_some_and(|(_, changed_at)| now - changed_at < 0.8);
-                                        let highlight_active = (source_mode && mask != 0)
-                                            || if state.table_paused {
-                                                sequence.is_some_and(|sequence| {
-                                                    state
-                                                        .paused_highlight_sequences
-                                                        .contains(&sequence)
-                                                })
-                                            } else {
-                                                recently_changed
-                                            };
+                                        let highlight_active = should_highlight_changed_bytes(
+                                            source_mode,
+                                            state.table_paused,
+                                            recently_changed,
+                                            sequence.is_some_and(|sequence| {
+                                                state.paused_highlight_sequences.contains(&sequence)
+                                            }),
+                                        );
                                         let animate_highlight =
                                             !source_mode && !state.table_paused && recently_changed;
                                         if animate_highlight {
@@ -1488,21 +1488,102 @@ pub fn render(
                                                         }
                                                     }
                                                 } else {
-                                                    ui.allocate_ui_with_layout(
-                                                        egui::vec2(width, ROW_HEIGHT),
-                                                        egui::Layout::left_to_right(
-                                                            egui::Align::Center,
-                                                        ),
-                                                        |ui| {
-                                                            ui.add_sized(
-                                                                egui::vec2(width, ROW_HEIGHT),
-                                                                egui::Label::new(text).truncate(),
+                                                    match column {
+                                                        FrameColumn::Type => {
+                                                            let (foreground, background) =
+                                                                frame_type_badge_colors(&row.frame);
+                                                            render_badge_cell(
+                                                                ui, width, &text, foreground,
+                                                                background,
                                                             );
-                                                        },
-                                                    );
+                                                        }
+                                                        FrameColumn::Direction => {
+                                                            let (foreground, alpha) =
+                                                                if row.frame.is_tx {
+                                                                    (ACCENT, 0.14)
+                                                                } else {
+                                                                    (TEXT_SECONDARY, 0.10)
+                                                                };
+                                                            render_badge_cell(
+                                                                ui,
+                                                                width,
+                                                                &text,
+                                                                foreground,
+                                                                color_with_alpha(foreground, alpha),
+                                                            );
+                                                        }
+                                                        _ => {
+                                                            let (font, color) = match column {
+                                                                FrameColumn::Time => (
+                                                                    mono_font(11.0, 400),
+                                                                    crate::theme::TEXT_PRIMARY,
+                                                                ),
+                                                                FrameColumn::Channel => (
+                                                                    mono_font(10.5, 400),
+                                                                    TEXT_SECONDARY,
+                                                                ),
+                                                                FrameColumn::CanId => (
+                                                                    mono_font(11.0, 500),
+                                                                    crate::theme::TEXT_PRIMARY,
+                                                                ),
+                                                                FrameColumn::Name => (
+                                                                    sans_font(11.0, 400),
+                                                                    crate::theme::TEXT_PRIMARY,
+                                                                ),
+                                                                FrameColumn::Dlc => (
+                                                                    mono_font(11.0, 400),
+                                                                    crate::theme::TEXT_PRIMARY,
+                                                                ),
+                                                                _ => (
+                                                                    sans_font(11.0, 400),
+                                                                    crate::theme::TEXT_PRIMARY,
+                                                                ),
+                                                            };
+                                                            render_text_cell(
+                                                                ui, width, text, font, color,
+                                                            );
+                                                        }
+                                                    }
                                                 }
                                             }
                                         });
+                                        let painter = ui.painter();
+                                        let mut divider_x = row_rect.left() + UTILITY_COLUMN_WIDTH;
+                                        painter.line_segment(
+                                            [
+                                                egui::pos2(divider_x, row_rect.top()),
+                                                egui::pos2(divider_x, row_rect.bottom()),
+                                            ],
+                                            egui::Stroke::new(
+                                                1.0,
+                                                crate::theme::BORDER.gamma_multiply(0.3),
+                                            ),
+                                        );
+                                        for (index, column) in columns.iter().enumerate() {
+                                            divider_x += widths[column_index(*column)];
+                                            if index + 1 < columns.len() {
+                                                painter.line_segment(
+                                                    [
+                                                        egui::pos2(divider_x, row_rect.top()),
+                                                        egui::pos2(divider_x, row_rect.bottom()),
+                                                    ],
+                                                    egui::Stroke::new(
+                                                        1.0,
+                                                        crate::theme::BORDER.gamma_multiply(0.3),
+                                                    ),
+                                                );
+                                            }
+                                        }
+                                        painter.line_segment(
+                                            [
+                                                egui::pos2(row_rect.left(), row_rect.bottom()),
+                                                egui::pos2(row_rect.right(), row_rect.bottom()),
+                                            ],
+                                            egui::Stroke::new(
+                                                1.0,
+                                                crate::theme::BORDER.gamma_multiply(0.6),
+                                            ),
+                                        );
                                         response.context_menu(|ui| {
                                             state.selected_row = Some(row.clone());
                                             if ui.button("复制行").clicked() {
@@ -1813,14 +1894,14 @@ fn visible_frame_columns(
 
 fn column_min_width(column: FrameColumn) -> f32 {
     match column {
-        FrameColumn::Time => 80.0,
-        FrameColumn::Channel => 48.0,
-        FrameColumn::CanId => 64.0,
-        FrameColumn::Name => 80.0,
-        FrameColumn::Type => 48.0,
-        FrameColumn::Direction => 42.0,
-        FrameColumn::Dlc => 40.0,
-        FrameColumn::Data | FrameColumn::Signals => 100.0,
+        FrameColumn::Time => 60.0,
+        FrameColumn::Channel => 40.0,
+        FrameColumn::CanId => 50.0,
+        FrameColumn::Name => 60.0,
+        FrameColumn::Type => 40.0,
+        FrameColumn::Direction => 36.0,
+        FrameColumn::Dlc => 36.0,
+        FrameColumn::Data | FrameColumn::Signals => 80.0,
     }
 }
 
@@ -1845,7 +1926,7 @@ fn effective_column_widths(
         let data_index = column_index(FrameColumn::Data);
         widths[data_index] = widths[data_index]
             .max(available_width - UTILITY_COLUMN_WIDTH - fixed_width)
-            .clamp(column_min_width(FrameColumn::Data), 600.0);
+            .max(column_min_width(FrameColumn::Data));
     }
     widths
 }
@@ -1990,6 +2071,90 @@ fn frame_type_name(frame: &canscope_core::CanFrame) -> String {
     }
 }
 
+fn color_with_alpha(color: egui::Color32, alpha: f32) -> egui::Color32 {
+    color.gamma_multiply(alpha.clamp(0.0, 1.0))
+}
+
+fn frame_type_badge_colors(frame: &canscope_core::CanFrame) -> (egui::Color32, egui::Color32) {
+    let (foreground, alpha) = if frame.is_error {
+        (ERROR, 0.18)
+    } else if frame.is_fd && frame.is_brs {
+        (ACCENT_HOVER, 0.18)
+    } else if frame.is_fd {
+        (ACCENT, 0.18)
+    } else {
+        (SUCCESS, 0.16)
+    };
+    (foreground, color_with_alpha(foreground, alpha))
+}
+
+fn render_text_cell(
+    ui: &mut Ui,
+    width: f32,
+    text: String,
+    font: egui::FontId,
+    color: egui::Color32,
+) {
+    ui.allocate_ui_with_layout(
+        Vec2::new(width, ROW_HEIGHT),
+        Layout::left_to_right(Align::Center),
+        |cell_ui| {
+            cell_ui.add_space(10.0);
+            cell_ui.add_sized(
+                Vec2::new((width - 20.0).max(0.0), ROW_HEIGHT),
+                egui::Label::new(egui::RichText::new(text).font(font).color(color))
+                    .truncate()
+                    .selectable(false),
+            );
+        },
+    );
+}
+
+fn render_badge_cell(
+    ui: &mut Ui,
+    width: f32,
+    text: &str,
+    foreground: egui::Color32,
+    background: egui::Color32,
+) {
+    let (cell_rect, _) = ui.allocate_exact_size(Vec2::new(width, ROW_HEIGHT), Sense::hover());
+    let font = mono_font(10.0, 600);
+    let galley = ui
+        .painter()
+        .layout_no_wrap(text.to_owned(), font, foreground);
+    let badge_width = (galley.size().x + 10.0).min((width - 20.0).max(0.0));
+    let badge_rect = egui::Rect::from_min_size(
+        egui::pos2(cell_rect.left() + 10.0, cell_rect.center().y - 8.0),
+        Vec2::new(badge_width, 16.0),
+    );
+    let painter = ui
+        .painter()
+        .with_clip_rect(cell_rect.shrink2(Vec2::new(10.0, 0.0)));
+    painter.rect_filled(badge_rect, 2.0, background);
+    painter.galley(
+        egui::pos2(
+            badge_rect.left() + 5.0,
+            badge_rect.center().y - galley.size().y / 2.0,
+        ),
+        galley,
+        foreground,
+    );
+}
+
+fn should_highlight_changed_bytes(
+    source_mode: bool,
+    table_paused: bool,
+    recently_changed: bool,
+    highlighted_at_pause: bool,
+) -> bool {
+    !source_mode
+        && if table_paused {
+            highlighted_at_pause
+        } else {
+            recently_changed
+        }
+}
+
 fn changed_byte_mask(current: &canscope_core::CanFrame, previous: &canscope_core::CanFrame) -> u64 {
     let previous_payload = previous.payload();
     current
@@ -2019,22 +2184,24 @@ fn render_data_cell(
         egui::Layout::left_to_right(egui::Align::Center),
         |ui| {
             ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                ui.add_space(10.0);
                 for (index, byte) in frame.payload().iter().enumerate() {
                     let (rect, _) = ui.allocate_exact_size(
-                        egui::vec2(21.0, ROW_HEIGHT - 4.0),
+                        egui::vec2(17.0, ROW_HEIGHT - 4.0),
                         egui::Sense::hover(),
                     );
                     if changed_mask & (1 << index) != 0
                         && highlight_active
                         && (!animate || (now * 4.0) as u64 % 2 == 0)
                     {
-                        ui.painter().rect_filled(rect, 2.0, CHANGE_BYTE_BG);
+                        ui.painter().rect_filled(rect, 0.0, CHANGE_BYTE_BG);
                     }
                     ui.painter().text(
                         rect.center(),
                         egui::Align2::CENTER_CENTER,
                         format!("{byte:02X}"),
-                        mono_font(11.0, 400),
+                        mono_font(10.5, 400),
                         ui.visuals().text_color(),
                     );
                 }
@@ -2908,6 +3075,13 @@ mod tests {
     }
 
     #[test]
+    fn source_query_rows_do_not_keep_change_highlights() {
+        assert!(!should_highlight_changed_bytes(true, false, true, false));
+        assert!(should_highlight_changed_bytes(false, false, true, false));
+        assert!(should_highlight_changed_bytes(false, true, false, true));
+    }
+
+    #[test]
     fn paused_highlights_are_frozen_at_pause_time() {
         let mut state = FrameTableState::default();
         state.changed_by_sequence.insert(4, (4, 10.0));
@@ -3040,6 +3214,10 @@ mod tests {
         let columns = visible_frame_columns(&settings, false);
 
         assert_eq!(
+            &settings.column_widths[..8],
+            &[120.0, 55.0, 50.0, 120.0, 60.0, 44.0, 40.0, 0.0]
+        );
+        assert_eq!(
             columns,
             vec![
                 FrameColumn::Time,
@@ -3058,6 +3236,13 @@ mod tests {
                 .map(|column| widths[column_index(*column)])
                 .sum::<f32>();
         assert_eq!(table_width, 900.0);
+        let wide_widths = effective_column_widths(&settings, &columns, 1800.0);
+        let wide_table_width = UTILITY_COLUMN_WIDTH
+            + columns
+                .iter()
+                .map(|column| wide_widths[column_index(*column)])
+                .sum::<f32>();
+        assert_eq!(wide_table_width, 1800.0);
         assert!(visible_frame_columns(&settings, true).contains(&FrameColumn::Name));
         assert!(!settings.visible_columns.contains(&FrameColumn::Signals));
     }
@@ -3135,14 +3320,14 @@ mod tests {
         let direction = harness.get_by_label("报文方向筛选").rect();
         let dlc = harness.get_by_label("DLC筛选").rect();
         let data = harness.get_by_label("数据筛选").rect();
-        assert!((channel.left() - time.left() - 110.0).abs() < 1.0);
+        assert!((channel.left() - time.left() - 120.0).abs() < 1.0);
         assert!(
-            (can_id.left() - channel.left() - 48.0).abs() < 1.0,
+            (can_id.left() - channel.left() - 55.0).abs() < 1.0,
             "channel {channel:?}, CAN ID {can_id:?}"
         );
-        assert!((frame_type.left() - can_id.left() - 72.0).abs() < 1.0);
-        assert!((direction.left() - frame_type.left() - 48.0).abs() < 1.0);
-        assert!((dlc.left() - direction.left() - 42.0).abs() < 1.0);
+        assert!((frame_type.left() - can_id.left() - 50.0).abs() < 1.0);
+        assert!((direction.left() - frame_type.left() - 60.0).abs() < 1.0);
+        assert!((dlc.left() - direction.left() - 44.0).abs() < 1.0);
         assert!(
             (data.left() - dlc.left() - 40.0).abs() < 1.0,
             "DLC {dlc:?}, data {data:?}"
