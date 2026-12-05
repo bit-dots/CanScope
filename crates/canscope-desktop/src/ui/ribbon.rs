@@ -357,7 +357,7 @@ fn group(ui: &mut Ui, label: &str, add_buttons: impl FnOnce(&mut Ui)) {
         ui.add_space(2.0);
         ui.allocate_ui_with_layout(
             Vec2::new(buttons.response.rect.width(), 14.0),
-            Layout::left_to_right(Align::Center),
+            Layout::top_down(Align::Center),
             |ui| {
                 ui.label(
                     RichText::new(label)
@@ -436,6 +436,26 @@ fn ribbon_button(
 mod tests {
     use super::*;
     use egui_kittest::{Harness, kittest::Queryable};
+
+    #[test]
+    fn group_caption_is_centered_under_its_buttons() {
+        let mut state = AppState::default();
+        let mut ribbon = RibbonState::default();
+        let mut resource_panel = ResourcePanelState::default();
+        let harness = Harness::builder().allow_missing_glyphs().build_ui(|ui| {
+            render_with_state(ui, &mut state, &mut ribbon, &mut resource_panel, true);
+        });
+
+        let first = harness.get_by_label("在线").rect();
+        let last = harness.get_by_label("停止").rect();
+        let caption = harness.get_by_label("连接 / 测量").rect();
+        let button_group_center = (first.left() + last.right()) / 2.0;
+
+        assert!(
+            (caption.center().x - button_group_center).abs() <= 1.0,
+            "Ribbon group caption should be horizontally centered below its buttons"
+        );
+    }
 
     #[test]
     fn clicking_chart_opens_a_chart_panel() {
