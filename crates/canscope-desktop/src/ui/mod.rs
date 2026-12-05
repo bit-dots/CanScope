@@ -1,3 +1,4 @@
+pub mod backstage;
 pub mod components;
 pub mod frame_table;
 pub mod playback;
