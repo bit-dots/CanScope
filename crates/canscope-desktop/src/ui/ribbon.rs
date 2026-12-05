@@ -253,8 +253,7 @@ fn render_tab_content(
                 if ribbon_button(ui, Lucide::Network, "通道", can_edit_config, "打开通道配置")
                     .clicked()
                 {
-                    resource_panel_state.select_channels_tab();
-                    events.push(state.apply(Command::OpenPanel(PanelKind::Resource)));
+                    resource_panel_state.open_channel_config();
                 }
                 if ribbon_button(
                     ui,
@@ -265,8 +264,7 @@ fn render_tab_content(
                 )
                 .clicked()
                 {
-                    resource_panel_state.select_dbcs_tab();
-                    events.push(state.apply(Command::OpenPanel(PanelKind::Resource)));
+                    resource_panel_state.open_database_manager();
                 }
             });
         }

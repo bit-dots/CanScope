@@ -5,7 +5,7 @@ use canscope_app_core::{
     AppState, ChannelBinding, Command, DbcCommand, DbcConflictPolicy, DbcResource, Event,
     PlaybackStatus,
 };
-use egui::Ui;
+use egui::{Context, Ui};
 use egui_lucide::Lucide;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -15,25 +15,36 @@ enum ResourceTab {
     Channels,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum ExplorerTab {
+    #[default]
+    Project,
+    Network,
+}
+
 #[derive(Default)]
 pub struct ResourcePanelState {
-    tab: ResourceTab,
+    explorer_tab: ExplorerTab,
+    explorer_search: String,
     channels: Vec<ChannelBinding>,
     selected_channel: Option<u8>,
     conflict: DbcConflictPolicy,
-    search: String,
+    channel_search: String,
+    database_search: String,
     dirty: bool,
+    channel_dialog_open: bool,
+    database_dialog_open: bool,
     selected_resources: std::collections::BTreeSet<PathBuf>,
     confirm_remove: Option<Vec<PathBuf>>,
 }
 
 impl ResourcePanelState {
-    pub fn select_channels_tab(&mut self) {
-        self.tab = ResourceTab::Channels;
+    pub fn open_channel_config(&mut self) {
+        self.channel_dialog_open = true;
     }
 
-    pub fn select_dbcs_tab(&mut self) {
-        self.tab = ResourceTab::Dbcs;
+    pub fn open_database_manager(&mut self) {
+        self.database_dialog_open = true;
     }
 
     pub fn discard_draft(&mut self, bindings: &[ChannelBinding], conflict: DbcConflictPolicy) {
@@ -41,8 +52,6 @@ impl ResourcePanelState {
         self.conflict = conflict;
         self.selected_channel = self.channels.first().map(|channel| channel.bus_id);
         self.dirty = false;
-        self.selected_resources.clear();
-        self.confirm_remove = None;
     }
 }
 
@@ -52,9 +61,224 @@ pub fn render(
     panel_state: &mut ResourcePanelState,
     resources: &[DbcResource],
     bindings: &[ChannelBinding],
+    signal_groups: &[canscope_app_core::DbcSignalGroup],
+) -> Vec<Event> {
+    let mut events = Vec::new();
+    ui.horizontal(|ui| {
+        ui.strong(&state.session.project.config.name);
+        ui.separator();
+        if ui
+            .selectable_label(panel_state.explorer_tab == ExplorerTab::Project, "项目资源")
+            .clicked()
+        {
+            panel_state.explorer_tab = ExplorerTab::Project;
+            panel_state.explorer_search.clear();
+        }
+        if ui
+            .selectable_label(panel_state.explorer_tab == ExplorerTab::Network, "网络")
+            .clicked()
+        {
+            panel_state.explorer_tab = ExplorerTab::Network;
+            panel_state.explorer_search.clear();
+        }
+    });
+    ui.separator();
+    ui.horizontal(|ui| {
+        ui.label("搜索");
+        ui.add(
+            egui::TextEdit::singleline(&mut panel_state.explorer_search)
+                .hint_text(if panel_state.explorer_tab == ExplorerTab::Project {
+                    "搜索工程资源"
+                } else {
+                    "搜索 ECU、报文或信号"
+                })
+                .desired_width(240.0),
+        );
+    });
+    let query = panel_state.explorer_search.trim().to_lowercase();
+    match panel_state.explorer_tab {
+        ExplorerTab::Project => {
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                ui.strong("工程文件");
+                egui::CollapsingHeader::new(format!("数据库 · {}", resources.len()))
+                    .default_open(true)
+                    .show(ui, |ui| {
+                        let filtered: Vec<_> = resources
+                            .iter()
+                            .filter(|resource| {
+                                resource_matches_search(
+                                    resource,
+                                    &panel_state.explorer_search,
+                                    bindings,
+                                    signal_groups,
+                                )
+                            })
+                            .collect();
+                        if filtered.is_empty() {
+                            ui.label(if resources.is_empty() {
+                                "尚未导入 DBC 文件"
+                            } else {
+                                "没有匹配的数据库"
+                            });
+                        }
+                        for resource in filtered {
+                            let bound_channels: Vec<_> = bindings
+                                .iter()
+                                .filter(|channel| channel.dbc_paths.contains(&resource.path))
+                                .map(|channel| format!("CAN {}", channel.bus_id + 1))
+                                .collect();
+                            ui.horizontal(|ui| {
+                                ui.label(&resource.name);
+                                if !bound_channels.is_empty() {
+                                    ui.small(bound_channels.join("、"));
+                                }
+                            });
+                        }
+                    });
+                egui::CollapsingHeader::new("CAN 日志")
+                    .default_open(true)
+                    .show(ui, |ui| {
+                        match state.session.project.config.can_log_path.as_deref() {
+                            Some(path)
+                                if path.to_lowercase().contains(&query) || query.is_empty() =>
+                            {
+                                ui.label(path);
+                            }
+                            Some(_) => {
+                                ui.label("没有匹配的 CAN 日志");
+                            }
+                            None => {
+                                ui.label("工程中尚未加载 CAN 日志");
+                            }
+                        }
+                    });
+                ui.separator();
+                ui.strong("工作区");
+                egui::CollapsingHeader::new("已打开面板")
+                    .default_open(true)
+                    .show(ui, |ui| {
+                        let panels: Vec<_> = state
+                            .panels
+                            .iter()
+                            .filter(|panel| {
+                                panel.kind != canscope_app_core::PanelKind::Resource
+                                    && (panel.visible || panel.minimized)
+                                    && panel.title.to_lowercase().contains(&query)
+                            })
+                            .map(|panel| (panel.id, panel.title.clone(), panel.minimized))
+                            .collect();
+                        if panels.is_empty() {
+                            ui.label("没有匹配的面板");
+                        }
+                        for (id, title, minimized) in panels {
+                            if ui
+                                .selectable_label(
+                                    false,
+                                    if minimized {
+                                        format!("{title}（已最小化）")
+                                    } else {
+                                        title
+                                    },
+                                )
+                                .clicked()
+                            {
+                                events.push(state.apply(Command::FocusPanel(id)));
+                            }
+                        }
+                    });
+            });
+        }
+        ExplorerTab::Network => {
+            let matching: Vec<_> = signal_groups
+                .iter()
+                .filter(|group| signal_group_matches_search(group, &panel_state.explorer_search))
+                .collect();
+            if matching.is_empty() {
+                ui.label(if signal_groups.is_empty() {
+                    "尚未加载 DBC 网络"
+                } else {
+                    "没有匹配的网络资源"
+                });
+            }
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                for bus_id in 0..16 {
+                    let bus_groups: Vec<_> = matching
+                        .iter()
+                        .copied()
+                        .filter(|group| group.bus_id == bus_id)
+                        .collect();
+                    if bus_groups.is_empty() {
+                        continue;
+                    }
+                    egui::CollapsingHeader::new(format!("CAN {}", bus_id + 1))
+                        .default_open(!query.is_empty())
+                        .show(ui, |ui| {
+                            let mut by_sender = std::collections::BTreeMap::<String, Vec<_>>::new();
+                            for group in bus_groups {
+                                let sender = if group.sender.is_empty() {
+                                    "未知 ECU"
+                                } else {
+                                    &group.sender
+                                };
+                                by_sender.entry(sender.to_string()).or_default().push(group);
+                            }
+                            for (sender, sender_groups) in by_sender {
+                                egui::CollapsingHeader::new(sender)
+                                    .default_open(!query.is_empty())
+                                    .show(ui, |ui| {
+                                        for group in sender_groups {
+                                            egui::CollapsingHeader::new(format!(
+                                                "{} · 0x{:X}",
+                                                group.message_name, group.can_id
+                                            ))
+                                            .default_open(!query.is_empty())
+                                            .show(
+                                                ui,
+                                                |ui| {
+                                                    ui.small(format!("DBC · {}", group.dbc_name));
+                                                    for signal in &group.signals {
+                                                        let label = if signal.unit.is_empty() {
+                                                            signal.name.clone()
+                                                        } else {
+                                                            format!(
+                                                                "{} ({})",
+                                                                signal.name, signal.unit
+                                                            )
+                                                        };
+                                                        if ui
+                                                            .selectable_label(false, label)
+                                                            .clicked()
+                                                        {
+                                                            events.push(select_can_id_filter(
+                                                                state,
+                                                                group.can_id,
+                                                            ));
+                                                        }
+                                                    }
+                                                },
+                                            );
+                                        }
+                                    });
+                            }
+                        });
+                }
+            });
+        }
+    }
+    events
+}
+
+fn render_management_content(
+    ui: &mut Ui,
+    state: &mut AppState,
+    panel_state: &mut ResourcePanelState,
+    resources: &[DbcResource],
+    bindings: &[ChannelBinding],
     conflict: DbcConflictPolicy,
     signal_groups: &[canscope_app_core::DbcSignalGroup],
     error: Option<&str>,
+    tab: ResourceTab,
+    close_dialog: &mut bool,
 ) -> Vec<Event> {
     let mut events = Vec::new();
     let can_edit = state.session.playback.state == PlaybackStatus::Stopped;
@@ -71,30 +295,18 @@ pub fn render(
         panel_state.selected_channel = panel_state.channels.first().map(|channel| channel.bus_id);
     }
 
-    ui.horizontal(|ui| {
-        if ui
-            .selectable_label(panel_state.tab == ResourceTab::Dbcs, "DBC 资源")
-            .clicked()
-        {
-            panel_state.tab = ResourceTab::Dbcs;
-        }
-        if ui
-            .selectable_label(panel_state.tab == ResourceTab::Channels, "通道 / 网络")
-            .clicked()
-        {
-            panel_state.tab = ResourceTab::Channels;
-        }
-    });
-    ui.separator();
+    let mut search = match tab {
+        ResourceTab::Dbcs => panel_state.database_search.clone(),
+        ResourceTab::Channels => panel_state.channel_search.clone(),
+    };
     ui.horizontal(|ui| {
         ui.label("搜索");
         ui.add(
-            egui::TextEdit::singleline(&mut panel_state.search)
+            egui::TextEdit::singleline(&mut search)
                 .hint_text("DBC、CAN、ID、信号名或单位")
                 .desired_width(240.0),
         );
     });
-
     if let Some(error) = error {
         ui.colored_label(ERROR, error);
         ui.separator();
@@ -103,7 +315,7 @@ pub fn render(
         ui.colored_label(WARNING, "停止回放后才能修改 DBC 资源或通道配置。");
     }
 
-    match panel_state.tab {
+    match tab {
         ResourceTab::Dbcs => {
             ui.horizontal(|ui| {
                 ui.heading("工程 DBC 资源");
@@ -140,12 +352,7 @@ pub fn render(
             let filtered_resources: Vec<_> = resources
                 .iter()
                 .filter(|resource| {
-                    resource_matches_search(
-                        resource,
-                        &panel_state.search,
-                        &panel_state.channels,
-                        signal_groups,
-                    )
+                    resource_matches_search(resource, &search, &panel_state.channels, signal_groups)
                 })
                 .collect();
             if filtered_resources.is_empty() {
@@ -361,7 +568,7 @@ pub fn render(
                                         !channel.dbc_paths.contains(&resource.path)
                                             && resource_matches_search(
                                                 resource,
-                                                &panel_state.search,
+                                                &search,
                                                 std::slice::from_ref(channel),
                                                 signal_groups,
                                             )
@@ -392,7 +599,7 @@ pub fn render(
                             .iter()
                             .filter(|group| {
                                 group.bus_id == channel.bus_id
-                                    && signal_group_matches_search(group, &panel_state.search)
+                                    && signal_group_matches_search(group, &search)
                             })
                             .collect();
                         for group in channel_groups {
@@ -440,14 +647,89 @@ pub fn render(
                         &mut events,
                     );
                     panel_state.dirty = false;
+                    *close_dialog = true;
                 }
                 if ui
                     .add_enabled(can_edit && panel_state.dirty, egui::Button::new("取消"))
                     .clicked()
                 {
                     panel_state.discard_draft(bindings, conflict);
+                    *close_dialog = true;
                 }
             });
+        }
+    }
+    match tab {
+        ResourceTab::Dbcs => panel_state.database_search = search,
+        ResourceTab::Channels => panel_state.channel_search = search,
+    }
+    events
+}
+
+pub fn render_dialogs(
+    ctx: &Context,
+    state: &mut AppState,
+    panel_state: &mut ResourcePanelState,
+    resources: &[DbcResource],
+    bindings: &[ChannelBinding],
+    conflict: DbcConflictPolicy,
+    signal_groups: &[canscope_app_core::DbcSignalGroup],
+    error: Option<&str>,
+) -> Vec<Event> {
+    let mut events = Vec::new();
+    if panel_state.channel_dialog_open {
+        let mut open = true;
+        let mut close_dialog = false;
+        egui::Window::new("通道配置")
+            .open(&mut open)
+            .default_size([840.0, 560.0])
+            .resizable(true)
+            .collapsible(false)
+            .show(ctx, |ui| {
+                events.extend(render_management_content(
+                    ui,
+                    state,
+                    panel_state,
+                    resources,
+                    bindings,
+                    conflict,
+                    signal_groups,
+                    error,
+                    ResourceTab::Channels,
+                    &mut close_dialog,
+                ));
+            });
+        panel_state.channel_dialog_open = open && !close_dialog;
+        if !panel_state.channel_dialog_open && panel_state.dirty {
+            panel_state.discard_draft(bindings, conflict);
+        }
+    }
+    if panel_state.database_dialog_open {
+        let mut open = true;
+        let mut close_dialog = false;
+        egui::Window::new("数据库管理")
+            .open(&mut open)
+            .default_size([720.0, 520.0])
+            .resizable(true)
+            .collapsible(false)
+            .show(ctx, |ui| {
+                events.extend(render_management_content(
+                    ui,
+                    state,
+                    panel_state,
+                    resources,
+                    bindings,
+                    conflict,
+                    signal_groups,
+                    error,
+                    ResourceTab::Dbcs,
+                    &mut close_dialog,
+                ));
+            });
+        panel_state.database_dialog_open = open && !close_dialog;
+        if !panel_state.database_dialog_open {
+            panel_state.selected_resources.clear();
+            panel_state.confirm_remove = None;
         }
     }
     events
@@ -560,7 +842,7 @@ mod tests {
     use egui_kittest::{Harness, kittest::Queryable};
 
     #[test]
-    fn discarding_resource_draft_restores_bindings_and_clears_pending_removals() {
+    fn discarding_channel_draft_restores_bindings_without_clearing_database_selection() {
         let current = vec![ChannelBinding::new(2)];
         let mut panel_state = ResourcePanelState {
             channels: vec![ChannelBinding::new(7)],
@@ -576,8 +858,14 @@ mod tests {
         assert_eq!(panel_state.selected_channel, Some(2));
         assert_eq!(panel_state.conflict, DbcConflictPolicy::FirstWins);
         assert!(!panel_state.dirty);
-        assert!(panel_state.selected_resources.is_empty());
-        assert!(panel_state.confirm_remove.is_none());
+        assert_eq!(
+            panel_state.selected_resources,
+            std::collections::BTreeSet::from([PathBuf::from("engine.dbc")])
+        );
+        assert_eq!(
+            panel_state.confirm_remove,
+            Some(vec![PathBuf::from("engine.dbc")])
+        );
     }
 
     #[test]
@@ -734,7 +1022,7 @@ mod tests {
     }
 
     #[test]
-    fn project_ribbon_shortcuts_open_the_matching_resource_tabs() {
+    fn project_ribbon_shortcuts_open_independent_dialogs() {
         for (button, expected_tab) in [
             ("通道", ResourceTab::Channels),
             ("数据库", ResourceTab::Dbcs),
@@ -758,12 +1046,14 @@ mod tests {
             harness.run();
             drop(harness);
 
-            assert_eq!(panel_state.tab, expected_tab);
-            assert!(
-                app_state
-                    .panels
-                    .iter()
-                    .any(|panel| panel.kind == canscope_app_core::PanelKind::Resource)
+            assert!(app_state.panels.is_empty());
+            assert_eq!(
+                panel_state.channel_dialog_open,
+                expected_tab == ResourceTab::Channels
+            );
+            assert_eq!(
+                panel_state.database_dialog_open,
+                expected_tab == ResourceTab::Dbcs
             );
         }
     }
@@ -791,6 +1081,7 @@ mod tests {
         drop(harness);
 
         assert!(app_state.panels.is_empty());
-        assert_eq!(panel_state.tab, ResourceTab::Dbcs);
+        assert!(!panel_state.channel_dialog_open);
+        assert!(!panel_state.database_dialog_open);
     }
 }
