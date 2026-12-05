@@ -148,15 +148,29 @@ pub fn render(
                         let title_bar = ui.allocate_rect(
                             egui::Rect::from_min_size(
                                 ui.cursor().min,
-                                egui::vec2(rect.width(), 32.0),
+                                egui::vec2(ui.available_width(), 32.0),
                             ),
                             Sense::click_and_drag(),
                         );
                         ui.painter().rect_filled(title_bar.rect, 4.0, BG_TERTIARY);
+                        let panel_icon = match panel.kind {
+                            PanelKind::Chart => Lucide::ChartNoAxesCombined,
+                            PanelKind::FrameMonitor => Lucide::TableProperties,
+                            PanelKind::Playback => Lucide::FilePlay,
+                            PanelKind::Resource => Lucide::FolderTree,
+                            PanelKind::Placeholder => Lucide::PanelsTopLeft,
+                        };
+                        ui.put(
+                            egui::Rect::from_center_size(
+                                title_bar.rect.left_center() + egui::vec2(18.0, 0.0),
+                                egui::vec2(16.0, 16.0),
+                            ),
+                            components::icon_with_color(panel_icon, 16.0, TEXT_PRIMARY),
+                        );
                         ui.painter().text(
-                            title_bar.rect.left_center() + egui::vec2(8.0, 0.0),
+                            title_bar.rect.left_center() + egui::vec2(34.0, 0.0),
                             Align2::LEFT_CENTER,
-                            title,
+                            &title,
                             sans_font(13.0, 500),
                             TEXT_PRIMARY,
                         );
@@ -167,10 +181,25 @@ pub fn render(
                             egui::vec2(22.0, 22.0),
                         );
                         let close_response = ui.interact(close_rect, close_id, Sense::click());
+                        if close_response.hovered() {
+                            ui.painter().rect_filled(close_rect, 3.0, BG_SECONDARY);
+                        }
+                        if close_response.has_focus() {
+                            ui.painter().rect_stroke(
+                                close_rect.expand(1.0),
+                                3.0,
+                                egui::Stroke::new(2.0, crate::theme::FOCUS_RING),
+                                egui::StrokeKind::Inside,
+                            );
+                        }
                         ui.put(close_rect, components::icon(Lucide::X, 16.0));
+                        close_response.widget_info(|| {
+                            egui::WidgetInfo::labeled(egui::Role::Button, true, "关闭面板")
+                        });
                         if close_response.clicked() {
                             state.apply(canscope_app_core::Command::ClosePanel(panel_id));
                         }
+                        close_response.on_hover_text("关闭面板");
 
                         let minimize_id = Id::unique(("minimize", panel_id.0));
                         let minimize_rect = egui::Rect::from_center_size(
@@ -179,13 +208,28 @@ pub fn render(
                         );
                         let minimize_response =
                             ui.interact(minimize_rect, minimize_id, Sense::click());
+                        if minimize_response.hovered() {
+                            ui.painter().rect_filled(minimize_rect, 3.0, BG_SECONDARY);
+                        }
+                        if minimize_response.has_focus() {
+                            ui.painter().rect_stroke(
+                                minimize_rect.expand(1.0),
+                                3.0,
+                                egui::Stroke::new(2.0, crate::theme::FOCUS_RING),
+                                egui::StrokeKind::Inside,
+                            );
+                        }
                         ui.put(minimize_rect, components::icon(Lucide::Minus, 16.0));
+                        minimize_response.widget_info(|| {
+                            egui::WidgetInfo::labeled(egui::Role::Button, true, "最小化面板")
+                        });
                         if minimize_response.clicked() {
                             state.apply(canscope_app_core::Command::SetPanelMinimized {
                                 id: panel_id,
                                 minimized: true,
                             });
                         }
+                        minimize_response.on_hover_text("最小化面板");
 
                         if title_bar.clicked() {
                             state.apply(canscope_app_core::Command::FocusPanel(panel_id));
@@ -254,6 +298,7 @@ pub fn render(
                         if title_bar.double_clicked() {
                             toggle_maximized(state, panel_id, workspace_rect);
                         }
+                        title_bar.on_hover_text(&title);
 
                         match panel.kind {
                             PanelKind::Chart => {
