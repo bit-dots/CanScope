@@ -1565,6 +1565,28 @@ fn cancel_close_for_dirty_project(ctx: &egui::Context, project_dirty: bool) -> b
     }
 }
 
+fn unsaved_close_action_button(
+    ui: &mut egui::Ui,
+    label: &str,
+    foreground: egui::Color32,
+    fill: egui::Color32,
+    hover_fill: egui::Color32,
+) -> egui::Response {
+    ui.scope(|ui| {
+        let visuals = ui.visuals_mut();
+        visuals.widgets.inactive.weak_bg_fill = fill;
+        visuals.widgets.hovered.weak_bg_fill = hover_fill;
+        visuals.widgets.active.weak_bg_fill = hover_fill;
+        ui.add(
+            egui::Button::new(egui::RichText::new(label).color(foreground))
+                .stroke(egui::Stroke::NONE)
+                .corner_radius(egui::CornerRadius::same(4))
+                .min_size(egui::vec2(0.0, 28.0)),
+        )
+    })
+    .inner
+}
+
 fn show_unsaved_close_dialog(
     ctx: &egui::Context,
     project_name: &str,
@@ -1620,28 +1642,35 @@ fn show_unsaved_close_dialog(
                         {
                             decision = Some(ProjectSwitchDecision::Cancel);
                         }
-                        let discard_fill = egui::Color32::from_rgba_unmultiplied(
+                        let error_fill = egui::Color32::from_rgba_unmultiplied(
                             theme::ERROR.r(),
                             theme::ERROR.g(),
                             theme::ERROR.b(),
                             51,
                         );
-                        if ui
-                            .add(
-                                egui::Button::new(egui::RichText::new("放弃").color(theme::ERROR))
-                                    .fill(discard_fill)
-                                    .stroke(egui::Stroke::NONE)
-                                    .corner_radius(egui::CornerRadius::same(4))
-                                    .min_size(egui::vec2(0.0, 28.0)),
-                            )
-                            .clicked()
+                        let error_hover_fill = egui::Color32::from_rgba_unmultiplied(
+                            theme::ERROR.r(),
+                            theme::ERROR.g(),
+                            theme::ERROR.b(),
+                            82,
+                        );
+                        if unsaved_close_action_button(
+                            ui,
+                            "放弃",
+                            theme::ERROR,
+                            error_fill,
+                            error_hover_fill,
+                        )
+                        .clicked()
                         {
                             decision = Some(ProjectSwitchDecision::Discard);
                         }
-                        if crate::ui::components::button(
+                        if unsaved_close_action_button(
                             ui,
                             "保存并关闭",
-                            crate::ui::components::ButtonVariant::Accent,
+                            theme::ACCENT_FOREGROUND,
+                            theme::ACCENT,
+                            theme::ACCENT_HOVER,
                         )
                         .clicked()
                         {
@@ -1983,6 +2012,29 @@ mod tests {
         harness.run();
         drop(harness);
         assert!(matches!(decision, Some(ProjectSwitchDecision::Discard)));
+    }
+
+    #[test]
+    fn unsaved_close_action_button_receives_pointer_hover() {
+        let hovered = std::cell::Cell::new(false);
+        let mut harness = Harness::builder()
+            .allow_missing_glyphs()
+            .with_accessibility_check(false)
+            .build_ui(|ui| {
+                let response = unsaved_close_action_button(
+                    ui,
+                    "保存并关闭",
+                    theme::ACCENT_FOREGROUND,
+                    theme::ACCENT,
+                    theme::ACCENT_HOVER,
+                );
+                hovered.set(response.hovered());
+            });
+
+        harness.get_by_label("保存并关闭").hover();
+        harness.run();
+        drop(harness);
+        assert!(hovered.get());
     }
 
     #[test]
