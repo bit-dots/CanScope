@@ -6,8 +6,8 @@ use std::time::Duration;
 
 use canscope_app_core::{
     AppState, Command, Event, FrameColumn, FrameDirection, FrameFilter, FramePage, FrameRow,
-    FrameTimeFormat, FrameType, LoadState, PanelKind, PlaybackDriver, SourceQuerySnapshot,
-    format_frame_time, matches_frame_filter_with_time,
+    FrameTimeFormat, FrameType, LoadState, PanelKind, PlaybackDriver, PlaybackStatus,
+    SourceQuerySnapshot, format_frame_time, matches_frame_filter_with_time,
 };
 use egui::{Align, Layout, Sense, Ui, UiBuilder, Vec2};
 use egui_lucide::Lucide;
@@ -1141,6 +1141,12 @@ pub fn render(
     }
     let flattened_total =
         total as usize + state.expanded_rows.values().map(Vec::len).sum::<usize>();
+    let auto_follow_active = should_auto_follow_latest(
+        app_state.settings.frame.auto_scroll,
+        app_state.session.playback.state,
+        state.table_paused,
+        source_mode,
+    );
     let table_height = (ui.available_height() - 22.0).max(0.0);
     ui.allocate_ui_with_layout(
         Vec2::new(ui.available_width(), table_height),
@@ -1211,8 +1217,8 @@ pub fn render(
                             let mut rows_scroll = egui::ScrollArea::vertical()
                                 .id_salt("frame-table-rows")
                                 .auto_shrink([false, false])
-                                .stick_to_bottom(app_state.settings.frame.auto_scroll);
-                            if app_state.settings.frame.auto_scroll {
+                                .stick_to_bottom(auto_follow_active);
+                            if auto_follow_active {
                                 rows_scroll = rows_scroll.vertical_scroll_offset(
                                     state.auto_follow_offset.unwrap_or(0.0),
                                 );
@@ -2466,6 +2472,15 @@ fn select_row(state: &mut FrameTableState, index: usize, modifiers: egui::Modifi
     }
 }
 
+fn should_auto_follow_latest(
+    enabled: bool,
+    playback_state: PlaybackStatus,
+    table_paused: bool,
+    source_mode: bool,
+) -> bool {
+    enabled && playback_state == PlaybackStatus::Playing && !table_paused && !source_mode
+}
+
 fn matches_search(row: &FrameRow, query: &str, case_sensitive: bool, whole_word: bool) -> bool {
     let raw_query = query.trim();
     if raw_query.is_empty() {
@@ -3580,6 +3595,42 @@ mod tests {
     }
 
     #[test]
+    fn auto_follow_requires_active_unpaused_playback_and_live_rows() {
+        assert!(should_auto_follow_latest(
+            true,
+            PlaybackStatus::Playing,
+            false,
+            false
+        ));
+        assert!(!should_auto_follow_latest(
+            false,
+            PlaybackStatus::Playing,
+            false,
+            false
+        ));
+        for playback_state in [PlaybackStatus::Paused, PlaybackStatus::Stopped] {
+            assert!(!should_auto_follow_latest(
+                true,
+                playback_state,
+                false,
+                false
+            ));
+        }
+        assert!(!should_auto_follow_latest(
+            true,
+            PlaybackStatus::Playing,
+            true,
+            false
+        ));
+        assert!(!should_auto_follow_latest(
+            true,
+            PlaybackStatus::Playing,
+            false,
+            true
+        ));
+    }
+
+    #[test]
     fn search_matches_message_id_and_payload_case_insensitively() {
         let mut row = frame(0.0, 0x18FEF100);
         row.frame.dlc = 2;
@@ -3746,6 +3797,7 @@ mod tests {
         let app_state = Rc::new(RefCell::new(AppState::default()));
         app_state.borrow_mut().settings.frame.time_format = FrameTimeFormat::RelativeToStart;
         app_state.borrow_mut().settings.frame.highlight_changes = false;
+        app_state.borrow_mut().session.playback.state = PlaybackStatus::Playing;
         let state_for_ui = Rc::clone(&state);
         let app_state_for_ui = Rc::clone(&app_state);
         let mut harness = Harness::builder()
