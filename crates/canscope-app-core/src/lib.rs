@@ -21,7 +21,8 @@ pub use chart::{
 };
 pub use command::{Command, DbcCommand, Event, PlaybackCommand};
 pub use dbc::{
-    ChannelBinding, DbcConflictPolicy, DbcRegistry, DbcRegistryError, DbcResource, DbcSignalGroup,
+    ChannelBinding, DbcConflictPolicy, DbcNetworkMessage, DbcNetworkSignal, DbcRegistry,
+    DbcRegistryError, DbcResource, DbcSignalGroup,
 };
 pub use frames::{
     FrameDirection, FrameFilter, FramePage, FrameRow, FrameTimeFormat, FrameType,
