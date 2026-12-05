@@ -158,9 +158,12 @@ pub struct FrameTableState {
     marked_indices: BTreeSet<usize>,
     selection_anchor: Option<usize>,
     selected_row: Option<FrameRow>,
+    selected_previous_timestamp: Option<f64>,
+    selected_byte_index: Option<usize>,
     show_properties: bool,
     property_panel_width: Option<f32>,
     property_panel_resize_start: Option<f32>,
+    property_panel_split: Option<f32>,
     scroll_to_index: Option<usize>,
     last_seen_sequence: u64,
     last_frame_by_key: HashMap<(u8, u32, bool), (u64, canscope_core::CanFrame)>,
@@ -318,6 +321,8 @@ impl FrameTableState {
             self.selected_indices.clear();
             self.selection_anchor = None;
             self.selected_row = None;
+            self.selected_previous_timestamp = None;
+            self.selected_byte_index = None;
             self.expanded_rows.clear();
         }
     }
@@ -647,6 +652,8 @@ fn render_toolbar(
                     state.last_snapshot_update = None;
                     state.selected_indices.clear();
                     state.selected_row = None;
+                    state.selected_previous_timestamp = None;
+                    state.selected_byte_index = None;
                     state.matching_sequences.clear();
                     state.search_matches.clear();
                     state.last_frame_by_key.clear();
@@ -1125,6 +1132,11 @@ pub fn render(
         state.selected_indices.insert(index);
         state.selection_anchor = Some(index);
         state.selected_row = display_log.row(sequence).cloned();
+        state.selected_previous_timestamp = sequence
+            .checked_sub(1)
+            .and_then(|previous| display_log.row(previous))
+            .map(|previous| previous.frame.timestamp);
+        state.selected_byte_index = None;
         state.scroll_to_index = Some(index);
     }
     let flattened_total =
@@ -1588,6 +1600,8 @@ pub fn render(
                                                 total,
                                             );
                                             state.selected_row = Some(row.clone());
+                                            state.selected_previous_timestamp = previous_timestamp;
+                                            state.selected_byte_index = None;
                                             state.scroll_to_index = None;
                                         }
                                         if response.secondary_clicked() {
@@ -1595,6 +1609,8 @@ pub fn render(
                                             state.selected_indices.insert(index);
                                             state.selection_anchor = Some(index);
                                             state.selected_row = Some(row.clone());
+                                            state.selected_previous_timestamp = previous_timestamp;
+                                            state.selected_byte_index = None;
                                         }
                                         let painter = ui.painter();
                                         let mut divider_x = row_rect.left() + UTILITY_COLUMN_WIDTH;
@@ -1635,6 +1651,8 @@ pub fn render(
                                         );
                                         response.context_menu(|ui| {
                                             state.selected_row = Some(row.clone());
+                                            state.selected_previous_timestamp = previous_timestamp;
+                                            state.selected_byte_index = None;
                                             if ui.button("复制行").clicked() {
                                                 ui.ctx().copy_text(copy_row(&row));
                                                 ui.close();
@@ -1729,6 +1747,9 @@ pub fn render(
                                             }
                                             if ui.button("查看报文属性").clicked() {
                                                 state.selected_row = Some(row.clone());
+                                                state.selected_previous_timestamp =
+                                                    previous_timestamp;
+                                                state.selected_byte_index = None;
                                                 state.show_properties = true;
                                                 ui.close();
                                             }
@@ -2451,11 +2472,24 @@ fn render_properties_panel(ui: &mut Ui, state: &mut FrameTableState, session: &S
     ui.painter()
         .rect_filled(panel_rect, 0.0, ui.visuals().widgets.noninteractive.bg_fill);
     ui.allocate_ui_with_layout(
-        Vec2::new(ui.available_width(), 32.0),
+        Vec2::new(ui.available_width(), 28.0),
         Layout::left_to_right(Align::Center),
         |header| {
             header.add_space(8.0);
             header.strong("报文属性");
+            if state.selected_indices.len() > 1 {
+                egui::Frame::new()
+                    .fill(ACCENT)
+                    .corner_radius(egui::CornerRadius::same(8))
+                    .inner_margin(egui::Margin::symmetric(5, 1))
+                    .show(header, |ui| {
+                        ui.label(
+                            egui::RichText::new(state.selected_indices.len().to_string())
+                                .color(crate::theme::BG_PRIMARY)
+                                .strong(),
+                        );
+                    });
+            }
             header.with_layout(Layout::right_to_left(Align::Center), |header| {
                 if crate::ui::components::icon_button_ghost_with_color(
                     header,
@@ -2473,17 +2507,67 @@ fn render_properties_panel(ui: &mut Ui, state: &mut FrameTableState, session: &S
             });
         },
     );
-    ui.separator();
-    if let Some(row) = state.selected_row.clone() {
-        egui::ScrollArea::vertical()
-            .id_salt("frame-properties-content")
-            .auto_shrink([false, false])
-            .show(ui, |ui| render_properties(ui, state, session, &row));
-    } else {
-        ui.vertical_centered_justified(|ui| {
-            ui.label("未选择报文");
-        });
+    let header_bottom = panel_rect.top() + 27.0;
+    ui.painter().line_segment(
+        [
+            egui::pos2(panel_rect.left(), header_bottom),
+            egui::pos2(panel_rect.right(), header_bottom),
+        ],
+        egui::Stroke::new(1.0, crate::theme::BORDER),
+    );
+
+    let content_height = ui.available_height().max(0.0);
+    let divider_height = content_height.min(4.0);
+    let split_space = content_height - divider_height;
+    let minimum_split = 60.0_f32.min(split_space / 2.0);
+    let default_split = state.property_panel_split.unwrap_or(50.0).clamp(20.0, 80.0);
+    let upper_height = (split_space * default_split / 100.0).clamp(
+        minimum_split,
+        (split_space - minimum_split).max(minimum_split),
+    );
+    let lower_height = (split_space - upper_height).max(0.0);
+    let selected_row = state.selected_row.clone();
+    let selected_previous_timestamp = state.selected_previous_timestamp;
+    ui.allocate_ui_with_layout(
+        Vec2::new(ui.available_width(), upper_height),
+        Layout::top_down(Align::Min),
+        |tree_ui| {
+            if let Some(row) = selected_row.as_ref() {
+                render_properties(tree_ui, state, session, row, selected_previous_timestamp);
+            } else {
+                tree_ui.vertical_centered_justified(|ui| {
+                    ui.label("未选中报文");
+                });
+            }
+        },
+    );
+    let (divider_rect, divider_response) = ui.allocate_exact_size(
+        Vec2::new(ui.available_width(), divider_height),
+        Sense::drag(),
+    );
+    ui.painter()
+        .rect_filled(divider_rect, 0.0, crate::theme::BORDER);
+    let divider_response = divider_response.on_hover_cursor(egui::CursorIcon::ResizeVertical);
+    if divider_response.dragged() && split_space > 0.0 {
+        let current_split = state.property_panel_split.unwrap_or(default_split);
+        state.property_panel_split = Some(
+            (current_split + divider_response.drag_delta().y / split_space * 100.0)
+                .clamp(20.0, 80.0),
+        );
     }
+    ui.allocate_ui_with_layout(
+        Vec2::new(ui.available_width(), lower_height),
+        Layout::top_down(Align::Min),
+        |data_ui| {
+            if let Some(row) = selected_row.as_ref() {
+                render_property_data(data_ui, state, row);
+            } else {
+                data_ui.vertical_centered_justified(|ui| {
+                    ui.label("未选中报文");
+                });
+            }
+        },
+    );
 }
 
 fn render_properties(
@@ -2491,61 +2575,224 @@ fn render_properties(
     state: &mut FrameTableState,
     session: &SessionRuntime,
     row: &FrameRow,
+    previous_timestamp: Option<f64>,
 ) {
-    ui.label(format!(
-        "{} · CAN {} · 0x{:X}",
-        row.message_name.as_deref().unwrap_or("未命名"),
-        row.frame.bus_id + 1,
-        row.frame.can_id
-    ));
-    ui.monospace(format!(
-        "{} bytes  {}",
-        row.frame.dlc,
-        if row.frame.is_tx { "TX" } else { "RX" }
-    ));
-    let hex = payload_hex(&row.frame);
-    let ascii = row
-        .frame
-        .payload()
-        .iter()
-        .map(|byte| {
-            if byte.is_ascii_graphic() || *byte == b' ' {
-                char::from(*byte)
-            } else {
-                '.'
+    egui::ScrollArea::vertical()
+        .id_salt("frame-properties-tree")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            egui::CollapsingHeader::new("基本信息")
+                .id_salt("frame-properties-basic")
+                .default_open(true)
+                .show(ui, |ui| {
+                    render_property_value(
+                        ui,
+                        "时间戳",
+                        &format_frame_time(
+                            row.frame.timestamp,
+                            previous_timestamp,
+                            row.time_origin,
+                            state.filter.time_format,
+                            row.start_time.as_deref(),
+                        ),
+                    );
+                    render_property_value(ui, "通道", &format!("CAN {}", row.frame.bus_id + 1));
+                    render_property_value(
+                        ui,
+                        "CAN ID",
+                        &format!(
+                            "{:0width$X}",
+                            row.frame.can_id,
+                            width = if row.frame.is_extended { 8 } else { 3 }
+                        ),
+                    );
+                    render_property_value(
+                        ui,
+                        "帧格式",
+                        if row.frame.is_extended {
+                            "扩展帧"
+                        } else {
+                            "标准帧"
+                        },
+                    );
+                    let frame_type = if row.frame.is_error {
+                        "ErrorFrame"
+                    } else if row.frame.is_fd && row.frame.is_brs {
+                        "CAN FD BRS"
+                    } else if row.frame.is_fd {
+                        "CAN FD"
+                    } else {
+                        "CAN"
+                    };
+                    let (foreground, background) = frame_type_badge_colors(&row.frame);
+                    render_property_badge(ui, "帧类型", frame_type, foreground, background);
+                    render_property_value(ui, "方向", if row.frame.is_tx { "TX" } else { "RX" });
+                    render_property_value(ui, "DLC", &row.frame.dlc.to_string());
+                    render_property_value(
+                        ui,
+                        "数据长度",
+                        &format!("{} bytes", row.frame.payload().len()),
+                    );
+                });
+            if let Some(name) = row.message_name.as_deref() {
+                egui::CollapsingHeader::new("DBC 信息")
+                    .id_salt("frame-properties-dbc")
+                    .default_open(true)
+                    .show(ui, |ui| {
+                        render_property_value(ui, "报文名称", name);
+                    });
             }
-        })
-        .collect::<String>();
-    ui.label("Hex");
-    ui.monospace(hex);
-    ui.label("ASCII");
-    ui.monospace(ascii);
+            match decode_cached(state, session, row.frame.timestamp.to_bits(), row) {
+                Ok(signals) if !signals.is_empty() => {
+                    egui::CollapsingHeader::new("信号值")
+                        .id_salt("frame-properties-signals")
+                        .default_open(true)
+                        .show(ui, |ui| {
+                            for signal in signals {
+                                let value = if signal.unit.is_empty() {
+                                    format!("{}", signal.physical_value)
+                                } else {
+                                    format!("{} {}", signal.physical_value, signal.unit)
+                                };
+                                render_property_value(ui, &signal.name, &value);
+                            }
+                        });
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    ui.colored_label(ERROR, format!("DBC 解码失败：{error}"));
+                }
+            }
+        });
+}
+
+fn render_property_value(ui: &mut Ui, label: &str, value: &str) {
+    ui.horizontal(|ui| {
+        ui.add_sized(
+            Vec2::new(88.0, 24.0),
+            egui::Label::new(egui::RichText::new(label).color(TEXT_SECONDARY)).truncate(),
+        );
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.add(egui::Label::new(egui::RichText::new(value).monospace()).truncate());
+        });
+    });
+}
+
+fn render_property_badge(
+    ui: &mut Ui,
+    label: &str,
+    value: &str,
+    foreground: egui::Color32,
+    background: egui::Color32,
+) {
+    ui.horizontal(|ui| {
+        ui.add_sized(
+            Vec2::new(88.0, 24.0),
+            egui::Label::new(egui::RichText::new(label).color(TEXT_SECONDARY)).truncate(),
+        );
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            egui::Frame::new()
+                .fill(background)
+                .corner_radius(egui::CornerRadius::same(2))
+                .inner_margin(egui::Margin::symmetric(5, 1))
+                .show(ui, |ui| {
+                    ui.label(egui::RichText::new(value).color(foreground).strong());
+                });
+        });
+    });
+}
+
+fn render_property_data(ui: &mut Ui, state: &mut FrameTableState, row: &FrameRow) {
+    let bytes = row.frame.payload();
+    ui.horizontal(|ui| {
+        ui.label("数据");
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.label(format!("{} bytes", bytes.len()));
+        });
+    });
     ui.separator();
-    ui.strong("DBC 信号");
-    match decode_cached(state, session, row.frame.timestamp.to_bits(), row) {
-        Ok(signals) if signals.is_empty() => {
-            ui.label("该报文没有已绑定的 DBC 信号");
-        }
-        Ok(signals) => {
-            for signal in signals {
-                ui.collapsing(
-                    format!(
-                        "{} = {:.6} {}",
-                        signal.name, signal.physical_value, signal.unit
-                    ),
-                    |ui| {
-                        ui.label(format!("Raw: {}", signal.raw_value));
-                        if let Some(label) = signal.label {
-                            ui.label(format!("Label: {label}"));
-                        }
-                    },
-                );
-            }
-        }
-        Err(error) => {
-            ui.colored_label(ERROR, format!("DBC 解码失败：{error}"));
-        }
+    if bytes.is_empty() {
+        ui.vertical_centered_justified(|ui| {
+            ui.label(if row.frame.is_error {
+                "错误帧，无数据负载"
+            } else {
+                "无数据负载"
+            });
+        });
+        return;
     }
+
+    ui.horizontal(|ui| {
+        ui.add_sized(Vec2::new(32.0, 18.0), egui::Label::new("偏移"));
+        ui.add_sized(
+            Vec2::new((ui.available_width() - 112.0).max(40.0), 18.0),
+            egui::Label::new("Hex"),
+        );
+        ui.add_sized(Vec2::new(1.0, 14.0), egui::Label::new(""));
+        ui.add(egui::Label::new("ASCII"));
+    });
+    egui::ScrollArea::both()
+        .id_salt("frame-property-data")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            for (row_index, byte_row) in bytes.chunks(8).enumerate() {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 5.0;
+                    ui.add_sized(
+                        Vec2::new(32.0, 21.0),
+                        egui::Label::new(
+                            egui::RichText::new(format!("{:04X}", row_index * 8)).monospace(),
+                        ),
+                    );
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 2.0;
+                        for (column_index, value) in byte_row.iter().copied().enumerate() {
+                            let index = row_index * 8 + column_index;
+                            let selected = state.selected_byte_index == Some(index);
+                            let response = ui.add_sized(
+                                Vec2::new(18.0, 21.0),
+                                egui::Button::new(format!("{value:02X}"))
+                                    .frame(false)
+                                    .selected(selected),
+                            );
+                            let label =
+                                format!("字节 {index}，十六进制 {value:02X}，十进制 {value}");
+                            response.widget_info(|| {
+                                egui::WidgetInfo::labeled(egui::Role::Button, true, &label)
+                            });
+                            if response.clicked() {
+                                state.selected_byte_index = Some(index);
+                            }
+                        }
+                    });
+                    ui.add_space(2.0);
+                    let (divider, _) = ui.allocate_exact_size(Vec2::new(1.0, 14.0), Sense::hover());
+                    ui.painter().rect_filled(divider, 0.0, crate::theme::BORDER);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 3.0;
+                        for (column_index, value) in byte_row.iter().copied().enumerate() {
+                            let index = row_index * 8 + column_index;
+                            let selected = state.selected_byte_index == Some(index);
+                            let character = if value.is_ascii_graphic() || value == b' ' {
+                                char::from(value)
+                            } else {
+                                '.'
+                            };
+                            ui.add_sized(
+                                Vec2::new(9.0, 21.0),
+                                egui::Label::new(
+                                    egui::RichText::new(character.to_string()).color(if selected {
+                                        ACCENT
+                                    } else {
+                                        TEXT_SECONDARY
+                                    }),
+                                ),
+                            );
+                        }
+                    });
+                });
+            }
+        });
 }
 
 fn frame_type_label(frame_type: FrameType) -> &'static str {
@@ -3366,6 +3613,56 @@ mod tests {
         assert_eq!(state.selected_indices, BTreeSet::from([0]));
         assert!(state.selected_row.is_some());
         assert!(!state.show_properties);
+    }
+
+    #[test]
+    fn properties_panel_renders_legacy_sections_and_selectable_bytes() {
+        let mut row = frame(1.0, 0x123);
+        row.frame.dlc = 3;
+        row.frame.data[..3].copy_from_slice(&[0x41, 0x20, 0xff]);
+        row.message_name = Some("ExampleMessage".into());
+        let mut log = FrameLog::default();
+        log.append_test_row(row.clone());
+        let session = SessionRuntime::default();
+        let state = Rc::new(RefCell::new(FrameTableState::default()));
+        state.borrow_mut().selected_row = Some(row);
+        state.borrow_mut().selected_indices.insert(0);
+        state.borrow_mut().show_properties = true;
+        let app_state = Rc::new(RefCell::new(AppState::default()));
+        let state_for_ui = Rc::clone(&state);
+        let app_state_for_ui = Rc::clone(&app_state);
+        let mut harness = Harness::builder()
+            .with_size([900.0, 400.0])
+            .allow_missing_glyphs()
+            .with_accessibility_check(false)
+            .build_ui(|ui| {
+                render(
+                    ui,
+                    &mut state_for_ui.borrow_mut(),
+                    &mut app_state_for_ui.borrow_mut(),
+                    &log,
+                    &session,
+                    0,
+                    None,
+                );
+            });
+
+        harness.get_by_label("基本信息");
+        harness.get_by_label("时间戳");
+        harness.get_by_label("帧格式");
+        harness.get_by_label("数据长度");
+        harness.get_by_label("DBC 信息");
+        harness.get_by_label("ExampleMessage");
+        harness.get_by_label("数据");
+        harness.get_by_label("偏移");
+        harness.get_by_label("Hex");
+        harness.get_by_label("ASCII");
+        harness
+            .get_by_label("字节 0，十六进制 41，十进制 65")
+            .click();
+        harness.run();
+
+        assert_eq!(state.borrow().selected_byte_index, Some(0));
     }
 
     #[test]
