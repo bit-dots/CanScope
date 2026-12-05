@@ -2983,7 +2983,7 @@ mod tests {
     }
 
     #[test]
-    fn frame_settings_window_applies_only_on_confirm() {
+    fn frame_settings_modal_applies_only_on_confirm() {
         let log = FrameLog::default();
         let session = SessionRuntime::default();
         let state = Rc::new(RefCell::new(FrameTableState::default()));
