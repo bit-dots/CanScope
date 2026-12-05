@@ -19,7 +19,6 @@ enum ExplorerTab {
     Network,
 }
 
-#[derive(Default)]
 pub struct ResourcePanelState {
     explorer_tab: ExplorerTab,
     explorer_search: String,
@@ -28,11 +27,36 @@ pub struct ResourcePanelState {
     conflict: DbcConflictPolicy,
     channel_search: String,
     database_search: String,
+    expanded_nodes: std::collections::BTreeSet<String>,
     dirty: bool,
     channel_dialog_open: bool,
     database_dialog_open: bool,
     selected_resources: std::collections::BTreeSet<PathBuf>,
     confirm_remove: Option<Vec<PathBuf>>,
+}
+
+impl Default for ResourcePanelState {
+    fn default() -> Self {
+        Self {
+            explorer_tab: ExplorerTab::default(),
+            explorer_search: String::new(),
+            channels: Vec::new(),
+            selected_channel: None,
+            conflict: DbcConflictPolicy::default(),
+            channel_search: String::new(),
+            database_search: String::new(),
+            expanded_nodes: std::collections::BTreeSet::from([
+                "project:databases".to_string(),
+                "project:workspace".to_string(),
+                "network:root".to_string(),
+            ]),
+            dirty: false,
+            channel_dialog_open: false,
+            database_dialog_open: false,
+            selected_resources: std::collections::BTreeSet::new(),
+            confirm_remove: None,
+        }
+    }
 }
 
 impl ResourcePanelState {
@@ -56,11 +80,10 @@ pub fn render(
     ui: &mut Ui,
     state: &mut AppState,
     panel_state: &mut ResourcePanelState,
-    resources: &[DbcResource],
     bindings: &[ChannelBinding],
-    signal_groups: &[canscope_app_core::DbcSignalGroup],
+    network_messages: &[canscope_app_core::DbcNetworkMessage],
 ) -> Vec<Event> {
-    resource_manager::render(ui, state, panel_state, resources, bindings, signal_groups)
+    resource_manager::render(ui, state, panel_state, bindings, network_messages)
 }
 
 pub fn render_dialogs(
@@ -178,6 +201,33 @@ fn resource_matches_search(
         || signal_groups.iter().any(|group| {
             group.dbc_name == resource.name && signal_group_matches_search(group, &query)
         })
+}
+
+fn network_message_matches_search(
+    message: &canscope_app_core::DbcNetworkMessage,
+    search: &str,
+) -> bool {
+    let query = search.trim().to_lowercase();
+    query.is_empty()
+        || message.name.to_lowercase().contains(&query)
+        || message.sender.to_lowercase().contains(&query)
+        || (message.sender.is_empty() && "unknown".contains(&query))
+        || format!("can {}", message.bus_id + 1).contains(&query)
+        || message.can_id.to_string().contains(&query)
+        || format!("0x{:X}", message.can_id)
+            .to_lowercase()
+            .contains(&query)
+}
+
+fn network_signal_matches_search(
+    signal: &canscope_app_core::DbcNetworkSignal,
+    search: &str,
+) -> bool {
+    let query = search.trim().to_lowercase();
+    query.is_empty()
+        || signal.name.to_lowercase().contains(&query)
+        || signal.unit.to_lowercase().contains(&query)
+        || format!("{}:{}", signal.start_bit, signal.bit_length).contains(&query)
 }
 
 fn signal_group_matches_search(group: &canscope_app_core::DbcSignalGroup, search: &str) -> bool {

@@ -1,17 +1,24 @@
 use super::*;
+use egui::{Align, Layout, RichText, Sense, UiBuilder, Vec2};
+use std::path::Path;
 
 pub(super) fn render(
     ui: &mut Ui,
     state: &mut AppState,
     panel_state: &mut ResourcePanelState,
-    resources: &[DbcResource],
     bindings: &[ChannelBinding],
-    signal_groups: &[canscope_app_core::DbcSignalGroup],
+    network_messages: &[canscope_app_core::DbcNetworkMessage],
 ) -> Vec<Event> {
     let mut events = Vec::new();
     ui.horizontal(|ui| {
-        ui.strong(&state.session.project.config.name);
-        ui.separator();
+        ui.add(crate::ui::components::icon(Lucide::FolderOpen, 16.0));
+        ui.label(
+            RichText::new(&state.session.project.config.name)
+                .font(crate::theme::sans_font(13.0, 600))
+                .color(crate::theme::TEXT_PRIMARY),
+        );
+    });
+    ui.horizontal(|ui| {
         if ui
             .selectable_label(panel_state.explorer_tab == ExplorerTab::Project, "项目资源")
             .clicked()
@@ -27,9 +34,9 @@ pub(super) fn render(
             panel_state.explorer_search.clear();
         }
     });
-    ui.separator();
     ui.horizontal(|ui| {
-        ui.label("搜索");
+        ui.add(crate::ui::components::icon(Lucide::Search, 14.0));
+        let search_width = (ui.available_width() - 24.0).max(64.0);
         ui.add(
             egui::TextEdit::singleline(&mut panel_state.explorer_search)
                 .hint_text(if panel_state.explorer_tab == ExplorerTab::Project {
@@ -37,178 +44,575 @@ pub(super) fn render(
                 } else {
                     "搜索 ECU、报文或信号"
                 })
-                .desired_width(240.0),
+                .desired_width(search_width),
         );
+        if !panel_state.explorer_search.is_empty()
+            && ui
+                .add(egui::Button::image(Lucide::X.size(13.0).image()).frame_when_inactive(false))
+                .on_hover_text("清除搜索")
+                .clicked()
+        {
+            panel_state.explorer_search.clear();
+        }
     });
+    ui.separator();
+
     let query = panel_state.explorer_search.trim().to_lowercase();
     match panel_state.explorer_tab {
         ExplorerTab::Project => {
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                ui.strong("工程文件");
-                egui::CollapsingHeader::new(format!("数据库 · {}", resources.len()))
-                    .default_open(true)
-                    .show(ui, |ui| {
-                        let filtered: Vec<_> = resources
-                            .iter()
-                            .filter(|resource| {
-                                resource_matches_search(
-                                    resource,
-                                    &panel_state.explorer_search,
-                                    bindings,
-                                    signal_groups,
-                                )
-                            })
-                            .collect();
-                        if filtered.is_empty() {
-                            ui.label(if resources.is_empty() {
-                                "尚未导入 DBC 文件"
-                            } else {
-                                "没有匹配的数据库"
-                            });
-                        }
-                        for resource in filtered {
-                            let bound_channels: Vec<_> = bindings
-                                .iter()
-                                .filter(|channel| channel.dbc_paths.contains(&resource.path))
-                                .map(|channel| format!("CAN {}", channel.bus_id + 1))
-                                .collect();
-                            ui.horizontal(|ui| {
-                                ui.label(&resource.name);
-                                if !bound_channels.is_empty() {
-                                    ui.small(bound_channels.join("、"));
-                                }
-                            });
-                        }
-                    });
-                egui::CollapsingHeader::new("CAN 日志")
-                    .default_open(true)
-                    .show(ui, |ui| {
-                        match state.session.project.config.can_log_path.as_deref() {
-                            Some(path)
-                                if path.to_lowercase().contains(&query) || query.is_empty() =>
-                            {
-                                ui.label(path);
-                            }
-                            Some(_) => {
-                                ui.label("没有匹配的 CAN 日志");
-                            }
-                            None => {
-                                ui.label("工程中尚未加载 CAN 日志");
-                            }
-                        }
-                    });
-                ui.separator();
-                ui.strong("工作区");
-                egui::CollapsingHeader::new("已打开面板")
-                    .default_open(true)
-                    .show(ui, |ui| {
-                        let panels: Vec<_> = state
-                            .panels
-                            .iter()
-                            .filter(|panel| {
-                                panel.kind != canscope_app_core::PanelKind::Resource
-                                    && (panel.visible || panel.minimized)
-                                    && panel.title.to_lowercase().contains(&query)
-                            })
-                            .map(|panel| (panel.id, panel.title.clone(), panel.minimized))
-                            .collect();
-                        if panels.is_empty() {
-                            ui.label("没有匹配的面板");
-                        }
-                        for (id, title, minimized) in panels {
-                            if ui
-                                .selectable_label(
-                                    false,
-                                    if minimized {
-                                        format!("{title}（已最小化）")
-                                    } else {
-                                        title
-                                    },
-                                )
-                                .clicked()
-                            {
-                                events.push(state.apply(Command::FocusPanel(id)));
-                            }
-                        }
-                    });
-            });
+            render_project_tree(ui, state, panel_state, bindings, &query, &mut events)
         }
-        ExplorerTab::Network => {
-            let matching: Vec<_> = signal_groups
-                .iter()
-                .filter(|group| signal_group_matches_search(group, &panel_state.explorer_search))
-                .collect();
-            if matching.is_empty() {
-                ui.label(if signal_groups.is_empty() {
-                    "尚未加载 DBC 网络"
-                } else {
-                    "没有匹配的网络资源"
-                });
-            }
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                for bus_id in 0..16 {
-                    let bus_groups: Vec<_> = matching
-                        .iter()
-                        .copied()
-                        .filter(|group| group.bus_id == bus_id)
-                        .collect();
-                    if bus_groups.is_empty() {
-                        continue;
-                    }
-                    egui::CollapsingHeader::new(format!("CAN {}", bus_id + 1))
-                        .default_open(!query.is_empty())
-                        .show(ui, |ui| {
-                            let mut by_sender = std::collections::BTreeMap::<String, Vec<_>>::new();
-                            for group in bus_groups {
-                                let sender = if group.sender.is_empty() {
-                                    "未知 ECU"
-                                } else {
-                                    &group.sender
-                                };
-                                by_sender.entry(sender.to_string()).or_default().push(group);
-                            }
-                            for (sender, sender_groups) in by_sender {
-                                egui::CollapsingHeader::new(sender)
-                                    .default_open(!query.is_empty())
-                                    .show(ui, |ui| {
-                                        for group in sender_groups {
-                                            egui::CollapsingHeader::new(format!(
-                                                "{} · 0x{:X}",
-                                                group.message_name, group.can_id
-                                            ))
-                                            .default_open(!query.is_empty())
-                                            .show(
-                                                ui,
-                                                |ui| {
-                                                    ui.small(format!("DBC · {}", group.dbc_name));
-                                                    for signal in &group.signals {
-                                                        let label = if signal.unit.is_empty() {
-                                                            signal.name.clone()
-                                                        } else {
-                                                            format!(
-                                                                "{} ({})",
-                                                                signal.name, signal.unit
-                                                            )
-                                                        };
-                                                        if ui
-                                                            .selectable_label(false, label)
-                                                            .clicked()
-                                                        {
-                                                            events.push(select_can_id_filter(
-                                                                state,
-                                                                group.can_id,
-                                                            ));
-                                                        }
-                                                    }
-                                                },
-                                            );
-                                        }
-                                    });
-                            }
-                        });
-                }
-            });
-        }
+        ExplorerTab::Network => render_network_tree(
+            ui,
+            state,
+            panel_state,
+            bindings,
+            network_messages,
+            &query,
+            &mut events,
+        ),
     }
     events
+}
+
+fn render_project_tree(
+    ui: &mut Ui,
+    state: &mut AppState,
+    panel_state: &mut ResourcePanelState,
+    bindings: &[ChannelBinding],
+    query: &str,
+    events: &mut Vec<Event>,
+) {
+    section_label(ui, "工程文件");
+    let databases = matching_database_bindings(bindings, query);
+    let key = "project:databases";
+    let clicked = tree_node(
+        ui,
+        key,
+        Lucide::FolderOpen,
+        "数据库",
+        None,
+        Some(&databases.len().to_string()),
+        panel_state.expanded_nodes.contains(key),
+        !query.is_empty(),
+        |ui| {
+            if databases.is_empty() {
+                tree_empty(ui, "没有匹配的 DBC 文件");
+            } else {
+                for (bus_id, database_path) in &databases {
+                    let name = path_basename(database_path);
+                    let path = database_path.display().to_string();
+                    tree_leaf(
+                        ui,
+                        Lucide::Database,
+                        &name,
+                        Some(&format!("CAN {}", bus_id + 1)),
+                        Some("DBC"),
+                        Some(&path),
+                        false,
+                        crate::theme::TEXT_PRIMARY,
+                    );
+                }
+            }
+        },
+    );
+    if clicked {
+        toggle_node(&mut panel_state.expanded_nodes, key);
+    }
+
+    let log_path = state.session.project.config.can_log_path.clone();
+    let log_matches = log_path.as_deref().is_some_and(|path| {
+        query.is_empty()
+            || path.to_lowercase().contains(query)
+            || path_basename(Path::new(path))
+                .to_lowercase()
+                .contains(query)
+    });
+    let key = "project:logs";
+    let clicked = tree_node(
+        ui,
+        key,
+        Lucide::FileText,
+        "CAN 日志",
+        None,
+        Some(if log_path.is_some() { "1" } else { "0" }),
+        panel_state.expanded_nodes.contains(key),
+        !query.is_empty(),
+        |ui| {
+            if let Some(path) = log_path.as_deref().filter(|_| log_matches) {
+                tree_leaf(
+                    ui,
+                    Lucide::FileText,
+                    &path_basename(Path::new(path)),
+                    Some(path),
+                    None,
+                    Some(path),
+                    false,
+                    crate::theme::TEXT_PRIMARY,
+                );
+            } else {
+                tree_empty(
+                    ui,
+                    if log_path.is_some() {
+                        "没有匹配的 CAN 日志"
+                    } else {
+                        "工程中尚未加载 CAN 日志"
+                    },
+                );
+            }
+        },
+    );
+    if clicked {
+        toggle_node(&mut panel_state.expanded_nodes, key);
+    }
+
+    ui.add_space(8.0);
+    section_label(ui, "工作区");
+    let panels: Vec<_> = state
+        .panels
+        .iter()
+        .filter(|panel| {
+            panel.kind != canscope_app_core::PanelKind::Resource
+                && (panel.visible || panel.minimized)
+                && panel.title.to_lowercase().contains(query)
+        })
+        .map(|panel| (panel.id, panel.title.clone(), panel.minimized))
+        .collect();
+    let key = "project:workspace";
+    let clicked = tree_node(
+        ui,
+        key,
+        Lucide::PanelsTopLeft,
+        "已打开面板",
+        None,
+        Some(&panels.len().to_string()),
+        panel_state.expanded_nodes.contains(key),
+        !query.is_empty(),
+        |ui| {
+            if panels.is_empty() {
+                tree_empty(ui, "没有匹配的面板");
+            } else {
+                for (id, title, minimized) in &panels {
+                    let color = if *minimized {
+                        crate::theme::TEXT_MUTED
+                    } else {
+                        crate::theme::TEXT_PRIMARY
+                    };
+                    if tree_leaf(
+                        ui,
+                        Lucide::PanelsTopLeft,
+                        title,
+                        None,
+                        Some(if *minimized { "已最小化" } else { "" }),
+                        None,
+                        true,
+                        color,
+                    ) {
+                        events.push(state.apply(Command::FocusPanel(*id)));
+                    }
+                }
+            }
+        },
+    );
+    if clicked {
+        toggle_node(&mut panel_state.expanded_nodes, key);
+    }
+}
+
+fn render_network_tree(
+    ui: &mut Ui,
+    state: &mut AppState,
+    panel_state: &mut ResourcePanelState,
+    bindings: &[ChannelBinding],
+    network_messages: &[canscope_app_core::DbcNetworkMessage],
+    query: &str,
+    events: &mut Vec<Event>,
+) {
+    let messages: Vec<_> = network_messages
+        .iter()
+        .filter(|message| {
+            network_message_matches_search(message, query)
+                || message
+                    .signals
+                    .iter()
+                    .any(|signal| network_signal_matches_search(signal, query))
+        })
+        .collect();
+    if messages.is_empty() {
+        let has_bound_dbc = bindings
+            .iter()
+            .any(|channel| channel.enabled && !channel.dbc_paths.is_empty());
+        tree_empty(
+            ui,
+            if !network_messages.is_empty() {
+                "没有匹配的网络资源"
+            } else if has_bound_dbc {
+                "已加载的 DBC 中没有可显示的报文"
+            } else {
+                "尚未加载 DBC"
+            },
+        );
+        return;
+    }
+
+    let key = "network:root";
+    let clicked = tree_node(
+        ui,
+        key,
+        Lucide::Database,
+        "CAN 网络",
+        None,
+        Some(&format!("{} 条报文", messages.len())),
+        panel_state.expanded_nodes.contains(key),
+        !query.is_empty(),
+        |ui| {
+            let mut messages_by_bus = std::collections::BTreeMap::<u8, Vec<_>>::new();
+            for message in &messages {
+                messages_by_bus
+                    .entry(message.bus_id)
+                    .or_default()
+                    .push(*message);
+            }
+            for (bus_id, bus_messages) in messages_by_bus {
+                let bus_key = format!("network:bus:{bus_id}");
+                let bus_clicked = tree_node(
+                    ui,
+                    &bus_key,
+                    Lucide::Radio,
+                    &format!("CAN {}", bus_id + 1),
+                    None,
+                    Some(&bus_messages.len().to_string()),
+                    panel_state.expanded_nodes.contains(&bus_key),
+                    !query.is_empty(),
+                    |ui| {
+                        let mut messages_by_sender =
+                            std::collections::BTreeMap::<String, Vec<_>>::new();
+                        for message in &bus_messages {
+                            let sender = if message.sender.is_empty() {
+                                "Unknown"
+                            } else {
+                                &message.sender
+                            };
+                            messages_by_sender
+                                .entry(sender.to_string())
+                                .or_default()
+                                .push(*message);
+                        }
+                        for (sender, sender_messages) in messages_by_sender {
+                            let sender_key = format!("network:bus:{bus_id}:ecu:{sender}");
+                            let sender_clicked = tree_node(
+                                ui,
+                                &sender_key,
+                                Lucide::Cpu,
+                                &sender,
+                                None,
+                                Some(&sender_messages.len().to_string()),
+                                panel_state.expanded_nodes.contains(&sender_key),
+                                !query.is_empty(),
+                                |ui| {
+                                    for message in &sender_messages {
+                                        let message_key = format!(
+                                            "network:bus:{bus_id}:ecu:{sender}:message:{}:{}",
+                                            message.can_id, message.is_extended
+                                        );
+                                        let message_matches =
+                                            network_message_matches_search(message, query);
+                                        let visible_signals: Vec<_> = message
+                                            .signals
+                                            .iter()
+                                            .filter(|signal| {
+                                                message_matches
+                                                    || network_signal_matches_search(signal, query)
+                                            })
+                                            .collect();
+                                        let message_meta = format!(
+                                            "0x{:X} {} · DLC {}",
+                                            message.can_id,
+                                            if message.is_extended { "EXT" } else { "STD" },
+                                            message.dlc
+                                        );
+                                        let signal_count =
+                                            format!("{} 信号", message.signals.len());
+                                        let message_clicked = tree_node(
+                                            ui,
+                                            &message_key,
+                                            Lucide::Radio,
+                                            &message.name,
+                                            Some(&message_meta),
+                                            Some(&signal_count),
+                                            panel_state.expanded_nodes.contains(&message_key),
+                                            !query.is_empty(),
+                                            |ui| {
+                                                if visible_signals.is_empty() {
+                                                    tree_empty(
+                                                        ui,
+                                                        if message.signals.is_empty() {
+                                                            "此报文没有信号"
+                                                        } else {
+                                                            "此报文没有匹配的信号"
+                                                        },
+                                                    );
+                                                }
+                                                for signal in &visible_signals {
+                                                    let meta = if signal.unit.is_empty() {
+                                                        format!(
+                                                            "{}:{}",
+                                                            signal.start_bit, signal.bit_length
+                                                        )
+                                                    } else {
+                                                        signal.unit.clone()
+                                                    };
+                                                    if tree_leaf(
+                                                        ui,
+                                                        Lucide::Activity,
+                                                        &signal.name,
+                                                        Some(&meta),
+                                                        None,
+                                                        None,
+                                                        true,
+                                                        crate::theme::TEXT_PRIMARY,
+                                                    ) {
+                                                        events.push(select_can_id_filter(
+                                                            state,
+                                                            message.can_id,
+                                                        ));
+                                                    }
+                                                }
+                                            },
+                                        );
+                                        if message_clicked {
+                                            toggle_node(
+                                                &mut panel_state.expanded_nodes,
+                                                &message_key,
+                                            );
+                                        }
+                                    }
+                                },
+                            );
+                            if sender_clicked {
+                                toggle_node(&mut panel_state.expanded_nodes, &sender_key);
+                            }
+                        }
+                    },
+                );
+                if bus_clicked {
+                    toggle_node(&mut panel_state.expanded_nodes, &bus_key);
+                }
+            }
+        },
+    );
+    if clicked {
+        toggle_node(&mut panel_state.expanded_nodes, key);
+    }
+}
+
+fn tree_node(
+    ui: &mut Ui,
+    key: &str,
+    icon: Lucide,
+    label: &str,
+    meta: Option<&str>,
+    badge: Option<&str>,
+    stored_open: bool,
+    force_open: bool,
+    add_body: impl FnOnce(&mut Ui),
+) -> bool {
+    let response = tree_row(
+        ui,
+        Some(if force_open { true } else { stored_open }),
+        icon,
+        label,
+        meta,
+        badge,
+        crate::theme::TEXT_PRIMARY,
+        true,
+    );
+    let clicked = response.clicked();
+    let open = force_open || if clicked { !stored_open } else { stored_open };
+    if open {
+        ui.indent(ui.make_persistent_id(key), add_body);
+    }
+    clicked
+}
+
+fn tree_leaf(
+    ui: &mut Ui,
+    icon: Lucide,
+    label: &str,
+    meta: Option<&str>,
+    badge: Option<&str>,
+    tooltip: Option<&str>,
+    interactive: bool,
+    color: egui::Color32,
+) -> bool {
+    let response = tree_row(ui, None, icon, label, meta, badge, color, interactive);
+    if let Some(tooltip) = tooltip {
+        response.clone().on_hover_text(tooltip);
+    }
+    if interactive {
+        response
+            .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label.to_string()));
+        response.clicked()
+    } else {
+        false
+    }
+}
+
+fn tree_row(
+    ui: &mut Ui,
+    expanded: Option<bool>,
+    icon: Lucide,
+    label: &str,
+    meta: Option<&str>,
+    badge: Option<&str>,
+    color: egui::Color32,
+    interactive: bool,
+) -> egui::Response {
+    let sense = if interactive {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 28.0), sense);
+    if interactive && response.hovered() {
+        ui.painter()
+            .rect_filled(rect, 0.0, crate::theme::BG_TERTIARY);
+    }
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            rect.shrink(1.0),
+            2.0,
+            egui::Stroke::new(2.0, crate::theme::FOCUS_RING),
+            egui::StrokeKind::Inside,
+        );
+    }
+    ui.scope_builder(
+        UiBuilder::new()
+            .max_rect(rect.shrink2(Vec2::new(8.0, 0.0)))
+            .layout(Layout::left_to_right(Align::Center)),
+        |row| {
+            row.spacing_mut().item_spacing.x = 5.0;
+            if let Some(open) = expanded {
+                row.add(crate::ui::components::icon(
+                    if open {
+                        Lucide::ChevronDown
+                    } else {
+                        Lucide::ChevronRight
+                    },
+                    14.0,
+                ));
+            }
+            row.add(crate::ui::components::icon(icon, 14.0));
+            row.add(
+                egui::Label::new(
+                    RichText::new(label)
+                        .font(crate::theme::sans_font(11.0, 500))
+                        .color(color),
+                )
+                .truncate(),
+            );
+            row.with_layout(Layout::right_to_left(Align::Center), |right| {
+                if let Some(badge) = badge.filter(|badge| !badge.is_empty()) {
+                    right.label(
+                        RichText::new(badge)
+                            .font(crate::theme::sans_font(9.0, 400))
+                            .color(crate::theme::TEXT_MUTED),
+                    );
+                }
+                if let Some(meta) = meta {
+                    right.label(
+                        RichText::new(meta)
+                            .font(crate::theme::mono_font(9.0, 400))
+                            .color(crate::theme::TEXT_SECONDARY),
+                    );
+                }
+            });
+        },
+    );
+    ui.advance_cursor_after_rect(rect);
+    response
+}
+
+fn section_label(ui: &mut Ui, label: &str) {
+    ui.add_space(6.0);
+    ui.label(
+        RichText::new(label)
+            .font(crate::theme::sans_font(10.0, 600))
+            .color(crate::theme::TEXT_MUTED),
+    );
+}
+
+fn tree_empty(ui: &mut Ui, label: &str) {
+    ui.label(
+        RichText::new(label)
+            .font(crate::theme::sans_font(11.0, 400))
+            .color(crate::theme::TEXT_MUTED),
+    );
+}
+
+fn toggle_node(expanded_nodes: &mut std::collections::BTreeSet<String>, key: &str) {
+    if !expanded_nodes.remove(key) {
+        expanded_nodes.insert(key.to_string());
+    }
+}
+
+fn matching_database_bindings<'a>(
+    bindings: &'a [ChannelBinding],
+    search: &str,
+) -> Vec<(u8, &'a Path)> {
+    bindings
+        .iter()
+        .flat_map(|binding| {
+            binding
+                .dbc_paths
+                .iter()
+                .map(move |path| (binding.bus_id, path.as_path()))
+        })
+        .filter(|(bus_id, path)| {
+            search.is_empty()
+                || path.to_string_lossy().to_lowercase().contains(search)
+                || path_basename(path).to_lowercase().contains(search)
+                || format!("can {}", bus_id + 1).contains(search)
+        })
+        .collect()
+}
+
+fn path_basename(path: &Path) -> String {
+    path.file_name()
+        .unwrap_or(path.as_os_str())
+        .to_string_lossy()
+        .into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn project_database_entries_are_listed_per_channel_binding_and_path() {
+        let bindings = vec![
+            ChannelBinding {
+                bus_id: 0,
+                enabled: true,
+                dbc_paths: vec![PathBuf::from("engine.dbc"), PathBuf::from("body.dbc")],
+            },
+            ChannelBinding {
+                bus_id: 1,
+                enabled: false,
+                dbc_paths: vec![PathBuf::from("engine.dbc")],
+            },
+            ChannelBinding::new(2),
+        ];
+
+        let all_entries = matching_database_bindings(&bindings, "");
+        assert_eq!(all_entries.len(), 3);
+        assert_eq!(
+            matching_database_bindings(&bindings, "can 2"),
+            vec![(1, Path::new("engine.dbc"))]
+        );
+        assert_eq!(
+            matching_database_bindings(&bindings, "body"),
+            vec![(0, Path::new("body.dbc"))]
+        );
+    }
 }
