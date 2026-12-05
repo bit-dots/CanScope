@@ -29,6 +29,7 @@ pub fn render(
     sidebar_state: &mut SidebarState,
     signals: &[ChartSignalRef],
     available_signal_groups: &[canscope_app_core::DbcSignalGroup],
+    available_dbc_network_messages: &[canscope_app_core::DbcNetworkMessage],
     dbc_error: Option<&str>,
     latest: f64,
     target_format: TextureFormat,
@@ -386,9 +387,8 @@ pub fn render(
                                     ui,
                                     state,
                                     resource_panel_state,
-                                    &dbc_resources,
                                     &channel_bindings,
-                                    available_signal_groups,
+                                    available_dbc_network_messages,
                                 ));
                             }
                             _ => {
