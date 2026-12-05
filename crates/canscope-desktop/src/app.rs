@@ -68,6 +68,7 @@ pub struct CanScopeApp {
     playback_panel_state: PlaybackPanelState,
     resource_panel_state: ResourcePanelState,
     sidebar_state: SidebarState,
+    ribbon_state: ui::ribbon::RibbonState,
     available_signal_groups: Vec<canscope_app_core::DbcSignalGroup>,
     available_signals_revision: u64,
     dbc_error: Option<String>,
@@ -88,6 +89,7 @@ pub struct CanScopeApp {
     pending_dbc_imports: HashSet<(u64, PathBuf)>,
     ready_dbc_imports: VecDeque<(u64, PathBuf, Result<Dbc, String>)>,
     pending_project_switch: Option<PendingProjectSwitch>,
+    pending_new_project_template: Option<ui::backstage::NewProjectTemplate>,
     recent_projects: Vec<RecentProjectEntry>,
     restoring_last_project: bool,
     settings_draft: Option<canscope_app_core::AppSettings>,
@@ -108,6 +110,8 @@ enum PendingProjectSwitch {
     StopAndNew,
     StopAndLoad(LoadedProject),
     StopAndOpen(LoadedProject),
+    CloseProject,
+    StopAndCloseProject,
     Close,
 }
 
@@ -285,6 +289,7 @@ impl CanScopeApp {
             playback_panel_state: PlaybackPanelState::default(),
             resource_panel_state: ResourcePanelState::default(),
             sidebar_state: SidebarState::default(),
+            ribbon_state: ui::ribbon::RibbonState::default(),
             available_signal_groups,
             available_signals_revision,
             dbc_error,
@@ -305,6 +310,7 @@ impl CanScopeApp {
             pending_dbc_imports: HashSet::new(),
             ready_dbc_imports: VecDeque::new(),
             pending_project_switch: None,
+            pending_new_project_template: None,
             recent_projects,
             restoring_last_project,
             settings_draft: None,
@@ -421,7 +427,12 @@ impl App for CanScopeApp {
             );
             self.dispatch_welcome_actions(actions);
         } else {
-            events.extend(ui::ribbon::render(root, &mut self.state));
+            events.extend(ui::ribbon::render_with_state(
+                root,
+                &mut self.state,
+                &mut self.ribbon_state,
+                self.screen == Screen::Workspace,
+            ));
             if self.available_signals_revision != self.session.dbc_revision() {
                 self.available_signal_groups = collect_available_signal_groups(&self.session);
                 self.available_signals_revision = self.session.dbc_revision();
@@ -432,7 +443,12 @@ impl App for CanScopeApp {
                 .as_ref()
                 .map(|chart| chart.view.time_format)
                 .unwrap_or_default();
-            ui::statusbar::render(root, latest, time_format, &self.chart_client);
+            events.extend(ui::statusbar::render(
+                root,
+                latest,
+                time_format,
+                &self.chart_client,
+            ));
             events.extend(ui::sidebar::render(
                 root,
                 &mut self.state,
@@ -455,6 +471,13 @@ impl App for CanScopeApp {
                 latest,
                 self.target_format,
             ));
+            let backstage_actions = ui::backstage::render(
+                &root.ctx(),
+                &mut self.ribbon_state.backstage,
+                self.screen == Screen::Workspace,
+                &self.recent_projects,
+            );
+            self.dispatch_backstage_actions(backstage_actions);
         }
         if let Some(action) = ui::settings::render(root, &mut self.settings_draft) {
             match action {
@@ -485,6 +508,7 @@ impl App for CanScopeApp {
                 PendingProjectSwitch::StopAndNew
                     | PendingProjectSwitch::StopAndLoad(_)
                     | PendingProjectSwitch::StopAndOpen(_)
+                    | PendingProjectSwitch::StopAndCloseProject
             )
         ) {
             let mut decision = None;
@@ -516,9 +540,16 @@ impl App for CanScopeApp {
                         self.session.stop();
                         self.request_new_project();
                     }
+                    Some(PendingProjectSwitch::StopAndCloseProject) => {
+                        self.session.stop();
+                        self.request_close_project();
+                    }
                     _ => {}
                 },
-                Some(false) => self.pending_project_switch = None,
+                Some(false) => {
+                    self.pending_project_switch = None;
+                    self.pending_new_project_template = None;
+                }
                 None => {}
             }
         } else if let Some(action) =
@@ -530,6 +561,8 @@ impl App for CanScopeApp {
                     PendingProjectSwitch::StopAndNew => "新建",
                     PendingProjectSwitch::StopAndLoad(_) => "新建",
                     PendingProjectSwitch::StopAndOpen(_) => "打开",
+                    PendingProjectSwitch::CloseProject
+                    | PendingProjectSwitch::StopAndCloseProject => "关闭",
                     PendingProjectSwitch::Close => "关闭",
                 })
         {
@@ -557,7 +590,10 @@ impl App for CanScopeApp {
                 }
                 Some(ProjectSwitchDecision::Save) => self.apply_pending_project_switch(),
                 Some(ProjectSwitchDecision::Discard) => self.apply_pending_project_switch(),
-                Some(ProjectSwitchDecision::Cancel) => self.pending_project_switch = None,
+                Some(ProjectSwitchDecision::Cancel) => {
+                    self.pending_project_switch = None;
+                    self.pending_new_project_template = None;
+                }
                 None => {}
             }
         }
@@ -666,6 +702,39 @@ impl CanScopeApp {
         }
     }
 
+    fn request_close_project(&mut self) {
+        if self.session.snapshot().playback.state == canscope_app_core::PlaybackStatus::Playing {
+            self.pending_project_switch = Some(PendingProjectSwitch::StopAndCloseProject);
+        } else if self.state.session.project.dirty {
+            self.pending_project_switch = Some(PendingProjectSwitch::CloseProject);
+        } else {
+            self.close_project();
+        }
+    }
+
+    fn close_project(&mut self) {
+        let settings = self.state.settings.clone();
+        self.session.stop();
+        self.session = SessionRuntime::default();
+        self.session.configure_cache(&settings.cache);
+        self.chart_client = ChartDataClient::new(
+            Arc::clone(&self.session.store),
+            Vec::new(),
+            self.bench.as_ref().map(|run| Arc::clone(&run.metrics)),
+        );
+        self.state = AppState::default();
+        self.state.settings = settings;
+        self.screen = Screen::Welcome;
+        self.frame_table_state = FrameTableState::default();
+        self.playback_panel_state = PlaybackPanelState::default();
+        self.resource_panel_state = ResourcePanelState::default();
+        self.sidebar_state = SidebarState::default();
+        self.ribbon_state = ui::ribbon::RibbonState::default();
+        self.available_signal_groups.clear();
+        self.available_signals_revision = self.session.dbc_revision();
+        self.project_error = None;
+    }
+
     fn apply_pending_project_switch(&mut self) {
         match self.pending_project_switch.take() {
             Some(PendingProjectSwitch::New) => self.open_new_project_file_dialog(),
@@ -686,6 +755,10 @@ impl CanScopeApp {
             }
             Some(PendingProjectSwitch::StopAndOpen(project)) => {
                 self.pending_project_switch = Some(PendingProjectSwitch::StopAndOpen(project));
+            }
+            Some(PendingProjectSwitch::CloseProject) => self.close_project(),
+            Some(PendingProjectSwitch::StopAndCloseProject) => {
+                self.pending_project_switch = Some(PendingProjectSwitch::StopAndCloseProject);
             }
             Some(PendingProjectSwitch::Close) => {
                 self.egui_ctx
@@ -715,7 +788,7 @@ impl CanScopeApp {
         loop {
             match self.new_project_dialog_receiver.try_recv() {
                 Ok(Some(path)) => self.create_new_project(path),
-                Ok(None) => {}
+                Ok(None) => self.pending_new_project_template = None,
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => {
                     tracing::error!("new project dialog channel disconnected");
@@ -731,6 +804,9 @@ impl CanScopeApp {
         project.chart_view = Some(self.state.settings.chart.clone());
         match config::save_project(&path, &project) {
             Ok(()) => {
+                if let Some(template) = self.pending_new_project_template.take() {
+                    apply_new_project_template(&mut self.state, template);
+                }
                 let loaded = LoadedProject {
                     path,
                     project,
@@ -835,6 +911,56 @@ impl CanScopeApp {
             Ok(projects) => self.recent_projects = projects,
             Err(error) => {
                 self.show_project_error(format!("工程已打开，但更新最近工程列表失败：{error}"));
+            }
+        }
+    }
+
+    fn dispatch_backstage_actions(&mut self, actions: Vec<ui::backstage::BackstageAction>) {
+        for action in actions {
+            match action {
+                ui::backstage::BackstageAction::Close => {}
+                ui::backstage::BackstageAction::NewProject(template) => {
+                    self.ribbon_state.backstage.open = false;
+                    self.pending_new_project_template = Some(template);
+                    self.request_new_project();
+                }
+                ui::backstage::BackstageAction::OpenProject => {
+                    self.ribbon_state.backstage.open = false;
+                    self.open_project_file_dialog();
+                }
+                ui::backstage::BackstageAction::OpenRecent(path) => {
+                    self.ribbon_state.backstage.open = false;
+                    self.open_project_path_async(path);
+                }
+                ui::backstage::BackstageAction::RemoveRecent(path) => {
+                    match config::remove_recent_project(&path) {
+                        Ok(projects) => self.recent_projects = projects,
+                        Err(error) => self.show_project_error(format!(
+                            "无法从最近工程中移除 {}：{error}",
+                            path.display()
+                        )),
+                    }
+                }
+                ui::backstage::BackstageAction::ClearRecent => {
+                    match config::clear_recent_projects() {
+                        Ok(()) => self.recent_projects.clear(),
+                        Err(error) => {
+                            self.show_project_error(format!("无法清空最近工程列表：{error}"))
+                        }
+                    }
+                }
+                ui::backstage::BackstageAction::SaveProject => {
+                    self.ribbon_state.backstage.open = false;
+                    self.save_project(false);
+                }
+                ui::backstage::BackstageAction::SaveProjectAs => {
+                    self.ribbon_state.backstage.open = false;
+                    self.save_project(true);
+                }
+                ui::backstage::BackstageAction::CloseProject => {
+                    self.ribbon_state.backstage.open = false;
+                    self.request_close_project();
+                }
             }
         }
     }
@@ -1460,6 +1586,24 @@ fn empty_project_for_path(path: &std::path::Path) -> ProjectConfig {
     }
 }
 
+fn apply_new_project_template(state: &mut AppState, template: ui::backstage::NewProjectTemplate) {
+    state.panels.clear();
+    state.chart = None;
+    match template {
+        ui::backstage::NewProjectTemplate::CanAnalysis => {
+            state.apply(Command::OpenPanel(PanelKind::FrameMonitor));
+            state.apply(Command::OpenPanel(PanelKind::Resource));
+        }
+        ui::backstage::NewProjectTemplate::DbcSignalAnalysis => {
+            state.apply(Command::OpenPanel(PanelKind::Chart));
+            state.apply(Command::OpenPanel(PanelKind::Resource));
+        }
+        ui::backstage::NewProjectTemplate::BlankWorkspace => {
+            state.apply(Command::OpenPanel(PanelKind::Resource));
+        }
+    }
+}
+
 fn collect_available_signal_groups(
     session: &SessionRuntime,
 ) -> Vec<canscope_app_core::DbcSignalGroup> {
@@ -1637,6 +1781,34 @@ mod tests {
         assert!(project.playlist.as_ref().unwrap().is_empty());
         assert!(!project.created_at.is_empty());
         assert_eq!(project.created_at, project.modified_at);
+    }
+
+    #[test]
+    fn new_project_templates_open_their_initial_panels() {
+        let cases = [
+            (
+                ui::backstage::NewProjectTemplate::CanAnalysis,
+                vec![PanelKind::FrameMonitor, PanelKind::Resource],
+            ),
+            (
+                ui::backstage::NewProjectTemplate::DbcSignalAnalysis,
+                vec![PanelKind::Chart, PanelKind::Resource],
+            ),
+            (
+                ui::backstage::NewProjectTemplate::BlankWorkspace,
+                vec![PanelKind::Resource],
+            ),
+        ];
+
+        for (template, expected) in cases {
+            let mut state = AppState::default();
+            state.apply(Command::OpenPanel(PanelKind::Playback));
+
+            apply_new_project_template(&mut state, template);
+
+            let actual: Vec<_> = state.panels.iter().map(|panel| panel.kind).collect();
+            assert_eq!(actual, expected);
+        }
     }
 
     #[test]
