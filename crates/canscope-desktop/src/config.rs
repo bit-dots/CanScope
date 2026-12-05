@@ -145,6 +145,11 @@ pub fn remove_recent_project(
     Ok(entries)
 }
 
+pub fn clear_recent_projects() -> Result<(), ConfigError> {
+    let recent_path = recent_projects_path().ok_or(ConfigError::ConfigDirectoryUnavailable)?;
+    save_recent_projects_to(&recent_path, &[])
+}
+
 fn recent_projects_path() -> Option<PathBuf> {
     ProjectDirs::from("com", "canscope", "CanScope")
         .map(|dirs| dirs.config_dir().join("recent_projects.json"))
