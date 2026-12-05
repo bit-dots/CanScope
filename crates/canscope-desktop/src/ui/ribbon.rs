@@ -1,114 +1,412 @@
-use canscope_app_core::{AppState, Command, Event, PanelKind};
-use egui::{RichText, Ui};
+use canscope_app_core::{
+    AppState, Command, Event, LoadState, PanelKind, PlaybackCommand, PlaybackStatus,
+};
+use egui::{Align, Align2, CornerRadius, Layout, Rect, RichText, Sense, Stroke, Ui, Vec2};
+use egui_lucide::Lucide;
 
-pub fn render(root: &mut Ui, state: &mut AppState) -> Vec<Event> {
+use crate::theme;
+use crate::ui::components;
+
+const RIBBON_HEIGHT: f32 = 121.0;
+const TAB_HEIGHT: f32 = 34.0;
+const CONTENT_HEIGHT: f32 = RIBBON_HEIGHT - TAB_HEIGHT;
+const GROUP_BUTTON_SIZE: Vec2 = Vec2::new(72.0, 52.0);
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum RibbonTab {
+    File,
+    Project,
+    #[default]
+    Analysis,
+    Calibration,
+    Diagnosis,
+    Simulation,
+    Acquisition,
+    View,
+    Tools,
+    Help,
+}
+
+impl RibbonTab {
+    const ALL: [Self; 10] = [
+        Self::File,
+        Self::Project,
+        Self::Analysis,
+        Self::Calibration,
+        Self::Diagnosis,
+        Self::Simulation,
+        Self::Acquisition,
+        Self::View,
+        Self::Tools,
+        Self::Help,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::File => "文件",
+            Self::Project => "项目",
+            Self::Analysis => "分析",
+            Self::Calibration => "标定",
+            Self::Diagnosis => "诊断",
+            Self::Simulation => "仿真",
+            Self::Acquisition => "采集",
+            Self::View => "视图",
+            Self::Tools => "工具",
+            Self::Help => "帮助",
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct RibbonState {
+    active_tab: RibbonTab,
+    pub backstage: super::backstage::BackstageState,
+}
+
+pub fn render_with_state(
+    root: &mut Ui,
+    state: &mut AppState,
+    ribbon_state: &mut RibbonState,
+    project_loaded: bool,
+) -> Vec<Event> {
     let mut events = Vec::new();
     egui::Panel::top("ribbon")
-        .exact_size(64.0)
+        .exact_size(RIBBON_HEIGHT)
         .show(root, |ui| {
-            ui.horizontal_centered(|ui| {
-                ui.vertical(|ui| {
-                    ui.label(RichText::new("文件").size(11.0).strong());
-                    ui.horizontal(|ui| {
-                        if ui
-                            .add(egui::Button::new("新建工程").min_size([76.0, 30.0].into()))
-                            .clicked()
-                        {
-                            events.push(Event::NewProjectRequested);
+            let width = ui.available_width();
+            ui.painter()
+                .rect_filled(ui.max_rect(), 0.0, theme::BG_SECONDARY);
+
+            let content_tab = if project_loaded {
+                ribbon_state.active_tab
+            } else {
+                RibbonTab::File
+            };
+            ui.allocate_ui_with_layout(
+                Vec2::new(width, TAB_HEIGHT),
+                Layout::left_to_right(Align::Center),
+                |ui| {
+                    for tab in RibbonTab::ALL {
+                        if !project_loaded && tab != RibbonTab::File {
+                            continue;
                         }
-                        if ui
-                            .add(egui::Button::new("打开工程").min_size([76.0, 30.0].into()))
-                            .clicked()
-                        {
-                            events.push(Event::OpenProjectRequested);
-                        }
-                        if ui
-                            .add(egui::Button::new("保存").min_size([56.0, 30.0].into()))
-                            .clicked()
-                        {
-                            events.push(Event::SaveProjectRequested);
-                        }
-                        if ui
-                            .add(egui::Button::new("另存为").min_size([64.0, 30.0].into()))
-                            .clicked()
-                        {
-                            events.push(Event::SaveProjectAsRequested);
-                        }
-                    });
-                });
-                ui.separator();
-                ui.vertical(|ui| {
-                    ui.label(RichText::new("连接 / 测量").size(11.0).strong());
-                    ui.horizontal(|ui| {
-                        ui.add_enabled(
-                            false,
-                            egui::Button::new("在线").min_size([48.0, 30.0].into()),
-                        );
-                        ui.add_enabled(
-                            false,
-                            egui::Button::new("启动").min_size([48.0, 30.0].into()),
-                        );
-                        ui.add_enabled(
-                            false,
-                            egui::Button::new("停止").min_size([48.0, 30.0].into()),
-                        );
-                    });
-                });
-                ui.separator();
-                ui.vertical(|ui| {
-                    ui.label(RichText::new("报文").size(11.0).strong());
-                    let response = ui.add(egui::Button::new("曲线").min_size([72.0, 30.0].into()));
-                    if response.clicked() {
-                        events.push(state.apply(Command::OpenPanel(PanelKind::Chart)));
+                        render_tab(ui, tab, ribbon_state, project_loaded);
                     }
-                    let response = ui.add(egui::Button::new("报文").min_size([72.0, 30.0].into()));
-                    if response.clicked() {
-                        events.push(state.apply(Command::OpenPanel(PanelKind::FrameMonitor)));
-                    }
-                });
-                ui.separator();
-                ui.vertical(|ui| {
-                    ui.label(RichText::new("记录与回放").size(11.0).strong());
-                    let response = ui.add(egui::Button::new("回放").min_size([72.0, 30.0].into()));
-                    if response.clicked() {
-                        events.push(state.apply(Command::OpenPanel(PanelKind::Playback)));
-                    }
-                });
-                ui.separator();
-                ui.vertical(|ui| {
-                    ui.label(RichText::new("工程").size(11.0).strong());
-                    let response = ui.add(egui::Button::new("资源").min_size([72.0, 30.0].into()));
-                    if response.clicked() {
-                        events.push(state.apply(Command::OpenPanel(PanelKind::Resource)));
-                    }
-                });
-                ui.separator();
-                ui.vertical(|ui| {
-                    ui.label(RichText::new("分析").size(11.0).strong());
-                    ui.add_enabled(
-                        false,
-                        egui::Button::new("分析").min_size([72.0, 30.0].into()),
-                    );
-                });
-                ui.separator();
-                ui.vertical(|ui| {
-                    ui.label(RichText::new("工具").size(11.0).strong());
-                    if ui
-                        .add(egui::Button::new("设置").min_size([72.0, 30.0].into()))
-                        .clicked()
-                    {
-                        events.push(Event::SettingsRequested);
-                    }
-                });
-                ui.separator();
-                let sidebar_response =
-                    ui.add(egui::Button::new("侧栏").min_size([72.0, 30.0].into()));
-                if sidebar_response.clicked() {
-                    state.apply(canscope_app_core::Command::ToggleSidebar);
-                }
-            });
+                },
+            );
+            let divider_y = ui.cursor().min.y;
+            ui.painter().hline(
+                ui.max_rect().x_range(),
+                divider_y,
+                Stroke::new(1.0, theme::BORDER),
+            );
+
+            ui.allocate_ui_with_layout(
+                Vec2::new(width, CONTENT_HEIGHT),
+                Layout::left_to_right(Align::Center),
+                |ui| {
+                    ui.painter()
+                        .rect_filled(ui.max_rect(), 0.0, theme::BG_TERTIARY);
+                    egui::ScrollArea::horizontal()
+                        .id_salt("ribbon-content")
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            ui.set_min_height(CONTENT_HEIGHT - 2.0);
+                            ui.horizontal(|ui| {
+                                render_tab_content(
+                                    ui,
+                                    state,
+                                    content_tab,
+                                    project_loaded,
+                                    &mut events,
+                                );
+                            });
+                        });
+                },
+            );
+
+            ui.painter().hline(
+                ui.max_rect().x_range(),
+                ui.max_rect().bottom(),
+                Stroke::new(1.0, theme::BORDER),
+            );
         });
     events
+}
+
+fn render_tab(ui: &mut Ui, tab: RibbonTab, ribbon_state: &mut RibbonState, project_loaded: bool) {
+    let label = tab.label();
+    let width = match tab {
+        RibbonTab::Calibration | RibbonTab::Acquisition => 58.0,
+        _ => 50.0,
+    };
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, TAB_HEIGHT), Sense::click());
+    let selected = ribbon_state.active_tab == tab
+        || (tab == RibbonTab::File && (ribbon_state.backstage.open || !project_loaded));
+    if selected || response.hovered() {
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(4), theme::BG_TERTIARY);
+    }
+
+    let color = if tab == RibbonTab::File {
+        if response.hovered() {
+            theme::ACCENT_HOVER
+        } else {
+            theme::ACCENT
+        }
+    } else if selected || response.hovered() {
+        theme::TEXT_PRIMARY
+    } else {
+        theme::TEXT_SECONDARY
+    };
+    ui.painter().text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        label,
+        theme::sans_font(
+            13.0,
+            if selected || tab == RibbonTab::File {
+                600
+            } else {
+                500
+            },
+        ),
+        color,
+    );
+
+    if selected && tab != RibbonTab::File {
+        ui.painter().rect_filled(
+            Rect::from_min_max(
+                egui::pos2(rect.left() + 8.0, rect.bottom() - 2.0),
+                egui::pos2(rect.right() - 8.0, rect.bottom()),
+            ),
+            CornerRadius::same(1),
+            theme::ACCENT,
+        );
+    }
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            rect.shrink(2.0),
+            CornerRadius::same(4),
+            Stroke::new(2.0, theme::FOCUS_RING),
+            egui::StrokeKind::Inside,
+        );
+    }
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+    if response.clicked() {
+        if tab == RibbonTab::File {
+            ribbon_state.backstage.open = true;
+        } else {
+            ribbon_state.active_tab = tab;
+            ribbon_state.backstage.open = false;
+        }
+    }
+    response.on_hover_text(if tab == RibbonTab::File && !project_loaded {
+        "工程文件"
+    } else {
+        label
+    });
+}
+
+fn render_tab_content(
+    ui: &mut Ui,
+    state: &mut AppState,
+    tab: RibbonTab,
+    project_loaded: bool,
+    events: &mut Vec<Event>,
+) {
+    match tab {
+        RibbonTab::File => {
+            group(ui, "工程", |ui| {
+                if ribbon_button(ui, Lucide::FilePlus, "新建工程", true, "新建工程").clicked()
+                {
+                    events.push(Event::NewProjectRequested);
+                }
+                if ribbon_button(ui, Lucide::FolderOpen, "打开工程", true, "打开工程").clicked()
+                {
+                    events.push(Event::OpenProjectRequested);
+                }
+            });
+            group(ui, "工程文件", |ui| {
+                if ribbon_button(ui, Lucide::Save, "保存", project_loaded, "保存工程").clicked()
+                {
+                    events.push(Event::SaveProjectRequested);
+                }
+                if ribbon_button(ui, Lucide::SaveAll, "另存为", project_loaded, "另存为").clicked()
+                {
+                    events.push(Event::SaveProjectAsRequested);
+                }
+            });
+        }
+        RibbonTab::Project => {
+            group(ui, "项目资源", |ui| {
+                if ribbon_button(ui, Lucide::FolderTree, "资源管理器", true, "打开资源管理器")
+                    .clicked()
+                {
+                    events.push(state.apply(Command::OpenPanel(PanelKind::Resource)));
+                }
+            });
+        }
+        RibbonTab::Analysis => {
+            let source_loaded = matches!(
+                state.session.load,
+                LoadState::Ready | LoadState::Indexing { .. }
+            ) || state.session.source_meta.enabled_files > 0;
+            let is_playing = state.session.playback.state == PlaybackStatus::Playing;
+            let is_stopped = state.session.playback.state == PlaybackStatus::Stopped;
+            group(ui, "连接 / 测量", |ui| {
+                ribbon_button(ui, Lucide::Radio, "在线", false, "在线采集暂未接入");
+                if ribbon_button(
+                    ui,
+                    Lucide::Play,
+                    "启动",
+                    source_loaded && !is_playing,
+                    "开始回放",
+                )
+                .clicked()
+                {
+                    events.push(state.apply(Command::Playback(PlaybackCommand::Play)));
+                }
+                if ribbon_button(ui, Lucide::Square, "停止", !is_stopped, "停止回放").clicked()
+                {
+                    events.push(state.apply(Command::Playback(PlaybackCommand::Stop)));
+                }
+            });
+            group(ui, "报文", |ui| {
+                ribbon_button(ui, Lucide::Send, "报文发送", false, "报文发送暂未接入");
+                if ribbon_button(ui, Lucide::TableProperties, "报文", true, "报文监控").clicked()
+                {
+                    events.push(state.apply(Command::OpenPanel(PanelKind::FrameMonitor)));
+                }
+                if ribbon_button(ui, Lucide::ChartNoAxesCombined, "曲线", true, "打开曲线")
+                    .clicked()
+                {
+                    events.push(state.apply(Command::OpenPanel(PanelKind::Chart)));
+                }
+            });
+            group(ui, "记录与回放", |ui| {
+                ribbon_button(ui, Lucide::CircleDot, "记录器", false, "记录器暂未接入");
+                ribbon_button(ui, Lucide::Circle, "开始记录", false, "记录功能暂未接入");
+                ribbon_button(ui, Lucide::Square, "停止记录", false, "记录功能暂未接入");
+                if ribbon_button(ui, Lucide::FilePlay, "数据回放", true, "打开数据回放").clicked()
+                {
+                    events.push(state.apply(Command::OpenPanel(PanelKind::Playback)));
+                }
+            });
+        }
+        RibbonTab::View => {
+            group(ui, "工作区", |ui| {
+                let (icon, label, tooltip) = if state.ui.sidebar_visible {
+                    (Lucide::PanelLeftClose, "隐藏侧栏", "隐藏信号侧栏")
+                } else {
+                    (Lucide::PanelLeftOpen, "显示侧栏", "显示信号侧栏")
+                };
+                if ribbon_button(ui, icon, label, true, tooltip).clicked() {
+                    events.push(state.apply(Command::ToggleSidebar));
+                }
+            });
+        }
+        RibbonTab::Calibration
+        | RibbonTab::Diagnosis
+        | RibbonTab::Simulation
+        | RibbonTab::Acquisition
+        | RibbonTab::Tools
+        | RibbonTab::Help => {
+            let text = format!("{}功能开发中", tab.label());
+            ui.with_layout(
+                Layout::top_down_justified(Align::Center).with_main_align(egui::Align::Center),
+                |ui| {
+                    ui.set_min_size(Vec2::new(ui.available_width(), CONTENT_HEIGHT - TAB_HEIGHT));
+                    ui.label(
+                        RichText::new(text)
+                            .font(theme::sans_font(13.0, 400))
+                            .color(theme::TEXT_SECONDARY),
+                    );
+                },
+            );
+        }
+    }
+}
+
+fn group(ui: &mut Ui, label: &str, add_buttons: impl FnOnce(&mut Ui)) {
+    ui.vertical(|ui| {
+        let buttons = ui.horizontal(|ui| add_buttons(ui));
+        ui.add_space(2.0);
+        ui.allocate_ui_with_layout(
+            Vec2::new(buttons.response.rect.width(), 14.0),
+            Layout::left_to_right(Align::Center),
+            |ui| {
+                ui.label(
+                    RichText::new(label)
+                        .font(theme::sans_font(11.0, 600))
+                        .color(theme::TEXT_SECONDARY),
+                );
+            },
+        );
+    });
+    ui.add_space(4.0);
+    let (separator_rect, _) =
+        ui.allocate_exact_size(Vec2::new(1.0, GROUP_BUTTON_SIZE.y), Sense::hover());
+    ui.painter().vline(
+        separator_rect.center().x,
+        separator_rect.y_range(),
+        Stroke::new(1.0, theme::BORDER),
+    );
+    ui.add_space(4.0);
+}
+
+fn ribbon_button(
+    ui: &mut Ui,
+    icon: Lucide,
+    label: &str,
+    enabled: bool,
+    tooltip: &str,
+) -> egui::Response {
+    ui.add_enabled_ui(enabled, |ui| {
+        let text_color = if enabled {
+            theme::TEXT_SECONDARY
+        } else {
+            theme::TEXT_MUTED
+        };
+        let visuals = &mut ui.visuals_mut().widgets;
+        visuals.inactive.weak_bg_fill = egui::Color32::TRANSPARENT;
+        visuals.inactive.bg_stroke = Stroke::NONE;
+        visuals.hovered.weak_bg_fill = theme::BG_SECONDARY;
+        visuals.hovered.bg_stroke = Stroke::new(1.0, theme::BORDER);
+        visuals.active.weak_bg_fill = theme::BG_PRIMARY;
+        visuals.active.bg_stroke = Stroke::new(1.0, theme::BORDER);
+        let response = ui.add_sized(
+            GROUP_BUTTON_SIZE,
+            egui::Button::new("")
+                .corner_radius(CornerRadius::same(4))
+                .frame_when_inactive(false),
+        );
+        ui.put(
+            Rect::from_center_size(
+                response.rect.center_top() + Vec2::new(0.0, 15.0),
+                Vec2::splat(20.0),
+            ),
+            components::icon_with_color(icon, 16.0, text_color),
+        );
+        ui.painter().text(
+            response.rect.center_bottom() - Vec2::new(0.0, 8.0),
+            Align2::CENTER_BOTTOM,
+            label,
+            theme::sans_font(11.0, 400),
+            text_color,
+        );
+        if response.has_focus() {
+            ui.painter().rect_stroke(
+                response.rect.expand(2.0),
+                CornerRadius::same(4),
+                Stroke::new(2.0, theme::FOCUS_RING),
+                egui::StrokeKind::Inside,
+            );
+        }
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
+        response.on_hover_text(tooltip)
+    })
+    .inner
 }
 
 #[cfg(test)]
@@ -119,8 +417,9 @@ mod tests {
     #[test]
     fn clicking_chart_opens_a_chart_panel() {
         let mut state = AppState::default();
+        let mut ribbon = RibbonState::default();
         let mut harness = Harness::builder().allow_missing_glyphs().build_ui(|ui| {
-            render(ui, &mut state);
+            render_with_state(ui, &mut state, &mut ribbon, true);
         });
 
         harness.get_by_label("曲线").click();
@@ -135,11 +434,14 @@ mod tests {
     #[test]
     fn clicking_resource_opens_the_resource_panel() {
         let mut state = AppState::default();
+        let mut ribbon = RibbonState::default();
         let mut harness = Harness::builder().allow_missing_glyphs().build_ui(|ui| {
-            render(ui, &mut state);
+            render_with_state(ui, &mut state, &mut ribbon, true);
         });
 
-        harness.get_by_label("资源").click();
+        harness.get_by_label("项目").click();
+        harness.run();
+        harness.get_by_label("资源管理器").click();
         harness.run();
         drop(harness);
 
@@ -148,53 +450,41 @@ mod tests {
     }
 
     #[test]
-    fn project_save_buttons_emit_save_events() {
+    fn file_tab_opens_backstage() {
         let mut state = AppState::default();
-        let events = std::cell::RefCell::new(Vec::new());
+        let mut ribbon = RibbonState::default();
         let mut harness = Harness::builder().allow_missing_glyphs().build_ui(|ui| {
-            events.borrow_mut().extend(render(ui, &mut state));
+            render_with_state(ui, &mut state, &mut ribbon, true);
         });
 
-        harness.get_by_label("保存").click();
+        harness.get_by_label("文件").click();
         harness.run();
         drop(harness);
-        assert!(events.borrow().contains(&Event::SaveProjectRequested));
-
-        events.borrow_mut().clear();
-        let mut harness = Harness::builder().allow_missing_glyphs().build_ui(|ui| {
-            events.borrow_mut().extend(render(ui, &mut state));
-        });
-        harness.get_by_label("另存为").click();
-        harness.run();
-        drop(harness);
-        assert!(events.borrow().contains(&Event::SaveProjectAsRequested));
+        assert!(ribbon.backstage.open);
     }
 
     #[test]
-    fn open_project_button_emits_open_event() {
+    fn workspace_tabs_remain_selectable_and_unimplemented_tabs_are_explicit() {
         let mut state = AppState::default();
-        let events = std::cell::RefCell::new(Vec::new());
+        let mut ribbon = RibbonState::default();
         let mut harness = Harness::builder().allow_missing_glyphs().build_ui(|ui| {
-            events.borrow_mut().extend(render(ui, &mut state));
+            render_with_state(ui, &mut state, &mut ribbon, true);
         });
 
-        harness.get_by_label("打开工程").click();
+        harness.get_by_label("标定").click();
         harness.run();
-
-        assert!(events.borrow().contains(&Event::OpenProjectRequested));
+        assert!(harness.query_by_label("标定功能开发中").is_some());
     }
 
     #[test]
-    fn new_project_button_emits_new_event() {
+    fn no_project_ribbon_only_shows_file_tab() {
         let mut state = AppState::default();
-        let events = std::cell::RefCell::new(Vec::new());
-        let mut harness = Harness::builder().allow_missing_glyphs().build_ui(|ui| {
-            events.borrow_mut().extend(render(ui, &mut state));
+        let mut ribbon = RibbonState::default();
+        let harness = Harness::builder().allow_missing_glyphs().build_ui(|ui| {
+            render_with_state(ui, &mut state, &mut ribbon, false);
         });
 
-        harness.get_by_label("新建工程").click();
-        harness.run();
-
-        assert!(events.borrow().contains(&Event::NewProjectRequested));
+        assert!(harness.query_by_label("文件").is_some());
+        assert!(harness.query_by_label("分析").is_none());
     }
 }
