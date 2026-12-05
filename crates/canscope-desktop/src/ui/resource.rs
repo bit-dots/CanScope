@@ -190,6 +190,7 @@ pub fn render_dialogs(
                 conflict,
                 signal_groups,
                 error,
+                size,
                 &mut close_dialog,
             ));
         });
@@ -641,5 +642,42 @@ mod tests {
         )));
         assert!(panel_state.selected_resources.contains(&path));
         assert!(panel_state.database_properties_open);
+    }
+
+    #[test]
+    fn database_manager_empty_state_is_centered_above_the_bottom_statusbar() {
+        let mut app_state = AppState::default();
+        let mut panel_state = ResourcePanelState {
+            database_dialog_open: true,
+            ..ResourcePanelState::default()
+        };
+        let harness = Harness::builder()
+            .with_size([1000.0, 800.0])
+            .allow_missing_glyphs()
+            .build_ui(|ui| {
+                render_dialogs(
+                    ui.ctx(),
+                    &mut app_state,
+                    &mut panel_state,
+                    &[],
+                    &[],
+                    DbcConflictPolicy::LastWins,
+                    &[],
+                    None,
+                );
+            });
+
+        let toolbar_y = harness.get_by_label("添加文件").rect().center().y;
+        let empty_y = harness.get_by_label("暂无文件，点击").rect().center().y;
+        let status_y = harness.get_by_label("未加载数据库文件").rect().center().y;
+        let expected_empty_y = (toolbar_y + status_y) / 2.0;
+        assert!(
+            status_y - toolbar_y > 400.0,
+            "statusbar should stay at the bottom of the dialog: toolbar={toolbar_y}, status={status_y}"
+        );
+        assert!(
+            (empty_y - expected_empty_y).abs() < 30.0,
+            "empty state should be centered between toolbar and statusbar: toolbar={toolbar_y}, empty={empty_y}, status={status_y}"
+        );
     }
 }
