@@ -1,5 +1,8 @@
 use serde::{Deserialize, Serialize};
 
+const FRAME_DATA_COLUMN_WIDTH_INDEX: usize = 7;
+pub const FRAME_DATA_COLUMN_MAX_WIDTH: f32 = 4096.0;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum FrameColumn {
@@ -133,7 +136,12 @@ impl AppSettings {
             if !width.is_finite() {
                 *width = defaults.column_widths[index];
             }
-            *width = width.clamp(32.0, 600.0);
+            let max_width = if index == FRAME_DATA_COLUMN_WIDTH_INDEX {
+                FRAME_DATA_COLUMN_MAX_WIDTH
+            } else {
+                600.0
+            };
+            *width = width.clamp(32.0, max_width);
         }
         if !matches!(self.frame.can_id_format.as_str(), "0x" | "no-prefix") {
             self.frame.can_id_format = defaults.can_id_format;
@@ -217,6 +225,7 @@ mod tests {
         let mut settings = AppSettings::default();
         settings.frame.visible_columns = vec![FrameColumn::CanId, FrameColumn::Data];
         settings.frame.column_widths[2] = 144.0;
+        settings.frame.column_widths[7] = 1200.0;
         let json = settings.to_json().unwrap();
         let restored = AppSettings::from_json(&json).unwrap();
         assert_eq!(
@@ -224,6 +233,7 @@ mod tests {
             settings.frame.visible_columns
         );
         assert_eq!(restored.frame.column_widths[2], 144.0);
+        assert_eq!(restored.frame.column_widths[7], 1200.0);
     }
 
     #[test]

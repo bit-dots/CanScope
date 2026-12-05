@@ -169,7 +169,7 @@ pub struct FrameTableState {
         Result<Vec<canscope_app_core::DecodedSignal>, String>,
     >,
     expanded_rows: BTreeMap<usize, Vec<canscope_app_core::DecodedSignal>>,
-    resizing_column: Option<(usize, f32)>,
+    resizing_column: Option<usize>,
     decoded_cache_revision: Option<u64>,
     pub clear_requested: bool,
     settings_window: FrameTableSettingsWindow,
@@ -1905,6 +1905,14 @@ fn column_min_width(column: FrameColumn) -> f32 {
     }
 }
 
+fn column_max_width(column: FrameColumn) -> f32 {
+    if column == FrameColumn::Data {
+        canscope_app_core::FRAME_DATA_COLUMN_MAX_WIDTH
+    } else {
+        600.0
+    }
+}
+
 fn effective_column_widths(
     settings: &canscope_app_core::FrameSettings,
     columns: &[FrameColumn],
@@ -1915,18 +1923,20 @@ fn effective_column_widths(
     widths.resize(defaults.len(), 100.0);
     for column in columns {
         let index = column_index(*column);
-        widths[index] = widths[index].clamp(column_min_width(*column), 600.0);
+        widths[index] = widths[index].clamp(column_min_width(*column), column_max_width(*column));
     }
     if columns.contains(&FrameColumn::Data) {
-        let fixed_width: f32 = columns
-            .iter()
-            .filter(|column| **column != FrameColumn::Data)
-            .map(|column| widths[column_index(*column)])
-            .sum();
         let data_index = column_index(FrameColumn::Data);
-        widths[data_index] = widths[data_index]
-            .max(available_width - UTILITY_COLUMN_WIDTH - fixed_width)
-            .max(column_min_width(FrameColumn::Data));
+        if settings.column_widths[data_index] == defaults[data_index] {
+            let fixed_width: f32 = columns
+                .iter()
+                .filter(|column| **column != FrameColumn::Data)
+                .map(|column| widths[column_index(*column)])
+                .sum();
+            widths[data_index] = widths[data_index]
+                .max(available_width - UTILITY_COLUMN_WIDTH - fixed_width)
+                .max(column_min_width(FrameColumn::Data));
+        }
     }
     widths
 }
@@ -2036,14 +2046,18 @@ fn render_column_header(
             Sense::drag(),
         );
         if resize.drag_started() {
-            state.resizing_column = Some((index, width));
+            state.resizing_column = Some(index);
+            if *column == FrameColumn::Data {
+                settings.column_widths[index] = width;
+            }
         }
         if resize.dragged() {
-            if let Some((resizing_index, starting_width)) = state.resizing_column
+            if let Some(resizing_index) = state.resizing_column
                 && resizing_index == index
             {
-                settings.column_widths[index] = (starting_width + resize.drag_delta().x)
-                    .clamp(column_min_width(*column), 600.0);
+                settings.column_widths[index] = (settings.column_widths[index]
+                    + resize.drag_delta().x)
+                    .clamp(column_min_width(*column), column_max_width(*column));
             }
         }
         if resize.drag_stopped() {
@@ -3243,8 +3257,115 @@ mod tests {
                 .map(|column| wide_widths[column_index(*column)])
                 .sum::<f32>();
         assert_eq!(wide_table_width, 1800.0);
+        let mut resized_settings = settings.clone();
+        resized_settings.column_widths[column_index(FrameColumn::Data)] = 400.0;
+        let resized_widths = effective_column_widths(&resized_settings, &columns, 900.0);
+        assert_eq!(resized_widths[column_index(FrameColumn::Data)], 400.0);
         assert!(visible_frame_columns(&settings, true).contains(&FrameColumn::Name));
         assert!(!settings.visible_columns.contains(&FrameColumn::Signals));
+    }
+
+    #[test]
+    fn dragging_a_table_header_boundary_updates_its_column_width() {
+        let settings = Rc::new(RefCell::new(canscope_app_core::FrameSettings::default()));
+        let state = Rc::new(RefCell::new(FrameTableState::default()));
+        let origin = Rc::new(RefCell::new(egui::Pos2::ZERO));
+        let settings_for_ui = Rc::clone(&settings);
+        let state_for_ui = Rc::clone(&state);
+        let origin_for_ui = Rc::clone(&origin);
+        let mut harness = Harness::builder()
+            .with_size([900.0, 100.0])
+            .allow_missing_glyphs()
+            .build_ui(|ui| {
+                *origin_for_ui.borrow_mut() = ui.cursor().min;
+                let mut settings = settings_for_ui.borrow_mut();
+                let columns = visible_frame_columns(&settings, false);
+                let widths = effective_column_widths(&settings, &columns, ui.available_width());
+                render_column_header(
+                    ui,
+                    &mut state_for_ui.borrow_mut(),
+                    &mut settings,
+                    &columns,
+                    &widths,
+                );
+            });
+        let start = *origin.borrow() + egui::vec2(UTILITY_COLUMN_WIDTH + 120.0, 16.0);
+        let end = start + egui::vec2(40.0, 0.0);
+
+        harness.hover_at(start);
+        harness.run();
+        harness.drag_at(start);
+        harness.run();
+        assert_eq!(
+            state.borrow().resizing_column,
+            Some(column_index(FrameColumn::Time))
+        );
+        harness.hover_at(end);
+        harness.run();
+        harness.drop_at(end);
+        harness.run();
+
+        assert_eq!(settings.borrow().column_widths[0], 160.0);
+    }
+
+    #[test]
+    fn dragging_the_filled_data_column_boundary_resizes_it() {
+        let settings = Rc::new(RefCell::new(canscope_app_core::FrameSettings::default()));
+        let state = Rc::new(RefCell::new(FrameTableState::default()));
+        let layout = Rc::new(RefCell::new(None));
+        let settings_for_ui = Rc::clone(&settings);
+        let state_for_ui = Rc::clone(&state);
+        let layout_for_ui = Rc::clone(&layout);
+        let mut harness = Harness::builder()
+            .with_size([1600.0, 100.0])
+            .allow_missing_glyphs()
+            .build_ui(|ui| {
+                let mut settings = settings_for_ui.borrow_mut();
+                let columns = visible_frame_columns(&settings, false);
+                let widths = effective_column_widths(&settings, &columns, 1200.0);
+                let total_width = UTILITY_COLUMN_WIDTH
+                    + columns
+                        .iter()
+                        .map(|column| widths[column_index(*column)])
+                        .sum::<f32>();
+                if layout_for_ui.borrow().is_none() {
+                    *layout_for_ui.borrow_mut() = Some((ui.cursor().min, total_width));
+                }
+                render_column_header(
+                    ui,
+                    &mut state_for_ui.borrow_mut(),
+                    &mut settings,
+                    &columns,
+                    &widths,
+                );
+            });
+        let (origin, total_width) = layout.borrow().unwrap();
+        let start = origin + egui::vec2(total_width, 16.0);
+        let end = start - egui::vec2(80.0, 0.0);
+
+        harness.hover_at(start);
+        harness.run();
+        harness.drag_at(start);
+        harness.run();
+        harness.hover_at(end);
+        harness.run();
+        harness.drop_at(end);
+        harness.run();
+
+        let settings = settings.borrow();
+        let columns = visible_frame_columns(&settings, false);
+        let widths = effective_column_widths(&settings, &columns, 1200.0);
+        assert_eq!(
+            widths[column_index(FrameColumn::Data)],
+            total_width
+                - UTILITY_COLUMN_WIDTH
+                - columns
+                    .iter()
+                    .filter(|column| **column != FrameColumn::Data)
+                    .map(|column| widths[column_index(*column)])
+                    .sum::<f32>()
+                - 80.0
+        );
     }
 
     #[test]

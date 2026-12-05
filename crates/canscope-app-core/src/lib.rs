@@ -44,7 +44,10 @@ pub use session::{
     LoadState, PlaybackSnapshot, PlaybackStatus, ProjectState, SessionMetadata, SessionSnapshot,
     SessionState,
 };
-pub use settings::{AppSettings, CacheSettings, FrameColumn, FrameSettings, LogSettings};
+pub use settings::{
+    AppSettings, CacheSettings, FRAME_DATA_COLUMN_MAX_WIDTH, FrameColumn, FrameSettings,
+    LogSettings,
+};
 pub use source::{AscSource, FrameSource};
 pub use state::{AppState, ProjectInfo, UiState};
 pub use tasks::{IndexTaskMessage, start_asc_index_task};
