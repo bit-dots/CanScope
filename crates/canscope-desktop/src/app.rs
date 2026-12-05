@@ -551,38 +551,48 @@ impl App for CanScopeApp {
                 }
                 None => {}
             }
-        } else if let Some(action) =
-            self.pending_project_switch
-                .as_ref()
-                .map(|pending| match pending {
-                    PendingProjectSwitch::New => "新建",
-                    PendingProjectSwitch::Open(_) => "打开",
-                    PendingProjectSwitch::StopAndNew => "新建",
-                    PendingProjectSwitch::StopAndLoad(_) => "新建",
-                    PendingProjectSwitch::StopAndOpen(_) => "打开",
-                    PendingProjectSwitch::CloseProject
-                    | PendingProjectSwitch::StopAndCloseProject => "关闭",
-                    PendingProjectSwitch::Close => "关闭",
-                })
-        {
-            let mut decision = None;
-            egui::Window::new("未保存的工程")
-                .collapsible(false)
-                .resizable(false)
-                .show(root.ctx(), |ui| {
-                    ui.label(format!("当前工程有未保存的更改。是否先保存再{action}？"));
-                    ui.horizontal(|ui| {
-                        if ui.button(format!("保存并{action}")).clicked() {
-                            decision = Some(ProjectSwitchDecision::Save);
-                        }
-                        if ui.button(format!("放弃并{action}")).clicked() {
-                            decision = Some(ProjectSwitchDecision::Discard);
-                        }
-                        if ui.button("取消").clicked() {
-                            decision = Some(ProjectSwitchDecision::Cancel);
-                        }
+        } else {
+            let decision = if matches!(
+                self.pending_project_switch,
+                Some(PendingProjectSwitch::Close)
+            ) {
+                show_unsaved_close_dialog(root.ctx(), &self.state.session.project.config.name)
+            } else if let Some(action) =
+                self.pending_project_switch
+                    .as_ref()
+                    .map(|pending| match pending {
+                        PendingProjectSwitch::New => "新建",
+                        PendingProjectSwitch::Open(_) => "打开",
+                        PendingProjectSwitch::StopAndNew => "新建",
+                        PendingProjectSwitch::StopAndLoad(_) => "新建",
+                        PendingProjectSwitch::StopAndOpen(_) => "打开",
+                        PendingProjectSwitch::CloseProject
+                        | PendingProjectSwitch::StopAndCloseProject => "关闭",
+                        PendingProjectSwitch::Close => "关闭",
+                    })
+            {
+                let mut decision = None;
+                egui::Window::new("未保存的工程")
+                    .collapsible(false)
+                    .resizable(false)
+                    .show(root.ctx(), |ui| {
+                        ui.label(format!("当前工程有未保存的更改。是否先保存再{action}？"));
+                        ui.horizontal(|ui| {
+                            if ui.button(format!("保存并{action}")).clicked() {
+                                decision = Some(ProjectSwitchDecision::Save);
+                            }
+                            if ui.button(format!("放弃并{action}")).clicked() {
+                                decision = Some(ProjectSwitchDecision::Discard);
+                            }
+                            if ui.button("取消").clicked() {
+                                decision = Some(ProjectSwitchDecision::Cancel);
+                            }
+                        });
                     });
-                });
+                decision
+            } else {
+                None
+            };
             match decision {
                 Some(ProjectSwitchDecision::Save) if self.state.session.project.dirty => {
                     self.save_project(false)
@@ -1555,6 +1565,95 @@ fn cancel_close_for_dirty_project(ctx: &egui::Context, project_dirty: bool) -> b
     }
 }
 
+fn show_unsaved_close_dialog(
+    ctx: &egui::Context,
+    project_name: &str,
+) -> Option<ProjectSwitchDecision> {
+    if ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
+        return Some(ProjectSwitchDecision::Cancel);
+    }
+
+    let mut decision = None;
+    let width = (ctx.content_rect().width() * 0.9).min(420.0);
+    egui::Modal::new(egui::Id::unique(egui::IdSalt::new(
+        "unsaved-app-close-modal",
+    )))
+    .backdrop_color(egui::Color32::from_black_alpha(51))
+    .frame(
+        egui::Frame::new()
+            .fill(theme::BG_SECONDARY)
+            .stroke(egui::Stroke::new(1.0, theme::BORDER))
+            .corner_radius(egui::CornerRadius::same(6))
+            .inner_margin(egui::Margin::same(0)),
+    )
+    .show(ctx, |ui| {
+        ui.set_min_width(width);
+        ui.set_max_width(width);
+        ui.vertical(|ui| {
+            egui::Frame::new()
+                .inner_margin(egui::Margin::symmetric(22, 16))
+                .show(ui, |ui| ui.heading("未保存的更改"));
+            egui::Frame::new()
+                .inner_margin(egui::Margin::symmetric(22, 0))
+                .show(ui, |ui| {
+                    let project_name = if project_name.is_empty() {
+                        "未命名"
+                    } else {
+                        project_name
+                    };
+                    ui.label(format!(
+                        "工程 \"{project_name}\" 有未保存的更改，是否在关闭前保存？"
+                    ));
+                });
+            ui.add_space(16.0);
+            ui.separator();
+            egui::Frame::new()
+                .inner_margin(egui::Margin::symmetric(22, 14))
+                .show(ui, |ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if crate::ui::components::button(
+                            ui,
+                            "取消",
+                            crate::ui::components::ButtonVariant::Default,
+                        )
+                        .clicked()
+                        {
+                            decision = Some(ProjectSwitchDecision::Cancel);
+                        }
+                        let discard_fill = egui::Color32::from_rgba_unmultiplied(
+                            theme::ERROR.r(),
+                            theme::ERROR.g(),
+                            theme::ERROR.b(),
+                            51,
+                        );
+                        if ui
+                            .add(
+                                egui::Button::new(egui::RichText::new("放弃").color(theme::ERROR))
+                                    .fill(discard_fill)
+                                    .stroke(egui::Stroke::NONE)
+                                    .corner_radius(egui::CornerRadius::same(4))
+                                    .min_size(egui::vec2(0.0, 28.0)),
+                            )
+                            .clicked()
+                        {
+                            decision = Some(ProjectSwitchDecision::Discard);
+                        }
+                        if crate::ui::components::button(
+                            ui,
+                            "保存并关闭",
+                            crate::ui::components::ButtonVariant::Accent,
+                        )
+                        .clicked()
+                        {
+                            decision = Some(ProjectSwitchDecision::Save);
+                        }
+                    });
+                });
+        });
+    });
+    decision
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ProjectOpenGate {
     ConfirmStop,
@@ -1656,6 +1755,7 @@ fn apply_bench_x_range_change(state: &mut AppState, latest_secs: f64, delta_frac
 mod tests {
     use super::*;
     use canscope_app_core::ChartViewJson;
+    use egui_kittest::{Harness, kittest::Queryable};
 
     #[test]
     fn chart_view_json_restores_and_saves_every_display_option() {
@@ -1838,6 +1938,51 @@ mod tests {
             sent_cancel_close,
             "dirty close requests must be cancelled before showing confirmation"
         );
+    }
+
+    #[test]
+    fn unsaved_app_close_dialog_uses_escape_to_cancel() {
+        let context = egui::Context::default();
+        let mut decision = None;
+        let mut output = context.run_ui(egui::RawInput::default(), |ui| {
+            decision = show_unsaved_close_dialog(ui.ctx(), "示例工程");
+        });
+        output.textures_delta.clear();
+        assert!(decision.is_none());
+
+        let input = egui::RawInput {
+            events: vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: Some(egui::Key::Escape),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            ..Default::default()
+        };
+        let mut output = context.run_ui(input, |ui| {
+            decision = show_unsaved_close_dialog(ui.ctx(), "示例工程");
+        });
+        output.textures_delta.clear();
+        assert!(matches!(decision, Some(ProjectSwitchDecision::Cancel)));
+    }
+
+    #[test]
+    fn unsaved_app_close_dialog_discard_button_discards() {
+        let mut decision = None;
+        let mut harness = Harness::builder()
+            .allow_missing_glyphs()
+            .with_accessibility_check(false)
+            .build_ui(|ui| {
+                if let Some(selected) = show_unsaved_close_dialog(ui.ctx(), "示例工程") {
+                    decision = Some(selected);
+                }
+            });
+
+        harness.get_by_label("放弃").click();
+        harness.run();
+        drop(harness);
+        assert!(matches!(decision, Some(ProjectSwitchDecision::Discard)));
     }
 
     #[test]
