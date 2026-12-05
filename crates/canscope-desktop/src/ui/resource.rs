@@ -595,7 +595,17 @@ mod tests {
                 );
             });
 
-        let _ = harness.get_by_label("通道管理");
+        let title_y = harness.get_by_label("通道管理").rect().center().y;
+        let toolbar_y = harness.get_by_label("新增通道").rect().center().y;
+        let settings_y = harness.get_by_label("通道配置设置").rect().center().y;
+        assert!(
+            toolbar_y - title_y < 60.0,
+            "channel toolbar should remain directly below the title"
+        );
+        assert!(
+            (toolbar_y - settings_y).abs() < 1.0,
+            "toolbar actions should share a horizontal row"
+        );
         let _ = harness.get_by_label("CAN 1");
         let _ = harness.get_by_label("硬件映射");
         let _ = harness.get_by_label("数据库");
