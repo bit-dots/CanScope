@@ -595,7 +595,8 @@ fn speed_menu_button(ui: &mut Ui, current_speed: f64, next_speed: &mut f64) {
     )
     .right_text(crate::ui::components::icon(Lucide::ChevronDown, 10.0).image())
     .min_size(Vec2::new(36.0, 28.0))
-    .corner_radius(4.0);
+    .corner_radius(4.0)
+    .frame_when_inactive(false);
     let (response, _) = egui::containers::menu::MenuButton::from_button(button).ui(ui, |menu| {
         for option in [0.1, 0.25, 0.5, 0.75, 1.0, 1.5, 2.0, 4.0, 8.0, 16.0, 32.0] {
             menu.selectable_value(next_speed, option, format!("{option}x"));
