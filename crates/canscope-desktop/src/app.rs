@@ -450,15 +450,6 @@ impl App for CanScopeApp {
                 time_format,
                 &self.chart_client,
             ));
-            events.extend(ui::sidebar::render(
-                root,
-                &mut self.state,
-                &mut self.sidebar_state,
-                &signals,
-                &self.available_signal_groups,
-                &self.chart_client,
-                latest,
-            ));
             events.extend(ui::workspace::render(
                 root,
                 &mut self.state,
@@ -467,6 +458,8 @@ impl App for CanScopeApp {
                 &mut self.frame_table_state,
                 &mut self.playback_panel_state,
                 &mut self.resource_panel_state,
+                &mut self.sidebar_state,
+                &signals,
                 &self.available_signal_groups,
                 self.dbc_error.as_deref(),
                 latest,
