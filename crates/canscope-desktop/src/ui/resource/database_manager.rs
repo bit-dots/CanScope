@@ -12,35 +12,64 @@ pub(super) fn render(
     conflict: DbcConflictPolicy,
     signal_groups: &[canscope_app_core::DbcSignalGroup],
     error: Option<&str>,
+    dialog_size: Vec2,
     close_dialog: &mut bool,
 ) -> Vec<Event> {
     let mut events = Vec::new();
     sync_channel_draft(panel_state, bindings, conflict);
     let can_edit = state.session.playback.state == PlaybackStatus::Stopped;
 
-    egui::Frame::NONE.show(ui, |ui| {
-        render_titlebar(ui, close_dialog);
-        render_toolbar(ui, state, panel_state, resources, can_edit, &mut events);
-
-        let status_height = 28.0;
-        let content_height = (ui.available_height() - status_height).max(0.0);
-        ui.allocate_ui_with_layout(
-            Vec2::new(ui.available_width(), content_height),
-            Layout::top_down(Align::Min),
-            |content| {
-                render_content(
-                    content,
-                    state,
-                    panel_state,
-                    resources,
-                    signal_groups,
-                    can_edit,
-                    &mut events,
-                );
-            },
-        );
-        render_statusbar(ui, panel_state, resources, can_edit, error);
-    });
+    let origin = ui.available_rect_before_wrap().min;
+    let section_rect = |top: f32, height: f32| {
+        egui::Rect::from_min_size(
+            egui::pos2(origin.x, origin.y + top),
+            Vec2::new(dialog_size.x, height),
+        )
+    };
+    ui.scope_builder(
+        UiBuilder::new()
+            .max_rect(section_rect(0.0, 36.0))
+            .layout(Layout::top_down(Align::Min)),
+        |titlebar| render_titlebar(titlebar, close_dialog),
+    );
+    ui.scope_builder(
+        UiBuilder::new()
+            .max_rect(section_rect(36.0, 38.0))
+            .layout(Layout::top_down(Align::Min)),
+        |toolbar| {
+            render_toolbar(
+                toolbar,
+                state,
+                panel_state,
+                resources,
+                can_edit,
+                &mut events,
+            )
+        },
+    );
+    let content_height = (dialog_size.y - 36.0 - 38.0 - 28.0).max(0.0);
+    ui.scope_builder(
+        UiBuilder::new()
+            .max_rect(section_rect(74.0, content_height))
+            .layout(Layout::top_down(Align::Min)),
+        |content| {
+            render_content(
+                content,
+                state,
+                panel_state,
+                resources,
+                signal_groups,
+                can_edit,
+                &mut events,
+            );
+        },
+    );
+    ui.scope_builder(
+        UiBuilder::new()
+            .max_rect(section_rect(dialog_size.y - 28.0, 28.0))
+            .layout(Layout::top_down(Align::Min)),
+        |statusbar| render_statusbar(statusbar, panel_state, resources, can_edit, error),
+    );
 
     events
 }
@@ -240,12 +269,44 @@ fn render_content(
     events: &mut Vec<Event>,
 ) {
     if resources.is_empty() {
-        ui.centered_and_justified(|ui| {
-            ui.vertical_centered(|ui| {
-                ui.add(crate::ui::components::icon(Lucide::File, 24.0));
-                ui.label("暂无文件，点击添加文件导入");
-            });
-        });
+        let content_rect = ui.max_rect();
+        let empty_state_rect = egui::Rect::from_center_size(
+            content_rect.center(),
+            Vec2::new(content_rect.width(), 56.0),
+        );
+        ui.scope_builder(
+            UiBuilder::new()
+                .max_rect(empty_state_rect)
+                .layout(Layout::top_down(Align::Center)),
+            |ui| {
+                ui.spacing_mut().item_spacing.y = 8.0;
+                ui.add(
+                    Lucide::File
+                        .size(24.0)
+                        .color(crate::theme::TEXT_MUTED.gamma_multiply(0.25))
+                        .stroke_width(1.2),
+                );
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 1.0;
+                    ui.label(
+                        RichText::new("暂无文件，点击")
+                            .font(crate::theme::sans_font(13.0, 400))
+                            .color(crate::theme::TEXT_MUTED),
+                    );
+                    ui.add(
+                        Lucide::FilePlus
+                            .size(12.0)
+                            .color(crate::theme::ACCENT)
+                            .stroke_width(2.0),
+                    );
+                    ui.label(
+                        RichText::new("添加")
+                            .font(crate::theme::sans_font(13.0, 400))
+                            .color(crate::theme::TEXT_MUTED),
+                    );
+                });
+            },
+        );
         return;
     }
 
