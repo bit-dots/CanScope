@@ -259,19 +259,25 @@ pub fn render(
             &mut events,
         );
         ui.separator();
-        render_playlist_header(
-            ui,
-            playlist_entries,
-            playlist_mutable,
-            width,
-            name_width,
-            timeline_width,
-            state,
-            &mut events,
-        );
-        ui.separator();
+        if !playlist_entries.is_empty() {
+            render_playlist_header(
+                ui,
+                playlist_entries,
+                playlist_mutable,
+                width,
+                name_width,
+                timeline_width,
+                state,
+                &mut events,
+            );
+            ui.separator();
+        }
 
-        let list_height = (height - 40.0 - 30.0 - 52.0 - 3.0).max(0.0);
+        let list_height = if playlist_entries.is_empty() {
+            (height - 40.0 - 52.0 - 2.0).max(0.0)
+        } else {
+            (height - 40.0 - 30.0 - 52.0 - 3.0).max(0.0)
+        };
         ui.allocate_ui_with_layout(
             Vec2::new(width, list_height),
             Layout::top_down(Align::Min),
@@ -682,21 +688,31 @@ fn render_playlist_header(
 fn render_empty_playlist(ui: &mut Ui) {
     ui.centered_and_justified(|ui| {
         ui.vertical_centered(|ui| {
-            ui.add(crate::ui::components::icon(Lucide::FilePlusCorner, 24.0));
-            ui.add_space(10.0);
             ui.label(
                 egui::RichText::new("暂无回放文件")
                     .font(crate::theme::sans_font(13.0, 400))
                     .color(crate::theme::TEXT_MUTED),
             );
-            ui.label(
-                egui::RichText::new("点击工具栏“添加文件”导入 CAN 日志")
-                    .font(crate::theme::sans_font(12.0, 400))
-                    .color(crate::theme::TEXT_SECONDARY),
-            );
+            ui.horizontal(|line| {
+                line.label(
+                    egui::RichText::new("点击工具栏")
+                        .font(crate::theme::sans_font(13.0, 400))
+                        .color(crate::theme::TEXT_MUTED),
+                );
+                line.add(crate::ui::components::icon_with_color(
+                    Lucide::FilePlusCorner,
+                    12.0,
+                    crate::theme::TEXT_MUTED,
+                ));
+                line.label(
+                    egui::RichText::new("添加 CAN 日志文件")
+                        .font(crate::theme::sans_font(13.0, 400))
+                        .color(crate::theme::TEXT_MUTED),
+                );
+            });
             ui.label(
                 egui::RichText::new("支持 ASC / CSV 格式")
-                    .font(crate::theme::sans_font(12.0, 400))
+                    .font(crate::theme::sans_font(13.0, 400))
                     .color(crate::theme::TEXT_MUTED),
             );
         });
@@ -1619,6 +1635,34 @@ mod tests {
         let filename = harness.get_by_label("engine.asc").rect();
         let timeline_header = harness.get_by_label("时间轴").rect();
         assert!(timeline_header.left() > filename.left());
+    }
+
+    #[test]
+    fn empty_playlist_matches_legacy_empty_state_without_table_header() {
+        let mut state = AppState::default();
+        let mut panel_state = PlaybackPanelState::default();
+        let harness = Harness::builder().allow_missing_glyphs().build_ui(|ui| {
+            render(
+                ui,
+                &mut state,
+                &mut panel_state,
+                &PlaybackSnapshot::default(),
+                PlaybackMode::Continuous,
+                LoopScope::All,
+                &[],
+            );
+        });
+
+        for label in [
+            "暂无回放文件",
+            "点击工具栏",
+            "添加 CAN 日志文件",
+            "支持 ASC / CSV 格式",
+        ] {
+            harness.get_by_label(label);
+        }
+        assert_eq!(harness.query_all_by_label("文件名").count(), 0);
+        assert_eq!(harness.query_all_by_label("时间轴").count(), 0);
     }
 
     #[test]
