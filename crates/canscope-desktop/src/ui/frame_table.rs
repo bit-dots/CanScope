@@ -162,7 +162,6 @@ pub struct FrameTableState {
     selected_byte_index: Option<usize>,
     show_properties: bool,
     property_panel_width: Option<f32>,
-    property_panel_resize_start: Option<f32>,
     property_panel_split: Option<f32>,
     scroll_to_index: Option<usize>,
     last_seen_sequence: u64,
@@ -1168,19 +1167,15 @@ pub fn render(
                 let divider_response =
                     divider_response.on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
                 if divider_response.drag_started() {
-                    state.property_panel_resize_start = Some(panel_width);
+                    state.property_panel_width = Some(panel_width);
                 }
-                if divider_response.dragged()
-                    && let Some(start_width) = state.property_panel_resize_start
-                {
+                if divider_response.dragged() {
+                    let current_width = state.property_panel_width.unwrap_or(panel_width);
                     state.property_panel_width = Some(
-                        (start_width + divider_response.drag_delta().x)
+                        (current_width + divider_response.drag_delta().x)
                             .clamp(200.0, 500.0)
                             .min(max_panel_width),
                     );
-                }
-                if divider_response.drag_stopped() {
-                    state.property_panel_resize_start = None;
                 }
             }
             content_area.allocate_ui_with_layout(
@@ -2470,7 +2465,7 @@ fn copy_row(row: &FrameRow) -> String {
 fn render_properties_panel(ui: &mut Ui, state: &mut FrameTableState, session: &SessionRuntime) {
     let panel_rect = ui.max_rect();
     ui.painter()
-        .rect_filled(panel_rect, 0.0, ui.visuals().widgets.noninteractive.bg_fill);
+        .rect_filled(panel_rect, 0.0, crate::theme::BG_SECONDARY);
     ui.allocate_ui_with_layout(
         Vec2::new(ui.available_width(), 28.0),
         Layout::left_to_right(Align::Center),
@@ -2581,6 +2576,7 @@ fn render_properties(
         .id_salt("frame-properties-tree")
         .auto_shrink([false, false])
         .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
             egui::CollapsingHeader::new("基本信息")
                 .id_salt("frame-properties-basic")
                 .default_open(true)
@@ -2667,15 +2663,17 @@ fn render_properties(
 }
 
 fn render_property_value(ui: &mut Ui, label: &str, value: &str) {
-    ui.horizontal(|ui| {
-        ui.add_sized(
-            Vec2::new(88.0, 24.0),
-            egui::Label::new(egui::RichText::new(label).color(TEXT_SECONDARY)).truncate(),
-        );
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.add(egui::Label::new(egui::RichText::new(value).monospace()).truncate());
-        });
-    });
+    ui.allocate_ui_with_layout(
+        Vec2::new((ui.available_width() - 12.0).max(0.0), 24.0),
+        Layout::left_to_right(Align::Center),
+        |row| {
+            row.spacing_mut().item_spacing.x = 4.0;
+            row.add(egui::Label::new(egui::RichText::new(label).color(TEXT_SECONDARY)).truncate());
+            row.with_layout(Layout::right_to_left(Align::Center), |value_ui| {
+                value_ui.add(egui::Label::new(egui::RichText::new(value).monospace()).truncate());
+            });
+        },
+    );
 }
 
 fn render_property_badge(
@@ -2685,21 +2683,23 @@ fn render_property_badge(
     foreground: egui::Color32,
     background: egui::Color32,
 ) {
-    ui.horizontal(|ui| {
-        ui.add_sized(
-            Vec2::new(88.0, 24.0),
-            egui::Label::new(egui::RichText::new(label).color(TEXT_SECONDARY)).truncate(),
-        );
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            egui::Frame::new()
-                .fill(background)
-                .corner_radius(egui::CornerRadius::same(2))
-                .inner_margin(egui::Margin::symmetric(5, 1))
-                .show(ui, |ui| {
-                    ui.label(egui::RichText::new(value).color(foreground).strong());
-                });
-        });
-    });
+    ui.allocate_ui_with_layout(
+        Vec2::new((ui.available_width() - 12.0).max(0.0), 24.0),
+        Layout::left_to_right(Align::Center),
+        |row| {
+            row.spacing_mut().item_spacing.x = 4.0;
+            row.add(egui::Label::new(egui::RichText::new(label).color(TEXT_SECONDARY)).truncate());
+            row.with_layout(Layout::right_to_left(Align::Center), |value_ui| {
+                egui::Frame::new()
+                    .fill(background)
+                    .corner_radius(egui::CornerRadius::same(2))
+                    .inner_margin(egui::Margin::symmetric(5, 1))
+                    .show(value_ui, |ui| {
+                        ui.label(egui::RichText::new(value).color(foreground).strong());
+                    });
+            });
+        },
+    );
 }
 
 fn render_property_data(ui: &mut Ui, state: &mut FrameTableState, row: &FrameRow) {
@@ -3653,6 +3653,14 @@ mod tests {
         harness.get_by_label("数据长度");
         harness.get_by_label("DBC 信息");
         harness.get_by_label("ExampleMessage");
+        let frame_format_label = harness.get_by_label("帧格式").rect();
+        let frame_format_value = harness.get_by_label("标准帧").rect();
+        let timestamp_label = harness.get_by_label("时间戳").rect();
+        let message_name_value = harness.get_by_label("ExampleMessage").rect();
+        let panel_right = harness.get_by_label("关闭报文属性").rect().right();
+        assert_eq!(frame_format_label.left(), timestamp_label.left());
+        assert_eq!(frame_format_value.right(), message_name_value.right());
+        assert_eq!(frame_format_value.right(), panel_right - 12.0);
         harness.get_by_label("数据");
         harness.get_by_label("偏移");
         harness.get_by_label("Hex");
@@ -3663,6 +3671,52 @@ mod tests {
         harness.run();
 
         assert_eq!(state.borrow().selected_byte_index, Some(0));
+    }
+
+    #[test]
+    fn dragging_properties_panel_width_accumulates_frame_deltas() {
+        let log = FrameLog::default();
+        let session = SessionRuntime::default();
+        let state = Rc::new(RefCell::new(FrameTableState {
+            show_properties: true,
+            ..FrameTableState::default()
+        }));
+        let app_state = Rc::new(RefCell::new(AppState::default()));
+        let state_for_ui = Rc::clone(&state);
+        let app_state_for_ui = Rc::clone(&app_state);
+        let mut harness = Harness::builder()
+            .with_size([1000.0, 400.0])
+            .allow_missing_glyphs()
+            .with_accessibility_check(false)
+            .build_ui(|ui| {
+                render(
+                    ui,
+                    &mut state_for_ui.borrow_mut(),
+                    &mut app_state_for_ui.borrow_mut(),
+                    &log,
+                    &session,
+                    0,
+                    None,
+                );
+            });
+
+        let close_button = harness.get_by_label("关闭报文属性").rect();
+        let start = egui::pos2(close_button.right() + 1.0, 150.0);
+        let end = start + egui::vec2(60.0, 0.0);
+        harness.hover_at(start);
+        harness.run();
+        harness.drag_at(start);
+        harness.run();
+        harness.hover_at(end);
+        harness.run();
+        let expanded_width = state.borrow().property_panel_width.unwrap();
+        assert!(expanded_width > 280.0);
+
+        harness.hover_at(end);
+        harness.run();
+        assert_eq!(state.borrow().property_panel_width, Some(expanded_width));
+        harness.drop_at(end);
+        harness.run();
     }
 
     #[test]
