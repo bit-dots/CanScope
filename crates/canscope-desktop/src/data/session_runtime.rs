@@ -46,6 +46,9 @@ pub struct FrameLog {
     chunks: VecDeque<Arc<FrameLogChunk>>,
     first_offset: usize,
     len: usize,
+    received_count: u64,
+    transmitted_count: u64,
+    error_count: u64,
     next_sequence: u64,
     limit: usize,
 }
@@ -74,6 +77,9 @@ impl Default for FrameLog {
             chunks: VecDeque::new(),
             first_offset: 0,
             len: 0,
+            received_count: 0,
+            transmitted_count: 0,
+            error_count: 0,
             next_sequence: 0,
             limit: FRAME_LOG_LIMIT,
         }
@@ -87,6 +93,18 @@ struct FrameLogChunk {
 impl FrameLog {
     pub fn len(&self) -> usize {
         self.len
+    }
+
+    pub(crate) fn monitor_counts(&self) -> (u64, u64, u64) {
+        (
+            self.received_count,
+            self.transmitted_count,
+            self.error_count,
+        )
+    }
+
+    pub(crate) fn estimated_memory_bytes(&self) -> u64 {
+        (self.len as u64).saturating_mul(FRAME_LOG_BYTES_PER_ROW_ESTIMATE)
     }
 
     pub fn first_sequence(&self) -> u64 {
@@ -182,12 +200,16 @@ impl FrameLog {
         self.chunks.clear();
         self.first_offset = 0;
         self.len = 0;
+        self.received_count = 0;
+        self.transmitted_count = 0;
+        self.error_count = 0;
     }
 
     fn append_row(&mut self, row: FrameRow) {
         if self.len >= self.limit {
             self.evict_oldest();
         }
+        self.update_monitor_counts(row.frame.is_tx, row.frame.is_error, true);
 
         let sequence = self.next_sequence;
         if let Some(chunk) = self
@@ -207,6 +229,15 @@ impl FrameLog {
     }
 
     fn evict_oldest(&mut self) {
+        if let Some((_, row)) = self
+            .chunks
+            .front()
+            .and_then(|chunk| chunk.rows.get(self.first_offset))
+        {
+            let is_tx = row.frame.is_tx;
+            let is_error = row.frame.is_error;
+            self.update_monitor_counts(is_tx, is_error, false);
+        }
         self.first_offset += 1;
         self.len -= 1;
         if self
@@ -216,6 +247,24 @@ impl FrameLog {
         {
             self.chunks.pop_front();
             self.first_offset = 0;
+        }
+    }
+
+    fn update_monitor_counts(&mut self, is_tx: bool, is_error: bool, add: bool) {
+        let update = |count: &mut u64| {
+            if add {
+                *count = count.saturating_add(1);
+            } else {
+                *count = count.saturating_sub(1);
+            }
+        };
+        if is_tx {
+            update(&mut self.transmitted_count);
+        } else {
+            update(&mut self.received_count);
+        }
+        if is_error {
+            update(&mut self.error_count);
         }
     }
 
@@ -1043,6 +1092,23 @@ mod tests {
             time_origin: 0.0,
             start_time: None,
         }
+    }
+
+    #[test]
+    fn frame_log_monitor_counts_follow_eviction_and_clear() {
+        let mut log = FrameLog::default();
+        log.set_limit(2);
+        log.append_test_row(frame_log_row(0.0));
+        let mut transmitted = frame_log_row(1.0);
+        transmitted.frame.is_tx = true;
+        log.append_test_row(transmitted);
+        let mut error = frame_log_row(2.0);
+        error.frame.is_error = true;
+        log.append_test_row(error);
+
+        assert_eq!(log.monitor_counts(), (1, 1, 1));
+        log.clear_test_rows();
+        assert_eq!(log.monitor_counts(), (0, 0, 0));
     }
 
     #[test]
