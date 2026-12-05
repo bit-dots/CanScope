@@ -9,6 +9,9 @@ use egui_lucide::Lucide;
 use crate::theme;
 use crate::ui::components;
 
+const TEMPLATE_CARD_WIDTH: f32 = 220.0;
+const TEMPLATE_CARD_GAP: f32 = 12.0;
+
 #[derive(Default)]
 pub struct BackstageState {
     pub open: bool,
@@ -252,10 +255,13 @@ fn render_content(
                     NewProjectTemplate::BlankWorkspace,
                 ),
             ];
-            let columns =
-                (((ui.available_width() + 8.0) / 228.0).floor() as usize).clamp(1, templates.len());
+            let columns = (((ui.available_width() + TEMPLATE_CARD_GAP)
+                / (TEMPLATE_CARD_WIDTH + TEMPLATE_CARD_GAP))
+                .floor() as usize)
+                .clamp(1, templates.len());
             for row in templates.chunks(columns) {
                 ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = TEMPLATE_CARD_GAP;
                     for &(icon, title, description, template) in row {
                         template_card(ui, icon, title, description, template, actions);
                     }
@@ -426,7 +432,7 @@ fn template_card(
     template: NewProjectTemplate,
     actions: &mut Vec<BackstageAction>,
 ) {
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(220.0, 168.0), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(TEMPLATE_CARD_WIDTH, 168.0), Sense::hover());
     ui.painter().rect_filled(
         rect,
         6.0,
