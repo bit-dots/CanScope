@@ -1387,21 +1387,17 @@ pub fn render(
                                             let mark_response = ui
                                                 .add_sized(
                                                     Vec2::new(UTILITY_COLUMN_WIDTH, ROW_HEIGHT),
-                                                    egui::Button::image(
-                                                        crate::ui::components::icon_with_color(
-                                                            Lucide::Star,
-                                                            13.0,
-                                                            if marked || hovered {
-                                                                crate::theme::ACCENT
-                                                            } else {
-                                                                color_with_alpha(
-                                                                    crate::theme::TEXT_MUTED,
-                                                                    0.55,
-                                                                )
-                                                            },
-                                                        )
-                                                        .image(),
-                                                    )
+                                                    egui::Button::image(frame_mark_star_image(
+                                                        if marked || hovered {
+                                                            crate::theme::ACCENT
+                                                        } else {
+                                                            color_with_alpha(
+                                                                crate::theme::TEXT_MUTED,
+                                                                0.55,
+                                                            )
+                                                        },
+                                                        marked,
+                                                    ))
                                                     .frame(false)
                                                     .min_size(Vec2::ZERO),
                                                 )
@@ -1592,7 +1588,6 @@ pub fn render(
                                                 total,
                                             );
                                             state.selected_row = Some(row.clone());
-                                            state.show_properties = true;
                                             state.scroll_to_index = None;
                                         }
                                         if response.secondary_clicked() {
@@ -1873,6 +1868,37 @@ fn column_label(column: FrameColumn) -> &'static str {
         FrameColumn::Data => "数据",
         FrameColumn::Signals => "信号值",
     }
+}
+
+fn frame_mark_star_svg(color: egui::Color32, marked: bool) -> String {
+    let icon = crate::ui::components::icon_with_color(Lucide::Star, 13.0, color);
+    if marked {
+        let fill = format!("#{:02x}{:02x}{:02x}", color.r(), color.g(), color.b());
+        icon.svg()
+            .replacen("fill=\"none\"", &format!("fill=\"{fill}\""), 1)
+    } else {
+        icon.svg()
+    }
+}
+
+fn frame_mark_star_image(color: egui::Color32, marked: bool) -> egui::Image<'static> {
+    if !marked {
+        return crate::ui::components::icon_with_color(Lucide::Star, 13.0, color).image();
+    }
+
+    let svg = frame_mark_star_svg(color, true);
+    egui::Image::from_bytes(
+        format!(
+            "bytes://canscope/frame-table/star-filled-{:02x}{:02x}{:02x}.svg",
+            color.r(),
+            color.g(),
+            color.b()
+        ),
+        svg.into_bytes(),
+    )
+    .fit_to_exact_size(Vec2::splat(13.0))
+    .alt_text("star")
+    .show_loading_spinner(false)
 }
 
 fn render_statusbar(
@@ -3293,6 +3319,69 @@ mod tests {
         harness.get_by_label("取消标记").click();
         harness.run();
         assert!(!state.borrow().marked_indices.contains(&0));
+    }
+
+    #[test]
+    fn selecting_frame_does_not_open_properties_panel() {
+        let mut log = FrameLog::default();
+        log.append_test_row(frame(1.0, 0x100));
+        let session = SessionRuntime::default();
+        let state = Rc::new(RefCell::new(FrameTableState::default()));
+        let app_state = Rc::new(RefCell::new(AppState::default()));
+        let state_for_ui = Rc::clone(&state);
+        let app_state_for_ui = Rc::clone(&app_state);
+        let mut harness = Harness::builder()
+            .with_size([900.0, 300.0])
+            .allow_missing_glyphs()
+            .with_accessibility_check(false)
+            .build_ui(|ui| {
+                render(
+                    ui,
+                    &mut state_for_ui.borrow_mut(),
+                    &mut app_state_for_ui.borrow_mut(),
+                    &log,
+                    &session,
+                    0,
+                    None,
+                );
+            });
+
+        let row_position = egui::pos2(300.0, 80.0);
+        harness.event(egui::Event::PointerButton {
+            pos: row_position,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        });
+        harness.run();
+        harness.event(egui::Event::PointerButton {
+            pos: row_position,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        harness.run();
+
+        let state = state.borrow();
+        assert_eq!(state.selected_indices, BTreeSet::from([0]));
+        assert!(state.selected_row.is_some());
+        assert!(!state.show_properties);
+    }
+
+    #[test]
+    fn marked_row_star_uses_a_solid_fill() {
+        let color = crate::theme::ACCENT;
+        let unmarked_svg = frame_mark_star_svg(color, false);
+        let marked_svg = frame_mark_star_svg(color, true);
+        let fill = format!(
+            "fill=\"#{:02x}{:02x}{:02x}\"",
+            color.r(),
+            color.g(),
+            color.b()
+        );
+
+        assert!(unmarked_svg.contains("fill=\"none\""));
+        assert!(marked_svg.contains(&fill));
     }
 
     #[test]
