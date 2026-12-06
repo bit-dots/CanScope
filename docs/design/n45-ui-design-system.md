@@ -145,7 +145,7 @@ egui 的字体选择由 `FontId` 的 `FontFamily` 决定；“清理”只改变
 | `RibbonTabs` | 文件/项目/分析/…；默认/激活/hover/文件态 | 34px Tab 行；激活态 `bg-tertiary` + 2px `ACCENT` 底边；「文件」打开 Backstage |
 | `RibbonGroup` / `RibbonButton` | 分组标题 + 16px 图标按钮（可 active/disabled，带 tooltip） | 内容区 ≥86px；分组间分隔；横向溢出时可滚动（fade mask 可选） |
 | `Backstage` | 文件菜单覆盖层：返回栏/左侧导航/内容区 | 48px 顶栏、200px 左导航、32×48 内容内边距；新建模板卡片、打开/最近、保存/另存、关闭工程 |
-| `PanelTitleBar` | 普通/激活/关闭/最小化 | 与 legacy 面板标题一致；图标按钮 Lucide |
+| `PanelTitleBar` | 普通/激活/关闭/最小化/最大化/还原 | 与 legacy 面板标题一致；Lucide 图标；按钮命中区 22×22px，最大化/还原图形按 14px 光学校正 |
 | `TableHeader` / `TableRow` / `TableCell` | hover/selected/alternate/expanded | 表头 2px 底边；行 28px；hover bg-tertiary；选中 accent 8% tint |
 | `Badge` | CAN/FD/BRS/RX/TX/Error/Success | 10px Mono/Sans、圆角 3、状态色前景/浅背景 |
 | `Dialog` | 模态/非模态 | 遮罩、标题栏、底部按钮区、内容独立滚动、Esc/遮罩关闭 |
@@ -235,7 +235,7 @@ egui-lucide = "0.2.0"                                    # 依赖 egui ^0.37
     - **标定/诊断/仿真/采集/视图/工具/帮助**：与 legacy 一致，全部显示「功能开发中」占位；**「工具」保持占位，不接设置**（2026-12-04 决策；设置入口仍在启动页/状态栏）。
   - 分组标题 11/600 + 16px Lucide 图标按钮；分组间 1px 分隔；横向溢出滚动（fade mask 可选）；按钮 active/disabled/tooltip。
 - **Backstage（文件 Tab）**：全窗口覆盖层；48px 顶栏（← 返回、CanScope 标题）、200px 左导航（新建/打开/保存/另存为/关闭工程，关闭为危险色）、内容区 32×48 内边距；新建模板卡片（CAN 分析 / DBC 信号分析 / 空白工作区，图标+标题+描述）；打开（浏览文件 + 最近工程列表/右键移除/清空）；保存/另存为；关闭工程确认。
-- 其余：曲线面板内信号栏（240~400、行 44px；仅曲线面板打开时显示）、中央浮动面板工作区、底部状态栏 24px；面板标题栏（Lucide 图标、标题、关闭/最小化）；空工作区提示。信号栏按 legacy 放在曲线面板内容区，而非工作区常驻侧栏。**状态栏按 legacy 提供设置入口**（当前 native 放在 Ribbon「工具」组，U3 迁出）；状态栏高度由 28 调整为 24。
+- 其余：曲线面板内信号栏（240~400、行 44px；仅曲线面板打开时显示）、中央浮动面板工作区、底部状态栏 24px；面板标题栏（Lucide 图标、标题、最小化、最大化/还原、关闭）；空工作区提示。信号栏按 legacy 放在曲线面板内容区，而非工作区常驻侧栏。**状态栏按 legacy 提供设置入口**（当前 native 放在 Ribbon「工具」组，U3 迁出）；状态栏高度由 28 调整为 24。
 - Tab/Backstage 状态由 desktop 的 `RibbonState` 持有（`active_tab`、`backstage_open`）；是否需要跨会话持久化按 legacy 保持不持久化。
 - 验收：未打开工程仅「文件」；打开工程显示全部 Tab 且默认「分析」；Tab 切换/禁用态/tooltip；Backstage 新建/打开/保存/关闭/最近工程；与 legacy 截图并排一致；100/150/200% DPI。
 
