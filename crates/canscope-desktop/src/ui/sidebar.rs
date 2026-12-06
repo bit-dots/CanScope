@@ -855,19 +855,15 @@ fn signal_picker_tree_row(
                 + 8.0
         })
         .unwrap_or_default();
-    let text_rect = egui::Rect::from_min_max(
-        egui::pos2(x, rect.top()),
-        egui::pos2((rect.right() - 8.0 - detail_width).max(x), rect.bottom()),
-    );
-    let text_response = ui.put(
-        text_rect,
-        egui::Label::new(
-            egui::RichText::new(label.clone())
-                .font(font)
-                .color(text_color),
-        )
-        .truncate()
-        .halign(egui::Align::Min),
+    let text_width = (rect.right() - 8.0 - detail_width - x).max(0.0);
+    let display_label =
+        truncate_signal_picker_label(ui, &label, font.clone(), text_color, text_width);
+    ui.painter().text(
+        egui::pos2(x, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        &display_label,
+        font,
+        text_color,
     );
     if let Some(detail) = detail {
         ui.painter().text(
@@ -878,9 +874,49 @@ fn signal_picker_tree_row(
             TEXT_SECONDARY,
         );
     }
-    let response = response.union(text_response);
+    let response = if display_label != label {
+        response.on_hover_text(label.clone())
+    } else {
+        response
+    };
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, !disabled, &label));
     response
+}
+
+fn truncate_signal_picker_label(
+    ui: &Ui,
+    label: &str,
+    font: egui::FontId,
+    color: egui::Color32,
+    max_width: f32,
+) -> String {
+    let painter = ui.painter();
+    if painter
+        .layout_no_wrap(label.to_owned(), font.clone(), color)
+        .size()
+        .x
+        <= max_width
+    {
+        return label.to_owned();
+    }
+
+    let mut end = label.len();
+    loop {
+        let candidate = format!("{}…", &label[..end]);
+        if painter
+            .layout_no_wrap(candidate.clone(), font.clone(), color)
+            .size()
+            .x
+            <= max_width
+            || end == 0
+        {
+            return candidate;
+        }
+        end = label[..end]
+            .char_indices()
+            .last()
+            .map_or(0, |(index, _)| index);
+    }
 }
 
 fn render_signal_search(ui: &mut Ui, search: &mut String) {
@@ -1367,6 +1403,29 @@ mod tests {
         assert!(signal_group_matches_query(&groups[0], "engine"));
         assert_eq!(visible_signal_indices(&groups[0], "engine"), [0, 1]);
         assert_eq!(visible_signal_indices(&groups[0], "speed"), [0]);
+    }
+
+    #[test]
+    fn signal_picker_long_labels_truncate_with_unicode_intact() {
+        let mut harness = Harness::builder().allow_missing_glyphs().build_ui(|ui| {
+            let font = sans_font(11.0, 400);
+            let label = truncate_signal_picker_label(
+                ui,
+                "XY-A国内车_Matrix_BodyCAN",
+                font.clone(),
+                TEXT_PRIMARY,
+                80.0,
+            );
+            assert!(label.ends_with('…'));
+            assert!(
+                ui.painter()
+                    .layout_no_wrap(label, font, TEXT_PRIMARY)
+                    .size()
+                    .x
+                    <= 80.0
+            );
+        });
+        harness.run();
     }
 
     #[test]
