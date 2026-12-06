@@ -463,6 +463,7 @@ impl App for CanScopeApp {
                 latest,
                 time_format,
                 &self.chart_client,
+                &self.session.playlist_entries(),
             ));
             events.extend(ui::workspace::render(
                 root,
@@ -1832,7 +1833,7 @@ mod tests {
         assert_eq!(view.lanes, canscope_app_core::LaneMode::Split);
         assert_eq!(
             view.time_format,
-            canscope_app_core::TimeFormat::RelativeMmSs
+            canscope_app_core::TimeFormat::RelativeDays
         );
         assert!(!view.grid_enabled);
         assert!(view.sample_markers);
@@ -1843,6 +1844,22 @@ mod tests {
         let mut restored = ChartViewJson::default();
         restored.update_from_state(&view);
         assert_eq!(restored, settings);
+    }
+
+    #[test]
+    fn chart_view_json_restores_absolute_time_format() {
+        let settings = ChartViewJson {
+            time_format: "absolute".into(),
+            ..ChartViewJson::default()
+        };
+        let mut view = canscope_app_core::ChartViewState::default();
+
+        settings.apply_to_state(&mut view);
+        assert_eq!(view.time_format, canscope_app_core::TimeFormat::Absolute);
+
+        let mut restored = ChartViewJson::default();
+        restored.update_from_state(&view);
+        assert_eq!(restored.time_format, "absolute");
     }
 
     #[test]
