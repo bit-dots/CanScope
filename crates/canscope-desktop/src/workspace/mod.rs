@@ -8,7 +8,7 @@ use crate::ui::frame_table::FrameTableState;
 use crate::ui::playback::PlaybackPanelState;
 use crate::ui::resource::ResourcePanelState;
 use crate::ui::sidebar::SidebarState;
-use canscope_app_core::{AppState, ChartSignalRef, Event, PanelKind, PanelRect};
+use canscope_app_core::{AppState, ChartSignalRef, Event, PanelKind, PanelRect, SnapState};
 use egui::{Align2, Area, Id, Pos2, Sense, Ui};
 use egui_lucide::Lucide;
 
@@ -218,9 +218,52 @@ pub fn render(
                         }
                         close_response.on_hover_text("关闭面板");
 
+                        let maximized = panel.snap == SnapState::Maximized;
+                        let maximize_id = Id::unique(("maximize", panel_id.0));
+                        let maximize_rect = egui::Rect::from_center_size(
+                            title_bar.rect.right_center() - egui::vec2(42.0, 0.0),
+                            egui::vec2(22.0, 22.0),
+                        );
+                        let maximize_response =
+                            ui.interact(maximize_rect, maximize_id, Sense::click());
+                        if maximize_response.hovered() {
+                            ui.painter().rect_filled(maximize_rect, 3.0, BG_TERTIARY);
+                        }
+                        if maximize_response.has_focus() {
+                            ui.painter().rect_stroke(
+                                maximize_rect.expand(1.0),
+                                3.0,
+                                egui::Stroke::new(2.0, crate::theme::FOCUS_RING),
+                                egui::StrokeKind::Inside,
+                            );
+                        }
+                        ui.put(
+                            maximize_rect,
+                            components::icon(
+                                if maximized {
+                                    Lucide::Copy
+                                } else {
+                                    Lucide::Square
+                                },
+                                16.0,
+                            ),
+                        );
+                        let maximize_label = if maximized {
+                            "还原面板"
+                        } else {
+                            "最大化面板"
+                        };
+                        maximize_response.widget_info(|| {
+                            egui::WidgetInfo::labeled(egui::Role::Button, true, maximize_label)
+                        });
+                        if maximize_response.clicked() {
+                            toggle_maximized(state, panel_id, workspace_rect);
+                        }
+                        maximize_response.on_hover_text(maximize_label);
+
                         let minimize_id = Id::unique(("minimize", panel_id.0));
                         let minimize_rect = egui::Rect::from_center_size(
-                            title_bar.rect.right_center() - egui::vec2(42.0, 0.0),
+                            title_bar.rect.right_center() - egui::vec2(66.0, 0.0),
                             egui::vec2(22.0, 22.0),
                         );
                         let minimize_response =
@@ -634,5 +677,22 @@ mod tests {
             assert_eq!(workspace.height, bounds.height() - 88.0);
         });
         harness.run();
+    }
+
+    #[test]
+    fn maximize_action_restores_the_original_panel_rect() {
+        let mut state = AppState::default();
+        state.apply(canscope_app_core::Command::OpenPanel(PanelKind::Chart));
+        let panel_id = state.panels[0].id;
+        let original_rect = state.panels[0].rect;
+        let workspace = PanelRect::new(0.0, 0.0, 1200.0, 800.0);
+
+        toggle_maximized(&mut state, panel_id, workspace);
+        assert_eq!(state.panels[0].snap, SnapState::Maximized);
+        assert_eq!(state.panels[0].rect, workspace);
+
+        toggle_maximized(&mut state, panel_id, workspace);
+        assert_eq!(state.panels[0].snap, SnapState::Floating);
+        assert_eq!(state.panels[0].rect, original_rect);
     }
 }
