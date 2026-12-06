@@ -7,6 +7,44 @@ use crate::theme::{BORDER, TEXT_MUTED, mono_font};
 pub const Y_AXIS_WIDTH: f32 = 56.0;
 pub const LANE_GAP: f32 = 6.0;
 pub const MIN_LANE_HEIGHT: f32 = 48.0;
+const X_AXIS_MIN_LABEL_SPACE: f32 = 70.0;
+const X_AXIS_TICK_INCREMENTS: &[f64] = &[
+    0.001,
+    0.002,
+    0.005,
+    0.01,
+    0.02,
+    0.05,
+    0.1,
+    0.2,
+    0.5,
+    1.0,
+    2.0,
+    5.0,
+    10.0,
+    15.0,
+    30.0,
+    60.0,
+    120.0,
+    300.0,
+    600.0,
+    900.0,
+    1_800.0,
+    3_600.0,
+    7_200.0,
+    10_800.0,
+    21_600.0,
+    43_200.0,
+    86_400.0,
+    172_800.0,
+    432_000.0,
+    604_800.0,
+    1_209_600.0,
+    2_592_000.0,
+    7_776_000.0,
+    15_552_000.0,
+    31_536_000.0,
+];
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct LaneRect {
@@ -141,24 +179,145 @@ pub fn draw_x_grid(
     time_format: TimeFormat,
     grid_enabled: bool,
 ) {
+    let range_secs = (x_range.0 / 1000.0, x_range.1 / 1000.0);
+    let painter = ui.painter();
+    let font = mono_font(10.0, 400);
+    let ticks = x_axis_ticks(range_secs, plot.width(), time_format, &|label| {
+        painter
+            .layout_no_wrap(label.to_owned(), font.clone(), TEXT_MUTED)
+            .size()
+            .x
+    });
     let grid = egui::Stroke::new(1.0, BORDER.gamma_multiply(0.55));
-    for index in 0..=5 {
-        let fraction = index as f32 / 5.0;
-        let x = plot.left() + plot.width() * fraction;
+    let mut previous_label_right = plot.left();
+    for tick in ticks {
+        let x = map_x(tick.seconds, range_secs, plot.left(), plot.width());
         if grid_enabled {
-            ui.painter().line_segment(
+            painter.line_segment(
                 [egui::pos2(x, plot.top()), egui::pos2(x, plot.bottom())],
                 grid,
             );
         }
-        let seconds = x_range.0 + (x_range.1 - x_range.0) * fraction as f64;
-        ui.painter().text(
-            egui::pos2(x, plot.bottom() + 4.0),
-            Align2::CENTER_TOP,
-            format_axis_tick(seconds / 1000.0, time_format, None),
-            mono_font(10.0, 400),
-            TEXT_MUTED,
-        );
+        let label_left = x - tick.label_width / 2.0;
+        let label_right = x + tick.label_width / 2.0;
+        if label_left >= previous_label_right + 12.0 && label_right <= plot.right() {
+            painter.text(
+                egui::pos2(x, plot.bottom() + 4.0),
+                Align2::CENTER_TOP,
+                tick.label,
+                font.clone(),
+                TEXT_MUTED,
+            );
+            previous_label_right = label_right;
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct XAxisTick {
+    seconds: f64,
+    label: String,
+    label_width: f32,
+}
+
+fn x_axis_ticks(
+    range: (f64, f64),
+    axis_width: f32,
+    time_format: TimeFormat,
+    measure_label: &impl Fn(&str) -> f32,
+) -> Vec<XAxisTick> {
+    let span = range.1 - range.0;
+    if !range.0.is_finite()
+        || !range.1.is_finite()
+        || !span.is_finite()
+        || span <= 0.0
+        || !axis_width.is_finite()
+        || axis_width <= 0.0
+    {
+        return Vec::new();
+    }
+
+    let Some(max_step_index) = X_AXIS_TICK_INCREMENTS
+        .iter()
+        .rposition(|step| *step <= span)
+    else {
+        return Vec::new();
+    };
+    let target_step = span * X_AXIS_MIN_LABEL_SPACE as f64 / axis_width as f64;
+    let preferred_step_index = X_AXIS_TICK_INCREMENTS
+        .iter()
+        .position(|step| *step >= target_step)
+        .unwrap_or(max_step_index)
+        .min(max_step_index);
+
+    for step in &X_AXIS_TICK_INCREMENTS[preferred_step_index..=max_step_index] {
+        let ticks = make_x_axis_ticks(range, *step, time_format, measure_label);
+        if ticks.is_empty() {
+            continue;
+        }
+        let widest_label = ticks
+            .iter()
+            .map(|tick| tick.label_width)
+            .fold(0.0_f32, f32::max);
+        let tick_spacing = (*step / span) as f32 * axis_width;
+        if tick_spacing >= X_AXIS_MIN_LABEL_SPACE.max(widest_label + 12.0) {
+            return ticks;
+        }
+    }
+
+    let step = X_AXIS_TICK_INCREMENTS[max_step_index];
+    make_x_axis_ticks(range, step, time_format, measure_label)
+}
+
+fn make_x_axis_ticks(
+    range: (f64, f64),
+    step: f64,
+    time_format: TimeFormat,
+    measure_label: &impl Fn(&str) -> f32,
+) -> Vec<XAxisTick> {
+    let first_index = (range.0 / step - 1e-10).ceil();
+    let last_index = (range.1 / step + 1e-10).floor();
+    if last_index < first_index {
+        return Vec::new();
+    }
+    let precision = x_axis_tick_precision(step);
+    let scale = 10_f64.powi(precision as i32);
+    let tick_count = ((last_index - first_index + 1.0).min(256.0)) as usize;
+    (0..tick_count)
+        .map(|index| {
+            let seconds = ((first_index + index as f64) * step * scale).round() / scale;
+            let label = format_x_axis_tick(seconds, time_format, step);
+            let label_width = measure_label(&label);
+            XAxisTick {
+                seconds,
+                label,
+                label_width,
+            }
+        })
+        .collect()
+}
+
+fn x_axis_tick_precision(step: f64) -> usize {
+    step.to_string()
+        .split_once('.')
+        .map_or(0, |(_, fractional)| fractional.trim_end_matches('0').len())
+}
+
+fn format_x_axis_tick(seconds: f64, time_format: TimeFormat, step: f64) -> String {
+    if step >= 0.01 {
+        return format_axis_tick(seconds, time_format, None);
+    }
+
+    match time_format {
+        TimeFormat::RelativeSecs => format!("{seconds:.3}s"),
+        TimeFormat::RelativeMmSs => {
+            let total_millis = (seconds * 1000.0).round() as u64;
+            let minutes = total_millis / 60_000;
+            let whole_seconds = total_millis / 1000 % 60;
+            let millis = total_millis % 1000;
+            format!("{minutes:02}:{whole_seconds:02}.{millis:03}")
+        }
+        TimeFormat::Clock => format_axis_tick(seconds, time_format, None),
     }
 }
 
@@ -287,6 +446,64 @@ mod tests {
     fn x_mapping_covers_plot_edges() {
         assert_eq!(map_x(10.0, (10.0, 20.0), 50.0, 500.0), 50.0);
         assert_eq!(map_x(20.0, (10.0, 20.0), 50.0, 500.0), 550.0);
+    }
+
+    #[test]
+    fn x_axis_ticks_adapt_to_range_and_width_and_stay_aligned() {
+        let measure = |label: &str| label.len() as f32 * 6.0;
+        let narrow = x_axis_ticks((1.0, 11.0), 250.0, TimeFormat::RelativeSecs, &measure);
+        let wide = x_axis_ticks((1.0, 11.0), 1000.0, TimeFormat::RelativeSecs, &measure);
+
+        assert_eq!(
+            narrow.iter().map(|tick| tick.seconds).collect::<Vec<_>>(),
+            vec![5.0, 10.0]
+        );
+        assert_eq!(
+            wide.iter().map(|tick| tick.seconds).collect::<Vec<_>>(),
+            vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 11.0]
+        );
+    }
+
+    #[test]
+    fn x_axis_ticks_adjust_interval_for_long_labels_and_subsecond_precision() {
+        let measure = |label: &str| label.len() as f32 * 6.0;
+        let clock = x_axis_ticks((0.0, 60.0), 300.0, TimeFormat::Clock, &measure);
+        let milliseconds = x_axis_ticks((0.001, 0.01), 700.0, TimeFormat::RelativeMmSs, &measure);
+        let relative_seconds =
+            x_axis_ticks((0.001, 0.01), 700.0, TimeFormat::RelativeSecs, &measure);
+
+        assert_eq!(
+            clock.iter().map(|tick| tick.seconds).collect::<Vec<_>>(),
+            vec![0.0, 30.0, 60.0]
+        );
+        assert_eq!(
+            milliseconds
+                .iter()
+                .map(|tick| tick.label.as_str())
+                .collect::<Vec<_>>(),
+            vec![
+                "00:00.001",
+                "00:00.002",
+                "00:00.003",
+                "00:00.004",
+                "00:00.005",
+                "00:00.006",
+                "00:00.007",
+                "00:00.008",
+                "00:00.009",
+                "00:00.010",
+            ]
+        );
+        assert_eq!(
+            relative_seconds
+                .iter()
+                .map(|tick| tick.label.as_str())
+                .collect::<Vec<_>>(),
+            vec![
+                "0.001s", "0.002s", "0.003s", "0.004s", "0.005s", "0.006s", "0.007s", "0.008s",
+                "0.009s", "0.010s"
+            ]
+        );
     }
 
     #[test]
