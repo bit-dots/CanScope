@@ -318,48 +318,103 @@ pub fn render(
                         match panel.kind {
                             PanelKind::Chart => {
                                 let content = ui.available_rect_before_wrap();
-                                if state.ui.sidebar_visible {
-                                    ui.horizontal(|ui| {
-                                        let item_spacing = ui.spacing().item_spacing.x;
-                                        ui.spacing_mut().item_spacing.x = 0.0;
-                                        ui.allocate_ui_with_layout(
-                                            egui::vec2(state.ui.sidebar_width, content.height()),
-                                            egui::Layout::top_down(egui::Align::Min),
-                                            |sidebar_ui| {
-                                                sidebar_ui.spacing_mut().item_spacing.x =
-                                                    item_spacing;
-                                                events.extend(crate::ui::sidebar::render(
-                                                    sidebar_ui,
+                                let toolbar_height = 40.0;
+                                let statusbar_height = 24.0;
+                                let toolbar_rect = egui::Rect::from_min_size(
+                                    content.min,
+                                    egui::vec2(content.width(), toolbar_height),
+                                );
+                                ui.scope_builder(
+                                    egui::UiBuilder::new().max_rect(toolbar_rect),
+                                    |toolbar_ui| {
+                                        crate::chart::render_toolbar(
+                                            toolbar_ui,
+                                            toolbar_rect,
+                                            state,
+                                            panel_id,
+                                            latest,
+                                        );
+                                    },
+                                );
+
+                                let body_rect = egui::Rect::from_min_max(
+                                    egui::pos2(content.left(), toolbar_rect.bottom()),
+                                    egui::pos2(
+                                        content.right(),
+                                        content.bottom() - statusbar_height,
+                                    ),
+                                );
+                                ui.scope_builder(
+                                    egui::UiBuilder::new().max_rect(body_rect),
+                                    |body_ui| {
+                                        if state.ui.sidebar_visible {
+                                            body_ui.horizontal(|body_ui| {
+                                                let item_spacing = body_ui.spacing().item_spacing.x;
+                                                body_ui.spacing_mut().item_spacing.x = 0.0;
+                                                body_ui.allocate_ui_with_layout(
+                                                    egui::vec2(
+                                                        state.ui.sidebar_width,
+                                                        body_rect.height(),
+                                                    ),
+                                                    egui::Layout::top_down(egui::Align::Min),
+                                                    |sidebar_ui| {
+                                                        sidebar_ui.spacing_mut().item_spacing.x =
+                                                            item_spacing;
+                                                        events.extend(crate::ui::sidebar::render(
+                                                            sidebar_ui,
+                                                            state,
+                                                            sidebar_state,
+                                                            signals,
+                                                            available_signal_groups,
+                                                            chart_client,
+                                                            latest,
+                                                        ));
+                                                    },
+                                                );
+                                                body_ui.spacing_mut().item_spacing.x = item_spacing;
+                                                let chart_content =
+                                                    body_ui.available_rect_before_wrap();
+                                                crate::chart::render_plot(
+                                                    body_ui,
+                                                    chart_content,
                                                     state,
-                                                    sidebar_state,
-                                                    signals,
-                                                    available_signal_groups,
                                                     chart_client,
                                                     latest,
-                                                ));
-                                            },
-                                        );
-                                        ui.spacing_mut().item_spacing.x = item_spacing;
-                                        let chart_content = ui.available_rect_before_wrap();
-                                        crate::chart::render(
-                                            ui,
-                                            chart_content,
+                                                    target_format,
+                                                    panel_id,
+                                                );
+                                            });
+                                        } else {
+                                            crate::chart::render_plot(
+                                                body_ui,
+                                                body_rect,
+                                                state,
+                                                chart_client,
+                                                latest,
+                                                target_format,
+                                                panel_id,
+                                            );
+                                        }
+                                    },
+                                );
+
+                                let statusbar_rect = egui::Rect::from_min_size(
+                                    egui::pos2(content.left(), content.bottom() - statusbar_height),
+                                    egui::vec2(content.width(), statusbar_height),
+                                );
+                                ui.scope_builder(
+                                    egui::UiBuilder::new().max_rect(statusbar_rect),
+                                    |statusbar_ui| {
+                                        crate::chart::render_statusbar(
+                                            statusbar_ui,
+                                            statusbar_rect,
                                             state,
                                             chart_client,
                                             latest,
-                                            target_format,
                                         );
-                                    });
-                                } else {
-                                    crate::chart::render(
-                                        ui,
-                                        content,
-                                        state,
-                                        chart_client,
-                                        latest,
-                                        target_format,
-                                    );
-                                }
+                                    },
+                                );
+                                ui.advance_cursor_after_rect(content);
                             }
                             PanelKind::FrameMonitor => {
                                 events.extend(crate::ui::frame_table::render(

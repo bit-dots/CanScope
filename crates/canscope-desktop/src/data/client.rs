@@ -212,6 +212,10 @@ impl ChartDataClient {
         self.store.read().session_info()
     }
 
+    pub fn sample_count(&self, keys: &[SeriesKey]) -> u64 {
+        self.store.read().sample_count(keys)
+    }
+
     pub fn read_at(&self, key: &SeriesKey, time_secs: f64) -> Option<Sample> {
         self.store
             .read()
@@ -525,6 +529,15 @@ mod tests {
     fn client() -> (ChartDataClient, SeriesKey) {
         let (client, mut keys) = client_with_count(1);
         (client, keys.pop().unwrap())
+    }
+
+    #[test]
+    fn sample_count_sums_only_requested_series() {
+        let (client, keys) = client_with_count(2);
+
+        assert_eq!(client.sample_count(&keys[..1]), 1);
+        assert_eq!(client.sample_count(&keys), 2);
+        assert_eq!(client.sample_count(&[]), 0);
     }
 
     #[test]

@@ -1,7 +1,9 @@
 use std::collections::BTreeSet;
 
 use crate::data::client::{ChartDataClient, SignalSummary};
-use crate::theme::{ERROR, TEXT_SECONDARY, signal_color};
+use crate::theme::{
+    ACCENT, BG_SECONDARY, BG_TERTIARY, BORDER, ERROR, TEXT_PRIMARY, TEXT_SECONDARY, signal_color,
+};
 use crate::ui::components;
 use canscope_app_core::{AppState, ChartSignalRef, Command, DbcSignalGroup, Event, PanelKind};
 use egui::Ui;
@@ -120,68 +122,187 @@ pub fn render(
                         .chart
                         .as_ref()
                         .is_some_and(|chart| chart.visible.contains(&signal.key));
-                    let mut checked = visible;
-                    ui.horizontal(|ui| {
-                        let color = signal_color(signal.color);
-                        let dot_size = egui::vec2(8.0, 8.0);
-                        let (dot_rect, _) = ui.allocate_exact_size(dot_size, egui::Sense::hover());
-                        ui.painter().circle_filled(dot_rect.center(), 3.5, color);
-                        let response = ui.checkbox(&mut checked, &signal.name);
-                        if response.changed() {
-                            state.apply(Command::ToggleSignalVisible(signal.key.clone()));
-                        }
-                        if ui.add_enabled(index > 0, egui::Button::new("上")).clicked() {
-                            let mut reordered = signals.to_vec();
-                            reordered.swap(index, index - 1);
-                            next_signals = Some(reordered);
-                        }
-                        if ui
-                            .add_enabled(index + 1 < signals.len(), egui::Button::new("下"))
+                    let selected = state
+                        .chart
+                        .as_ref()
+                        .is_some_and(|chart| chart.view.primary_signal.as_ref() == Some(&signal.key));
+                    let (row_rect, _) = ui.allocate_exact_size(
+                        egui::vec2(ui.available_width(), 44.0),
+                        egui::Sense::hover(),
+                    );
+                    let row_response = ui.interact(
+                        row_rect,
+                        ui.make_persistent_id(("chart-signal-row", &signal.key)),
+                        egui::Sense::click(),
+                    );
+                    let row_fill = if selected || row_response.hovered() {
+                        BG_TERTIARY
+                    } else {
+                        BG_SECONDARY
+                    };
+                    ui.painter().rect_filled(row_rect, 0.0, row_fill);
+                    ui.painter().line_segment(
+                        [row_rect.left_bottom(), row_rect.right_bottom()],
+                        egui::Stroke::new(1.0, BORDER),
+                    );
+                    if selected {
+                        ui.painter().line_segment(
+                            [
+                                row_rect.left_top() + egui::vec2(1.0, 3.0),
+                                row_rect.left_bottom() - egui::vec2(1.0, 3.0),
+                            ],
+                            egui::Stroke::new(2.0, ACCENT),
+                        );
+                    }
+                    if row_response.clicked()
+                        && let Some(panel_id) = state
+                            .panels
+                            .iter()
+                            .find(|panel| panel.kind == PanelKind::Chart)
+                            .map(|panel| panel.id)
+                    {
+                        state.apply(Command::SetPrimarySignal {
+                            panel: panel_id,
+                            key: signal.key.clone(),
+                        });
+                    }
+
+                    let inner = row_rect.shrink2(egui::vec2(8.0, 1.0));
+                    let main_rect = egui::Rect::from_min_size(
+                        inner.min,
+                        egui::vec2(inner.width(), 28.0),
+                    );
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(main_rect), |row_ui| {
+                        row_ui.spacing_mut().item_spacing.x = 2.0;
+                        row_ui.horizontal(|row_ui| {
+                            let color = signal_color(signal.color);
+                            let (dot_rect, _) = row_ui.allocate_exact_size(
+                                egui::vec2(8.0, 8.0),
+                                egui::Sense::hover(),
+                            );
+                            row_ui.painter().circle_filled(dot_rect.center(), 3.5, color);
+                            let label_width = (row_ui.available_width() - 124.0).max(40.0);
+                            row_ui.add_sized(
+                                egui::vec2(label_width, 24.0),
+                                egui::Label::new(
+                                    egui::RichText::new(&signal.name).color(if selected {
+                                        TEXT_PRIMARY
+                                    } else {
+                                        TEXT_SECONDARY
+                                    }),
+                                )
+                                .truncate(),
+                            );
+                            if components::icon_button(
+                                row_ui,
+                                Lucide::Eye,
+                                14.0,
+                                if visible { "隐藏信号" } else { "显示信号" },
+                                true,
+                            )
                             .clicked()
-                        {
-                            let mut reordered = signals.to_vec();
-                            reordered.swap(index, index + 1);
-                            next_signals = Some(reordered);
-                        }
-                        if ui.small_button("移除").clicked() {
-                            let mut remaining = signals.to_vec();
-                            remaining.remove(index);
-                            next_signals = Some(remaining);
-                        }
-                    });
-                    ui.horizontal(|ui| {
-                        ui.small(format!(
-                            "CAN {} · 0x{:X}",
-                            signal.key.bus_id + 1,
-                            signal.key.can_id
-                        ));
-                        if let Some(Ok(summaries)) = summaries {
-                            if let Some(summary) = summaries.get(index - row_start) {
-                                let value_label = summary
-                                    .value
-                                    .map_or_else(|| "无".to_owned(), |value| format!("{value}"));
-                                let value_kind = if state
-                                    .chart
-                                    .as_ref()
-                                    .is_some_and(|chart| chart.view.cursor.is_some())
-                                {
-                                    "游标"
-                                } else {
-                                    "当前"
-                                };
-                                let bounds_label = match (summary.min, summary.max) {
-                                    (Some(min), Some(max)) => {
-                                        format!("视窗 min {min} · max {max}")
-                                    }
-                                    _ => "视窗范围无".to_owned(),
-                                };
-                                ui.small(format!(
-                                    "{value_kind} {value_label} {} · {bounds_label}",
-                                    signal.unit
-                                ));
-                                ui.small("自加入起采集");
+                            {
+                                state.apply(Command::ToggleSignalVisible(signal.key.clone()));
                             }
-                        }
+                            if components::icon_button(
+                                row_ui,
+                                Lucide::ChevronUp,
+                                14.0,
+                                "上移信号",
+                                index > 0,
+                            )
+                            .clicked()
+                            {
+                                let mut reordered = signals.to_vec();
+                                reordered.swap(index, index - 1);
+                                next_signals = Some(reordered);
+                            }
+                            if components::icon_button(
+                                row_ui,
+                                Lucide::ChevronDown,
+                                14.0,
+                                "下移信号",
+                                index + 1 < signals.len(),
+                            )
+                            .clicked()
+                            {
+                                let mut reordered = signals.to_vec();
+                                reordered.swap(index, index + 1);
+                                next_signals = Some(reordered);
+                            }
+                            if components::icon_button(
+                                row_ui,
+                                Lucide::Trash,
+                                14.0,
+                                "移除信号",
+                                true,
+                            )
+                            .clicked()
+                            {
+                                let mut remaining = signals.to_vec();
+                                remaining.remove(index);
+                                next_signals = Some(remaining);
+                            }
+                        });
+                    });
+
+                    let detail_rect = egui::Rect::from_min_size(
+                        egui::pos2(inner.left(), inner.top() + 28.0),
+                        egui::vec2(inner.width(), 14.0),
+                    );
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(detail_rect), |row_ui| {
+                        row_ui.horizontal(|row_ui| {
+                            row_ui.spacing_mut().item_spacing.x = 8.0;
+                            row_ui.label(
+                                egui::RichText::new(format!(
+                                    "CAN {} · 0x{:X}",
+                                    signal.key.bus_id + 1,
+                                    signal.key.can_id
+                                ))
+                                .size(10.0)
+                                .color(TEXT_SECONDARY),
+                            );
+                            let detail = summaries
+                                .and_then(|result| result.as_ref().ok())
+                                .and_then(|summaries| summaries.get(index - row_start))
+                                .map(|summary| {
+                                    let value_label = summary.value.map_or_else(
+                                        || "无".to_owned(),
+                                        |value| format!("{value}"),
+                                    );
+                                    let value_kind = if state
+                                        .chart
+                                        .as_ref()
+                                        .is_some_and(|chart| chart.view.cursor.is_some())
+                                    {
+                                        "游标"
+                                    } else {
+                                        "当前"
+                                    };
+                                    let bounds_label = match (summary.min, summary.max) {
+                                        (Some(min), Some(max)) => {
+                                            format!("min {min} · max {max}")
+                                        }
+                                        _ => "视窗范围无".to_owned(),
+                                    };
+                                    format!(
+                                        "{value_kind} {value_label} {} · {bounds_label} · 自加入起采集",
+                                        signal.unit
+                                    )
+                                })
+                                .unwrap_or_else(|| "等待数据".to_owned());
+                            row_ui
+                                .add_sized(
+                                    egui::vec2(row_ui.available_width(), 14.0),
+                                    egui::Label::new(
+                                        egui::RichText::new(&detail)
+                                            .size(10.0)
+                                            .color(TEXT_SECONDARY),
+                                    )
+                                    .truncate(),
+                                )
+                                .on_hover_text(detail);
+                        });
                     });
                 }
                 if let Some(Err(error)) = summaries {
