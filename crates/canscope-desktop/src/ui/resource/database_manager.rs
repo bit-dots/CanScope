@@ -2,7 +2,10 @@ use super::*;
 use canscope_dbc::DbcMessage;
 use egui::{Align, Align2, Layout, RichText, Sense, Ui, UiBuilder, Vec2};
 use egui_lucide::Lucide;
-use std::{collections::HashMap, path::PathBuf};
+use std::{
+    collections::{BTreeMap, HashMap},
+    path::PathBuf,
+};
 
 pub(super) fn render(
     ui: &mut Ui,
@@ -12,6 +15,7 @@ pub(super) fn render(
     bindings: &[ChannelBinding],
     conflict: DbcConflictPolicy,
     resource_messages: &HashMap<PathBuf, &[DbcMessage]>,
+    resource_nodes: &HashMap<PathBuf, &[String]>,
     error: Option<&str>,
     dialog_size: Vec2,
     close_dialog: &mut bool,
@@ -62,6 +66,7 @@ pub(super) fn render(
                 panel_state,
                 resources,
                 resource_messages,
+                resource_nodes,
                 can_edit,
                 &mut events,
             );
@@ -265,6 +270,7 @@ fn render_content(
     panel_state: &mut ResourcePanelState,
     resources: &[DbcResource],
     resource_messages: &HashMap<PathBuf, &[DbcMessage]>,
+    resource_nodes: &HashMap<PathBuf, &[String]>,
     can_edit: bool,
     events: &mut Vec<Event>,
 ) {
@@ -349,6 +355,7 @@ fn render_content(
         panel_state,
         resources,
         resource_messages,
+        resource_nodes,
         can_edit,
         events,
     );
@@ -383,6 +390,7 @@ fn render_table(
     panel_state: &mut ResourcePanelState,
     resources: &[DbcResource],
     resource_messages: &HashMap<PathBuf, &[DbcMessage]>,
+    resource_nodes: &HashMap<PathBuf, &[String]>,
     can_edit: bool,
     events: &mut Vec<Event>,
 ) {
@@ -423,6 +431,7 @@ fn render_table(
                     resource,
                     resources,
                     resource_messages,
+                    resource_nodes,
                     can_edit,
                     events,
                 );
@@ -467,6 +476,7 @@ fn render_resource_row(
     resource: &DbcResource,
     resources: &[DbcResource],
     resource_messages: &HashMap<PathBuf, &[DbcMessage]>,
+    resource_nodes: &HashMap<PathBuf, &[String]>,
     can_edit: bool,
     events: &mut Vec<Event>,
 ) {
@@ -658,7 +668,7 @@ fn render_resource_row(
     }
 
     if panel_state.database_expanded_paths.contains(&resource.path) {
-        render_resource_details(ui, resource, resource_messages, panel_state);
+        render_resource_details(ui, resource, resource_messages, resource_nodes, panel_state);
     }
 }
 
@@ -666,127 +676,304 @@ fn render_resource_details(
     ui: &mut Ui,
     resource: &DbcResource,
     resource_messages: &HashMap<PathBuf, &[DbcMessage]>,
+    resource_nodes: &HashMap<PathBuf, &[String]>,
     panel_state: &mut ResourcePanelState,
 ) {
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 30.0), Sense::hover());
-    ui.painter()
-        .rect_filled(rect, 0.0, crate::theme::BG_TERTIARY);
     let messages = resource_messages
         .get(&resource.path)
         .copied()
         .unwrap_or(&[]);
-    ui.painter().text(
-        egui::pos2(rect.left() + 20.0, rect.center().y),
-        Align2::LEFT_CENTER,
-        format!("Messages  ·  {}", messages.len()),
-        crate::theme::sans_font(11.0, 600),
-        crate::theme::TEXT_SECONDARY,
-    );
+    let mut messages_by_node = BTreeMap::<String, Vec<&DbcMessage>>::new();
+    for message in messages {
+        messages_by_node
+            .entry(message.sender.clone())
+            .or_default()
+            .push(message);
+    }
+    let mut nodes: Vec<_> = resource_nodes
+        .get(&resource.path)
+        .copied()
+        .unwrap_or(&[])
+        .iter()
+        .map(|name| {
+            (
+                name.clone(),
+                messages_by_node.remove(name).unwrap_or_default(),
+            )
+        })
+        .collect();
+    nodes.extend(messages_by_node);
+
     if let Some(error) = &resource.error {
         ui.label(RichText::new(error).color(crate::theme::ERROR));
         return;
     }
-    if messages.is_empty() {
-        let (detail_rect, _) =
-            ui.allocate_exact_size(Vec2::new(ui.available_width(), 28.0), Sense::hover());
-        ui.painter().text(
-            egui::pos2(detail_rect.left() + 44.0, detail_rect.center().y),
-            Align2::LEFT_CENTER,
-            "此 DBC 中没有报文",
-            crate::theme::sans_font(11.0, 400),
-            crate::theme::TEXT_MUTED,
+    let messages_key = format!("{}:messages", resource.path.display());
+    let messages_expanded = panel_state
+        .database_expanded_sections
+        .contains(&messages_key);
+    if render_detail_section_header(ui, "Messages", messages.len(), messages_expanded) {
+        toggle_tree_key(
+            &mut panel_state.database_expanded_sections,
+            messages_key.clone(),
         );
-        return;
+    }
+    if messages_expanded {
+        if messages.is_empty() {
+            tree_detail_empty(ui, "此 DBC 中没有报文");
+        }
+        for message in messages {
+            let key = format!(
+                "{}:messages:{}:{}",
+                resource.path.display(),
+                message.can_id,
+                message.is_extended
+            );
+            render_detail_message(ui, message, key, 0.0, true, panel_state);
+        }
     }
 
-    for message in messages {
-        let key = format!(
-            "{}:{}:{}:{}",
-            resource.path.display(),
-            message.can_id,
-            message.is_extended,
-            message.name
-        );
-        let expanded = panel_state.database_expanded_messages.contains(&key);
-        let (row_rect, response) =
-            ui.allocate_exact_size(Vec2::new(ui.available_width(), 26.0), Sense::click());
-        if response.hovered() {
-            ui.painter()
-                .rect_filled(row_rect, 0.0, crate::theme::BG_SECONDARY);
+    if !nodes.is_empty() {
+        let nodes_key = format!("{}:nodes", resource.path.display());
+        let nodes_expanded = panel_state.database_expanded_sections.contains(&nodes_key);
+        if render_detail_section_header(ui, "Network nodes", nodes.len(), nodes_expanded) {
+            toggle_tree_key(
+                &mut panel_state.database_expanded_sections,
+                nodes_key.clone(),
+            );
         }
-        let mut row = ui.new_child(
-            UiBuilder::new()
-                .max_rect(row_rect.shrink2(Vec2::new(30.0, 0.0)))
-                .layout(Layout::left_to_right(Align::Center)),
-        );
-        if message.signals.is_empty() {
-            row.add_space(12.0);
+        if nodes_expanded {
+            for (node_name, node_messages) in nodes {
+                let node_key = format!("{}:node:{}", resource.path.display(), node_name);
+                let node_expanded = panel_state.database_expanded_nodes.contains(&node_key);
+                let signal_count: usize = node_messages
+                    .iter()
+                    .map(|message| message.signals.len())
+                    .sum();
+                if render_detail_node(
+                    ui,
+                    &node_name,
+                    node_messages.len(),
+                    signal_count,
+                    node_expanded,
+                ) {
+                    toggle_tree_key(&mut panel_state.database_expanded_nodes, node_key.clone());
+                }
+                if node_expanded {
+                    for message in node_messages {
+                        let message_key = format!(
+                            "{}:node:{}:message:{}:{}",
+                            resource.path.display(),
+                            node_name,
+                            message.can_id,
+                            message.is_extended
+                        );
+                        render_detail_message(ui, message, message_key, 20.0, false, panel_state);
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn render_detail_section_header(ui: &mut Ui, title: &str, count: usize, expanded: bool) -> bool {
+    let (rect, response) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), 28.0), Sense::click());
+    if response.hovered() {
+        ui.painter()
+            .rect_filled(rect, 0.0, crate::theme::BG_SECONDARY);
+    }
+    let mut row = ui.new_child(
+        UiBuilder::new()
+            .max_rect(rect.shrink2(Vec2::new(20.0, 0.0)))
+            .layout(Layout::left_to_right(Align::Center)),
+    );
+    row.add(crate::ui::components::icon(
+        if expanded {
+            Lucide::ChevronDown
         } else {
-            let icon = if expanded {
+            Lucide::ChevronRight
+        },
+        12.0,
+    ));
+    row.add(crate::ui::components::icon(Lucide::Layers, 12.0));
+    row.label(
+        RichText::new(title)
+            .font(crate::theme::sans_font(11.0, 600))
+            .color(crate::theme::TEXT_SECONDARY),
+    );
+    row.with_layout(Layout::right_to_left(Align::Center), |row| {
+        row.label(
+            RichText::new(count.to_string())
+                .font(crate::theme::mono_font(10.0, 400))
+                .color(crate::theme::TEXT_MUTED),
+        );
+    });
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{title} ({count})"))
+    });
+    response.clicked()
+}
+
+fn render_detail_node(
+    ui: &mut Ui,
+    name: &str,
+    message_count: usize,
+    signal_count: usize,
+    expanded: bool,
+) -> bool {
+    let (rect, response) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), 26.0), Sense::click());
+    if response.hovered() {
+        ui.painter()
+            .rect_filled(rect, 0.0, crate::theme::BG_SECONDARY);
+    }
+    let mut row = ui.new_child(
+        UiBuilder::new()
+            .max_rect(rect.shrink2(Vec2::new(30.0, 0.0)))
+            .layout(Layout::left_to_right(Align::Center)),
+    );
+    if message_count == 0 {
+        row.add_space(12.0);
+    } else {
+        row.add(crate::ui::components::icon(
+            if expanded {
                 Lucide::ChevronDown
             } else {
                 Lucide::ChevronRight
+            },
+            12.0,
+        ));
+    }
+    row.add(crate::ui::components::icon(Lucide::Cpu, 12.0));
+    row.label(
+        RichText::new(name)
+            .font(crate::theme::sans_font(12.0, 600))
+            .color(crate::theme::TEXT_PRIMARY),
+    );
+    row.with_layout(Layout::right_to_left(Align::Center), |row| {
+        row.label(
+            RichText::new(format!("{message_count} msgs · {signal_count} sigs"))
+                .font(crate::theme::sans_font(10.0, 400))
+                .color(crate::theme::TEXT_MUTED),
+        );
+    });
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, message_count > 0, name));
+    response.clicked() && message_count > 0
+}
+
+fn render_detail_message(
+    ui: &mut Ui,
+    message: &DbcMessage,
+    key: String,
+    indent: f32,
+    include_sender: bool,
+    panel_state: &mut ResourcePanelState,
+) {
+    let expanded = panel_state.database_expanded_messages.contains(&key);
+    let (rect, response) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), 26.0), Sense::click());
+    if response.hovered() {
+        ui.painter()
+            .rect_filled(rect, 0.0, crate::theme::BG_SECONDARY);
+    }
+    let mut row = ui.new_child(
+        UiBuilder::new()
+            .max_rect(rect.shrink2(Vec2::new(30.0 + indent, 0.0)))
+            .layout(Layout::left_to_right(Align::Center)),
+    );
+    if message.signals.is_empty() {
+        row.add_space(12.0);
+    } else {
+        row.add(crate::ui::components::icon(
+            if expanded {
+                Lucide::ChevronDown
+            } else {
+                Lucide::ChevronRight
+            },
+            12.0,
+        ));
+    }
+    row.add(crate::ui::components::icon(Lucide::Mail, 12.0));
+    row.label(
+        RichText::new(&message.name)
+            .font(crate::theme::sans_font(12.0, 600))
+            .color(crate::theme::TEXT_PRIMARY),
+    );
+    let sender = if include_sender && !message.sender.is_empty() {
+        format!(" · {}", message.sender)
+    } else {
+        String::new()
+    };
+    row.label(
+        RichText::new(format!(
+            "(0x{:X} {} · DLC {}{})",
+            message.can_id,
+            if message.is_extended { "EXT" } else { "STD" },
+            message.dlc,
+            sender
+        ))
+        .font(crate::theme::mono_font(11.0, 400))
+        .color(crate::theme::ACCENT),
+    );
+    response
+        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, message.name.clone()));
+    if response.clicked() && !message.signals.is_empty() {
+        toggle_tree_key(&mut panel_state.database_expanded_messages, key);
+    }
+
+    if expanded {
+        for signal in &message.signals {
+            let (signal_rect, _) =
+                ui.allocate_exact_size(Vec2::new(ui.available_width(), 24.0), Sense::hover());
+            let range = match (signal.min, signal.max) {
+                (Some(min), Some(max)) => format!(" {min}..{max}"),
+                _ => String::new(),
             };
-            row.add(crate::ui::components::icon(icon, 12.0));
-        }
-        row.add(crate::ui::components::icon(Lucide::Mail, 12.0));
-        row.label(
-            RichText::new(&message.name)
-                .font(crate::theme::sans_font(12.0, 600))
-                .color(crate::theme::TEXT_PRIMARY),
-        );
-        row.label(
-            RichText::new(format!(
-                "(0x{:X} {} · {}B · {})",
-                message.can_id,
-                if message.is_extended { "EXT" } else { "STD" },
-                message.dlc,
-                message.sender
-            ))
-            .font(crate::theme::mono_font(11.0, 400))
-            .color(crate::theme::ACCENT),
-        );
-        response.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::Role::Button, true, message.name.clone())
-        });
-        if response.clicked() {
-            if !message.signals.is_empty() {
-                if expanded {
-                    panel_state.database_expanded_messages.remove(&key);
-                } else {
-                    panel_state.database_expanded_messages.insert(key);
-                }
-            }
-        }
-        if expanded {
-            for signal in &message.signals {
-                let (signal_rect, _) =
-                    ui.allocate_exact_size(Vec2::new(ui.available_width(), 24.0), Sense::hover());
-                let range = match (signal.min, signal.max) {
-                    (Some(min), Some(max)) => format!(" {min}..{max}"),
-                    _ => String::new(),
-                };
+            ui.painter().text(
+                egui::pos2(signal_rect.left() + 58.0 + indent, signal_rect.center().y),
+                Align2::LEFT_CENTER,
+                format!(
+                    "{}  [{}|{}] {}{}",
+                    signal.name,
+                    signal.start_bit,
+                    signal.bit_length,
+                    match signal.byte_order {
+                        canscope_dbc::ByteOrder::Intel => "Intel",
+                        canscope_dbc::ByteOrder::Motorola => "Motorola",
+                    },
+                    range
+                ),
+                crate::theme::sans_font(11.0, 500),
+                crate::theme::TEXT_PRIMARY,
+            );
+            if !signal.unit.is_empty() {
                 ui.painter().text(
-                    egui::pos2(signal_rect.left() + 58.0, signal_rect.center().y),
-                    Align2::LEFT_CENTER,
-                    format!(
-                        "{}  [{}|{}]{}",
-                        signal.name, signal.start_bit, signal.bit_length, range
-                    ),
-                    crate::theme::sans_font(11.0, 500),
-                    crate::theme::TEXT_PRIMARY,
+                    egui::pos2(signal_rect.right() - 20.0, signal_rect.center().y),
+                    Align2::RIGHT_CENTER,
+                    &signal.unit,
+                    crate::theme::sans_font(10.0, 400),
+                    crate::theme::TEXT_SECONDARY,
                 );
-                if !signal.unit.is_empty() {
-                    ui.painter().text(
-                        egui::pos2(signal_rect.right() - 20.0, signal_rect.center().y),
-                        Align2::RIGHT_CENTER,
-                        &signal.unit,
-                        crate::theme::sans_font(10.0, 400),
-                        crate::theme::TEXT_SECONDARY,
-                    );
-                }
             }
         }
+    }
+}
+
+fn tree_detail_empty(ui: &mut Ui, text: &str) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 28.0), Sense::hover());
+    ui.painter().text(
+        egui::pos2(rect.left() + 44.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        text,
+        crate::theme::sans_font(11.0, 400),
+        crate::theme::TEXT_MUTED,
+    );
+}
+
+fn toggle_tree_key(keys: &mut std::collections::BTreeSet<String>, key: String) {
+    if !keys.remove(&key) {
+        keys.insert(key);
     }
 }
 
