@@ -575,8 +575,9 @@ fn render_add_signal_dialog(
                         );
 
                         ui.separator();
+                        let right_width = ui.available_width();
                         ui.allocate_ui_with_layout(
-                            egui::vec2((width - 201.0).max(0.0), body_height),
+                            egui::vec2(right_width, body_height),
                             egui::Layout::top_down(egui::Align::Min),
                             |right| {
                                 right.set_min_height(body_height);
@@ -1345,11 +1346,14 @@ mod tests {
         let dialog_for_ui = Rc::clone(&dialog);
         let events_for_ui = Rc::clone(&events);
         let groups_for_ui = groups.clone();
+        let dialog_widths = Rc::new(RefCell::new(Vec::new()));
+        let dialog_widths_for_ui = Rc::clone(&dialog_widths);
         let mut harness = Harness::builder()
             .with_size([1000.0, 800.0])
             .allow_missing_glyphs()
             .with_accessibility_check(false)
             .build_ui(|ui| {
+                let window_id = ui.scope_id().with("add-signal-dialog");
                 render_add_signal_dialog(
                     ui,
                     &mut state_for_ui.borrow_mut(),
@@ -1357,8 +1361,23 @@ mod tests {
                     &groups_for_ui,
                     &mut events_for_ui.borrow_mut(),
                 );
+                if let Some(rect) = ui.ctx().memory(|memory| memory.area_rect(window_id)) {
+                    dialog_widths_for_ui.borrow_mut().push(rect.width());
+                }
             });
 
+        harness.run();
+        let widths = dialog_widths.borrow();
+        assert!(widths.len() >= 2);
+        assert!(
+            widths.last().unwrap() <= &(widths[0] + 1.0),
+            "signal chooser width should remain stable across frames: {widths:?}"
+        );
+        assert!(
+            widths[0] <= 800.0,
+            "signal chooser should not fill the parent width"
+        );
+        drop(widths);
         harness
             .get_by_role_and_label(egui::Role::Button, "CAN 1")
             .click();
