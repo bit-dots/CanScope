@@ -711,51 +711,69 @@ fn render_add_signal_dialog(
                         egui::vec2(width, footer_height),
                         egui::Layout::left_to_right(egui::Align::Center),
                         |footer| {
-                            footer.add_space(12.0);
-                            footer.label(
-                                egui::RichText::new(format!(
-                                    "已选中 {} 个信号",
-                                    dialog.selected.len()
-                                ))
-                                .font(sans_font(11.0, 400))
-                                .color(TEXT_SECONDARY),
-                            );
-                            footer.add_space(12.0);
-                            footer.label(
-                                egui::RichText::new("Ctrl/Cmd 多选，Shift 连选（同一报文内）")
-                                    .font(sans_font(10.0, 400))
-                                    .color(TEXT_MUTED),
-                            );
-                            footer.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |actions| {
-                                    actions.add_space(10.0);
-                                    if signal_picker_button(actions, "取消", false).clicked() {
-                                        close_dialog = true;
-                                    }
-                                    actions.add_space(6.0);
-                                    if signal_picker_button(actions, "应用", false).clicked()
-                                        && !dialog.selected.is_empty()
-                                    {
-                                        events.extend(add_staged_signals(
-                                            state,
-                                            &available_signals,
-                                            &dialog.selected,
-                                        ));
-                                        dialog.selected.clear();
-                                        dialog.range_anchor = None;
-                                    }
-                                    actions.add_space(6.0);
-                                    if signal_picker_button(actions, "确定", true).clicked() {
-                                        if !dialog.selected.is_empty() {
-                                            events.extend(add_staged_signals(
-                                                state,
-                                                &available_signals,
-                                                &dialog.selected,
-                                            ));
-                                        }
-                                        close_dialog = true;
-                                    }
+                            let content_rect = footer.max_rect().shrink2(egui::vec2(0.0, 5.0));
+                            footer.scope_builder(
+                                egui::UiBuilder::new().max_rect(content_rect),
+                                |footer| {
+                                    footer.with_layout(
+                                        egui::Layout::left_to_right(egui::Align::Center),
+                                        |footer| {
+                                            footer.add_space(12.0);
+                                            footer.label(
+                                                egui::RichText::new(format!(
+                                                    "已选中 {} 个信号",
+                                                    dialog.selected.len()
+                                                ))
+                                                .font(sans_font(11.0, 400))
+                                                .color(TEXT_SECONDARY),
+                                            );
+                                            footer.add_space(12.0);
+                                            footer.label(
+                                                egui::RichText::new(
+                                                    "Ctrl/Cmd 多选，Shift 连选（同一报文内）",
+                                                )
+                                                .font(sans_font(10.0, 400))
+                                                .color(TEXT_MUTED),
+                                            );
+                                            footer.with_layout(
+                                                egui::Layout::right_to_left(egui::Align::Center),
+                                                |actions| {
+                                                    actions.add_space(10.0);
+                                                    if signal_picker_button(actions, "取消", false)
+                                                        .clicked()
+                                                    {
+                                                        close_dialog = true;
+                                                    }
+                                                    actions.add_space(6.0);
+                                                    if signal_picker_button(actions, "应用", false)
+                                                        .clicked()
+                                                        && !dialog.selected.is_empty()
+                                                    {
+                                                        events.extend(add_staged_signals(
+                                                            state,
+                                                            &available_signals,
+                                                            &dialog.selected,
+                                                        ));
+                                                        dialog.selected.clear();
+                                                        dialog.range_anchor = None;
+                                                    }
+                                                    actions.add_space(6.0);
+                                                    if signal_picker_button(actions, "确定", true)
+                                                        .clicked()
+                                                    {
+                                                        if !dialog.selected.is_empty() {
+                                                            events.extend(add_staged_signals(
+                                                                state,
+                                                                &available_signals,
+                                                                &dialog.selected,
+                                                            ));
+                                                        }
+                                                        close_dialog = true;
+                                                    }
+                                                },
+                                            );
+                                        },
+                                    );
                                 },
                             );
                         },
