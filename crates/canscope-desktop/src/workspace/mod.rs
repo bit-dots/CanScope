@@ -245,7 +245,7 @@ pub fn render(
                                 } else {
                                     Lucide::Square
                                 },
-                                16.0,
+                                14.0,
                             ),
                         );
                         let maximize_label = if maximized {
