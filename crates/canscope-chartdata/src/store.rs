@@ -201,6 +201,18 @@ impl ChartDataStore {
         }
     }
 
+    pub fn sample_count(&self, keys: &[SeriesKey]) -> u64 {
+        let inner = self.inner.read();
+        keys.iter().fold(0_u64, |total, key| {
+            total.saturating_add(
+                inner
+                    .series
+                    .get(key)
+                    .map_or(0, |series| series.total_samples),
+            )
+        })
+    }
+
     pub fn data_version(&self) -> u64 {
         self.inner.read().version
     }
