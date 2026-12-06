@@ -213,6 +213,42 @@ pub fn format_frame_time(
 }
 
 pub(crate) fn format_absolute_datetime(start_time: &str, relative_secs: f64) -> Option<String> {
+    let base_millis = absolute_datetime_base_millis(start_time)?;
+    if !relative_secs.is_finite() {
+        return None;
+    }
+
+    let offset_millis = (relative_secs.max(0.0) * 1000.0).round() as i64;
+    let total_millis = base_millis.checked_add(offset_millis)?;
+    Some(format_absolute_datetime_millis(total_millis))
+}
+
+pub(crate) fn format_absolute_datetime_with_fraction(
+    start_time: &str,
+    relative_secs: f64,
+) -> Option<(String, f64)> {
+    let base_millis = absolute_datetime_base_millis(start_time)?;
+    if !relative_secs.is_finite() {
+        return None;
+    }
+
+    let total_millis = base_millis as f64 + relative_secs.max(0.0) * 1000.0;
+    let whole_millis = total_millis.floor();
+    if !total_millis.is_finite()
+        || whole_millis < i64::MIN as f64
+        || whole_millis >= i64::MAX as f64
+    {
+        return None;
+    }
+
+    let whole_millis = whole_millis as i64;
+    Some((
+        format_absolute_datetime_millis(whole_millis),
+        total_millis - whole_millis as f64,
+    ))
+}
+
+fn absolute_datetime_base_millis(start_time: &str) -> Option<i64> {
     let (date, time) = start_time.split_once('T')?;
     let mut date_parts = date.split('-');
     let year = date_parts.next()?.parse::<i64>().ok()?;
@@ -234,19 +270,20 @@ pub(crate) fn format_absolute_datetime(start_time: &str, relative_secs: f64) -> 
         || !(0..=59).contains(&minutes)
         || !seconds.is_finite()
         || !(0.0..60.0).contains(&seconds)
-        || !relative_secs.is_finite()
     {
         return None;
     }
 
     let day_millis = 86_400_000_i64;
-    let base_millis = days_from_civil(year, month, day)
+    days_from_civil(year, month, day)
         .checked_mul(day_millis)?
         .checked_add(hours.checked_mul(3_600_000)?)?
         .checked_add(minutes.checked_mul(60_000)?)?
-        .checked_add((seconds * 1000.0).round() as i64)?;
-    let offset_millis = (relative_secs.max(0.0) * 1000.0).round() as i64;
-    let total_millis = base_millis.checked_add(offset_millis)?;
+        .checked_add((seconds * 1000.0).round() as i64)
+}
+
+fn format_absolute_datetime_millis(total_millis: i64) -> String {
+    let day_millis = 86_400_000_i64;
     let days = total_millis.div_euclid(day_millis);
     let millis_of_day = total_millis.rem_euclid(day_millis);
     let (year, month, day) = civil_from_days(days);
@@ -254,9 +291,7 @@ pub(crate) fn format_absolute_datetime(start_time: &str, relative_secs: f64) -> 
     let minutes = millis_of_day / 60_000 % 60;
     let seconds = millis_of_day / 1000 % 60;
     let millis = millis_of_day % 1000;
-    Some(format!(
-        "{year:04}-{month:02}-{day:02} {hours:02}:{minutes:02}:{seconds:02}.{millis:03}"
-    ))
+    format!("{year:04}-{month:02}-{day:02} {hours:02}:{minutes:02}:{seconds:02}.{millis:03}")
 }
 
 fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {

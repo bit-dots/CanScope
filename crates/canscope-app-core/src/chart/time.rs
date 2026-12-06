@@ -53,8 +53,10 @@ pub fn format_chart_axis_tick(
     playlist: &[crate::PlaylistEntrySnapshot],
 ) -> String {
     match format {
-        TimeFormat::Absolute => source_datetime(seconds, playlist)
-            .and_then(|datetime| format_datetime_tick(&datetime, step))
+        TimeFormat::Absolute => source_datetime_with_fraction(seconds, playlist)
+            .and_then(|(datetime, fractional_millisecond)| {
+                format_datetime_tick(&datetime, fractional_millisecond, step)
+            })
             .unwrap_or_else(|| format_relative_axis_tick(seconds, step)),
         TimeFormat::RelativeDays | TimeFormat::RelativeSecs => {
             format_relative_axis_tick(seconds, step)
@@ -140,6 +142,22 @@ pub fn format_chart_axis_boundary(
 }
 
 fn source_datetime(seconds: f64, playlist: &[crate::PlaylistEntrySnapshot]) -> Option<String> {
+    let (start_time, source_offset) = source_start_time(seconds, playlist)?;
+    crate::frames::format_absolute_datetime(start_time, seconds + source_offset)
+}
+
+fn source_datetime_with_fraction(
+    seconds: f64,
+    playlist: &[crate::PlaylistEntrySnapshot],
+) -> Option<(String, f64)> {
+    let (start_time, source_offset) = source_start_time(seconds, playlist)?;
+    crate::frames::format_absolute_datetime_with_fraction(start_time, seconds + source_offset)
+}
+
+fn source_start_time<'a>(
+    seconds: f64,
+    playlist: &'a [crate::PlaylistEntrySnapshot],
+) -> Option<(&'a str, f64)> {
     if !seconds.is_finite() {
         return None;
     }
@@ -170,10 +188,10 @@ fn source_datetime(seconds: f64, playlist: &[crate::PlaylistEntrySnapshot]) -> O
     let start_time = entry.start_time.as_deref()?;
     let source_offset =
         entry.timestamp_origin + entry.play_start_offset - entry.global_start_offset;
-    crate::frames::format_absolute_datetime(start_time, seconds + source_offset)
+    Some((start_time, source_offset))
 }
 
-fn format_datetime_tick(datetime: &str, step: f64) -> Option<String> {
+fn format_datetime_tick(datetime: &str, fractional_millisecond: f64, step: f64) -> Option<String> {
     let (date, time) = datetime.split_once(' ')?;
     if step >= 86_400.0 {
         Some(date.to_owned())
@@ -182,10 +200,13 @@ fn format_datetime_tick(datetime: &str, step: f64) -> Option<String> {
     } else if step >= 60.0 {
         time.get(3..8).map(str::to_owned)
     } else if step >= 1.0 {
-        time.get(6..).map(str::to_owned)
+        let (whole_seconds, milliseconds) = time.get(6..)?.split_once('.')?;
+        let seconds = whole_seconds.parse::<f64>().ok()?
+            + (milliseconds.parse::<f64>().ok()? + fractional_millisecond) / 1000.0;
+        Some(format!("{seconds:06.3}"))
     } else {
-        time.split_once('.')
-            .map(|(_, millis)| format!("{millis}.000"))
+        let milliseconds = time.split_once('.')?.1.parse::<f64>().ok()? + fractional_millisecond;
+        Some(format!("{milliseconds:07.3}"))
     }
 }
 
@@ -433,6 +454,35 @@ mod tests {
         assert_eq!(
             format_chart_axis_tick(0.001, TimeFormat::Absolute, 0.001, &playlist),
             "001.000"
+        );
+    }
+
+    #[test]
+    fn absolute_axis_ticks_preserve_fractional_milliseconds() {
+        let playlist = [playlist_entry(
+            Some("2025-03-04T10:00:00"),
+            0.0,
+            120.0,
+            0.0005,
+            0.0,
+            None,
+        )];
+        assert_eq!(
+            format_chart_axis_tick(0.001, TimeFormat::Absolute, 0.001, &playlist),
+            "001.500"
+        );
+
+        let rollover = [playlist_entry(
+            Some("2025-03-04T10:00:00"),
+            0.0,
+            120.0,
+            0.0006,
+            0.0,
+            None,
+        )];
+        assert_eq!(
+            format_chart_axis_tick(59.999, TimeFormat::Absolute, 1.0, &rollover),
+            "60.000"
         );
     }
 
