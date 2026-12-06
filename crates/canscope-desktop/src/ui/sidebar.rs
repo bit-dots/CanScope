@@ -486,7 +486,7 @@ fn render_add_signal_dialog(
                         close_dialog = true;
                     }
 
-                    let footer_height = 36.0;
+                    let footer_height = 44.0;
                     let body_height = (height - 36.0 - footer_height).max(0.0);
                     let (divider_rect, left_heading_rect) = ui
                         .horizontal(|ui| {
