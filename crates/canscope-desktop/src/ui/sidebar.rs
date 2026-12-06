@@ -445,7 +445,16 @@ fn render_add_signal_dialog(
 
                     let (header_rect, _) =
                         ui.allocate_exact_size(egui::vec2(width, 36.0), egui::Sense::hover());
-                    ui.painter().rect_filled(header_rect, 0.0, BG_SECONDARY);
+                    ui.painter().rect_filled(
+                        header_rect,
+                        egui::CornerRadius {
+                            nw: 5,
+                            ne: 5,
+                            sw: 0,
+                            se: 0,
+                        },
+                        BG_SECONDARY,
+                    );
                     ui.painter().line_segment(
                         [header_rect.left_bottom(), header_rect.right_bottom()],
                         egui::Stroke::new(1.0, BORDER),
