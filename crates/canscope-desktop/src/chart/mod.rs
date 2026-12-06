@@ -3,7 +3,7 @@ pub mod renderer;
 pub mod scene;
 
 use canscope_app_core::{
-    AppState, ChartViewState, Command, LaneMode, PanelId, TimeFormat, format_time,
+    AppState, ChartViewState, Command, Event, LaneMode, PanelId, TimeFormat, format_time,
 };
 use egui::{Align2, Id, Pos2, Rect, Sense, Ui};
 use egui_lucide::Lucide;
@@ -12,10 +12,11 @@ use crate::chart::renderer::{ChartRenderer, LodInstance};
 use crate::chart::scene::ChartScene;
 use crate::data::client::ChartDataClient;
 use crate::theme::{
-    BG_PRIMARY, BG_SECONDARY, BORDER, CHART_CYAN, CHART_ORANGE, OVERLAY_BG, TEXT_PRIMARY,
+    ACCENT, BG_PRIMARY, BG_SECONDARY, BORDER, CHART_CYAN, CHART_ORANGE, OVERLAY_BG, TEXT_PRIMARY,
     TEXT_SECONDARY, mono_font, sans_font, signal_color,
 };
 use crate::ui::components::{self, ButtonVariant};
+use crate::ui::sidebar::SidebarState;
 use canscope_chartdata::SeriesKey;
 use wgpu::TextureFormat;
 
@@ -35,9 +36,15 @@ pub(crate) fn render_plot(
             chart.view.y_axis_viewport_width
         })
         .clamp(40.0, 160.0);
-    let area = (rect.left(), rect.top(), rect.width(), rect.height());
+    let x_axis_height = 22.0;
+    let area = (
+        rect.left(),
+        rect.top(),
+        rect.width(),
+        (rect.height() - x_axis_height).max(1.0),
+    );
     let initial_plot = Rect::from_min_size(
-        egui::pos2(area.0 + axis_width, area.1),
+        egui::pos2(area.0, area.1),
         egui::vec2((area.2 - axis_width).max(1.0), area.3),
     );
     let plot_response = ui.interact(
@@ -173,12 +180,19 @@ pub(crate) fn render_plot(
         .map(|chart| chart.view.clone())
         .unwrap_or_default();
 
+    ui.painter().rect_filled(rect, 0.0, BG_PRIMARY);
     ui.painter().rect_filled(plot_rect, 2.0, BG_PRIMARY);
     ui.painter().rect_stroke(
         plot_rect,
         2.0,
         egui::Stroke::new(1.0, BORDER),
         egui::StrokeKind::Inside,
+    );
+    let y_axis_rect = rect_from_geometry(lane_layout.y_axis);
+    ui.painter().rect_filled(y_axis_rect, 0.0, BG_PRIMARY);
+    ui.painter().line_segment(
+        [y_axis_rect.left_top(), y_axis_rect.left_bottom()],
+        egui::Stroke::new(1.0, BORDER),
     );
     layout::draw_x_grid(
         ui,
@@ -324,8 +338,9 @@ pub(crate) fn render_toolbar(
     state: &mut AppState,
     panel_id: PanelId,
     latest: f64,
-) {
-    ui.painter().rect_filled(rect, 0.0, BG_PRIMARY);
+    sidebar_state: &mut SidebarState,
+) -> Option<Event> {
+    ui.painter().rect_filled(rect, 0.0, BG_SECONDARY);
     ui.painter().line_segment(
         [rect.left_bottom(), rect.right_bottom()],
         egui::Stroke::new(1.0, BORDER),
@@ -343,122 +358,248 @@ pub(crate) fn render_toolbar(
         view.y_axis_viewport_width,
     );
     let mut display_options_changed = false;
+    let signals = state
+        .chart
+        .as_ref()
+        .map_or_else(Vec::new, |chart| chart.signals.clone());
+    let selected_index = state
+        .chart
+        .as_ref()
+        .and_then(|chart| chart.view.primary_signal.as_ref())
+        .and_then(|key| signals.iter().position(|signal| &signal.key == key));
+    let mut next_signals = None;
     let content_rect = rect.shrink2(egui::vec2(8.0, 4.0));
     ui.scope_builder(egui::UiBuilder::new().max_rect(content_rect), |ui| {
-        ui.spacing_mut().item_spacing.x = 4.0;
-        ui.horizontal(|ui| {
-            let sidebar_visible = state.ui.sidebar_visible;
-            if components::button_with_icon(
-                ui,
-                if sidebar_visible {
-                    Lucide::PanelLeftClose
-                } else {
-                    Lucide::PanelLeftOpen
-                },
-                "信号",
-                if sidebar_visible {
-                    ButtonVariant::Toggle
-                } else {
-                    ButtonVariant::Default
-                },
-            )
-            .on_hover_text(if sidebar_visible {
-                "收起信号侧栏"
-            } else {
-                "显示信号侧栏"
-            })
-            .clicked()
-            {
-                state.apply(Command::ToggleSidebar);
-            }
+        egui::ScrollArea::horizontal()
+            .id_salt(("chart-toolbar", panel_id.0))
+            .auto_shrink([false, false])
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                ui.horizontal(|ui| {
+                    if components::icon_button(ui, Lucide::Plus, 14.0, "添加信号", true).clicked()
+                    {
+                        sidebar_state.open_add_signal_dialog();
+                    }
+                    if components::icon_button(
+                        ui,
+                        Lucide::X,
+                        14.0,
+                        "移除选中信号",
+                        selected_index.is_some(),
+                    )
+                    .clicked()
+                        && let Some(index) = selected_index
+                    {
+                        let mut reordered = signals.clone();
+                        reordered.remove(index);
+                        next_signals = Some(reordered);
+                    }
+                    if components::icon_button(
+                        ui,
+                        Lucide::Trash,
+                        14.0,
+                        "清空信号",
+                        !signals.is_empty(),
+                    )
+                    .clicked()
+                    {
+                        next_signals = Some(Vec::new());
+                    }
+                    toolbar_separator(ui);
+                    if components::icon_button(
+                        ui,
+                        Lucide::ChevronUp,
+                        14.0,
+                        "上移选中信号",
+                        selected_index.is_some_and(|index| index > 0),
+                    )
+                    .clicked()
+                        && let Some(index) = selected_index
+                    {
+                        let mut reordered = signals.clone();
+                        reordered.swap(index, index - 1);
+                        next_signals = Some(reordered);
+                    }
+                    if components::icon_button(
+                        ui,
+                        Lucide::ChevronDown,
+                        14.0,
+                        "下移选中信号",
+                        selected_index.is_some_and(|index| index + 1 < signals.len()),
+                    )
+                    .clicked()
+                        && let Some(index) = selected_index
+                    {
+                        let mut reordered = signals.clone();
+                        reordered.swap(index, index + 1);
+                        next_signals = Some(reordered);
+                    }
+                    toolbar_separator(ui);
 
-            if components::button_with_icon(
-                ui,
-                if view.paused {
-                    Lucide::Play
-                } else {
-                    Lucide::Pause
-                },
-                if view.paused { "继续" } else { "暂停" },
-                ButtonVariant::Default,
-            )
-            .clicked()
-            {
-                state.apply(Command::TogglePause {
-                    panel: panel_id,
-                    latest_secs: latest,
+                    let sidebar_visible = state.ui.sidebar_visible;
+                    if components::button_with_icon(
+                        ui,
+                        if sidebar_visible {
+                            Lucide::PanelLeftClose
+                        } else {
+                            Lucide::PanelLeftOpen
+                        },
+                        "信号",
+                        if sidebar_visible {
+                            ButtonVariant::Toggle
+                        } else {
+                            ButtonVariant::Default
+                        },
+                    )
+                    .on_hover_text(if sidebar_visible {
+                        "隐藏侧栏"
+                    } else {
+                        "显示侧栏"
+                    })
+                    .clicked()
+                    {
+                        state.apply(Command::ToggleSidebar);
+                    }
+
+                    for (icon, label, active) in [
+                        (Lucide::Grid3x3, "网格", view.grid_enabled),
+                        (Lucide::ChartScatter, "采样点", view.sample_markers),
+                        (Lucide::Scaling, "Y适配", view.y_auto_fit),
+                    ] {
+                        if components::button_with_icon(
+                            ui,
+                            icon,
+                            label,
+                            if active {
+                                ButtonVariant::Toggle
+                            } else {
+                                ButtonVariant::Default
+                            },
+                        )
+                        .clicked()
+                        {
+                            match label {
+                                "网格" => display_options.0 = !display_options.0,
+                                "采样点" => display_options.1 = !display_options.1,
+                                "Y适配" => display_options.3 = !display_options.3,
+                                _ => {}
+                            }
+                            display_options_changed = true;
+                        }
+                    }
+
+                    if components::button_with_icon(
+                        ui,
+                        if view.paused {
+                            Lucide::Play
+                        } else {
+                            Lucide::Pause
+                        },
+                        if view.paused { "继续" } else { "暂停" },
+                        if view.paused {
+                            ButtonVariant::Toggle
+                        } else {
+                            ButtonVariant::Default
+                        },
+                    )
+                    .on_hover_text(if view.paused {
+                        "恢复实时并回到最新"
+                    } else {
+                        "暂停曲线视图"
+                    })
+                    .clicked()
+                    {
+                        state.apply(Command::TogglePause {
+                            panel: panel_id,
+                            latest_secs: latest,
+                        });
+                    }
+
+                    let follows_latest =
+                        matches!(view.x, canscope_app_core::XView::FollowLatest { .. });
+                    if components::button_with_icon(
+                        ui,
+                        Lucide::Activity,
+                        "跟随",
+                        if follows_latest {
+                            ButtonVariant::Toggle
+                        } else {
+                            ButtonVariant::Default
+                        },
+                    )
+                    .clicked()
+                    {
+                        state.apply(Command::SetFollowLatest {
+                            panel: panel_id,
+                            span_secs: 60.0,
+                        });
+                    }
+
+                    let mut selected_lane_mode = view.lanes;
+                    let view_mode_button = egui::Button::image_and_text(
+                        components::icon(Lucide::PanelsTopLeft, 14.0).image(),
+                        match view.lanes {
+                            LaneMode::Overlay => "叠加",
+                            LaneMode::Split => "分轨",
+                        },
+                    )
+                    .min_size(egui::vec2(0.0, 28.0));
+                    egui::containers::menu::MenuButton::from_button(view_mode_button).ui(
+                        ui,
+                        |ui| {
+                            ui.selectable_value(
+                                &mut selected_lane_mode,
+                                LaneMode::Overlay,
+                                "叠加视图",
+                            );
+                            ui.selectable_value(
+                                &mut selected_lane_mode,
+                                LaneMode::Split,
+                                "信号分轨",
+                            );
+                        },
+                    );
+                    if selected_lane_mode != view.lanes {
+                        state.apply(Command::SetLaneMode {
+                            panel: panel_id,
+                            mode: selected_lane_mode,
+                        });
+                    }
+
+                    if components::button_with_icon(
+                        ui,
+                        Lucide::Clock3,
+                        time_format_label(view.time_format),
+                        ButtonVariant::Default,
+                    )
+                    .on_hover_text("时间格式")
+                    .clicked()
+                    {
+                        state.apply(Command::SetTimeFormat {
+                            panel: panel_id,
+                            format: next_time_format(view.time_format),
+                        });
+                    }
+
+                    let settings_button = egui::Button::image_and_text(
+                        components::icon(Lucide::Settings, 14.0).image(),
+                        "设置",
+                    )
+                    .min_size(egui::vec2(0.0, 28.0));
+                    egui::containers::menu::MenuButton::from_button(settings_button).ui(ui, |ui| {
+                        display_options_changed |= ui
+                            .checkbox(&mut display_options.2, "吸附到采样点")
+                            .changed();
+                        display_options_changed |= ui
+                            .add(
+                                egui::Slider::new(&mut display_options.4, 40.0..=160.0)
+                                    .text("Y 轴宽度"),
+                            )
+                            .changed();
+                    });
                 });
-            }
-
-            let follows_latest = matches!(view.x, canscope_app_core::XView::FollowLatest { .. });
-            if components::button_with_icon(
-                ui,
-                Lucide::Activity,
-                "跟随",
-                if follows_latest {
-                    ButtonVariant::Toggle
-                } else {
-                    ButtonVariant::Default
-                },
-            )
-            .clicked()
-            {
-                state.apply(Command::SetFollowLatest {
-                    panel: panel_id,
-                    span_secs: 60.0,
-                });
-            }
-
-            if components::button_with_icon(
-                ui,
-                Lucide::Clock3,
-                time_format_label(view.time_format),
-                ButtonVariant::Default,
-            )
-            .clicked()
-            {
-                state.apply(Command::SetTimeFormat {
-                    panel: panel_id,
-                    format: next_time_format(view.time_format),
-                });
-            }
-
-            if components::button_with_icon(
-                ui,
-                Lucide::PanelsTopLeft,
-                match view.lanes {
-                    LaneMode::Overlay => "叠加",
-                    LaneMode::Split => "分轨",
-                },
-                ButtonVariant::Default,
-            )
-            .clicked()
-            {
-                state.apply(Command::SetLaneMode {
-                    panel: panel_id,
-                    mode: match view.lanes {
-                        LaneMode::Overlay => LaneMode::Split,
-                        LaneMode::Split => LaneMode::Overlay,
-                    },
-                });
-            }
-
-            ui.menu_button("显示", |ui| {
-                display_options_changed |=
-                    ui.checkbox(&mut display_options.0, "显示网格").changed();
-                display_options_changed |=
-                    ui.checkbox(&mut display_options.1, "显示采样点").changed();
-                display_options_changed |= ui
-                    .checkbox(&mut display_options.2, "吸附到采样点")
-                    .changed();
-                display_options_changed |= ui
-                    .checkbox(&mut display_options.3, "Y 轴自动适配")
-                    .changed();
-                display_options_changed |= ui
-                    .add(egui::Slider::new(&mut display_options.4, 40.0..=160.0).text("Y 轴宽度"))
-                    .changed();
             });
-        });
     });
     if display_options_changed {
         state.apply(Command::SetChartDisplayOptions {
@@ -470,6 +611,15 @@ pub(crate) fn render_toolbar(
             y_axis_viewport_width: display_options.4,
         });
     }
+    next_signals.map(|signals| state.apply(Command::SetChartSignals(signals)))
+}
+
+fn toolbar_separator(ui: &mut Ui) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(1.0, 18.0), Sense::hover());
+    ui.painter().line_segment(
+        [rect.center_top(), rect.center_bottom()],
+        egui::Stroke::new(1.0, BORDER),
+    );
 }
 
 pub(crate) fn render_statusbar(
@@ -503,73 +653,54 @@ pub(crate) fn render_statusbar(
         });
     let time = chart.view.cursor.unwrap_or(latest);
     let sample = selected.and_then(|signal| client.read_at(&signal.key, time));
-    let x_label = sample.map_or_else(
-        || format_time(time, chart.view.time_format, None),
-        |sample| format_time(sample.timestamp, chart.view.time_format, None),
+    let x_label = format_time(
+        sample.map_or(time, |sample| sample.timestamp),
+        chart.view.time_format,
+        None,
     );
-
-    let mut x = rect.left() + 10.0;
-    let center_y = rect.center().y;
-    let painter = ui.painter();
-    painter.text(
-        Pos2::new(x, center_y),
-        Align2::LEFT_CENTER,
-        "X",
-        sans_font(11.0, 500),
-        TEXT_SECONDARY,
+    let (signal_label, value_label) = selected.map_or_else(
+        || ("未选择信号".to_owned(), "无".to_owned()),
+        |signal| {
+            (
+                format!("CAN {} · {}", signal.key.bus_id + 1, signal.name),
+                sample.map_or_else(
+                    || format!("无 {}", signal.unit),
+                    |sample| format!("{:.3} {}", sample.value, signal.unit),
+                ),
+            )
+        },
     );
-    x += 16.0;
-    painter.text(
-        Pos2::new(x, center_y),
-        Align2::LEFT_CENTER,
-        x_label,
-        mono_font(10.0, 400),
-        TEXT_PRIMARY,
-    );
-    x += 142.0;
-    painter.line_segment(
-        [
-            Pos2::new(x, rect.top() + 5.0),
-            Pos2::new(x, rect.bottom() - 5.0),
-        ],
-        egui::Stroke::new(1.0, BORDER),
-    );
-
-    x += 12.0;
-    let (signal_label, value_label, color) = if let Some(signal) = selected {
-        (
-            format!("CAN {} · {}", signal.key.bus_id + 1, signal.name),
-            sample.map_or_else(
-                || format!("无 {}", signal.unit),
-                |sample| format!("{:.3} {}", sample.value, signal.unit),
-            ),
-            signal_color(signal.color),
-        )
-    } else {
-        ("未选择信号".to_owned(), "无".to_owned(), TEXT_SECONDARY)
-    };
-    painter.text(
-        Pos2::new(x, center_y),
-        Align2::LEFT_CENTER,
-        signal_label,
-        sans_font(11.0, 400),
-        color,
-    );
-    x += 150.0;
-    painter.text(
-        Pos2::new(x, center_y),
-        Align2::LEFT_CENTER,
-        value_label,
-        mono_font(10.0, 400),
-        TEXT_PRIMARY,
-    );
-    painter.text(
-        Pos2::new(rect.right() - 10.0, center_y),
-        Align2::RIGHT_CENTER,
-        format!("{} 个数据点", client.sample_count(&visible)),
-        sans_font(10.0, 400),
-        TEXT_SECONDARY,
-    );
+    let status_rect = rect.shrink2(egui::vec2(10.0, 0.0));
+    ui.scope_builder(egui::UiBuilder::new().max_rect(status_rect), |ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new("X:").color(TEXT_SECONDARY));
+            ui.label(
+                egui::RichText::new(x_label)
+                    .font(mono_font(10.0, 400))
+                    .color(TEXT_PRIMARY),
+            );
+            ui.separator();
+            ui.label(egui::RichText::new("信号值:").color(TEXT_SECONDARY));
+            ui.label(
+                egui::RichText::new(signal_label)
+                    .color(selected.map_or(TEXT_SECONDARY, |signal| signal_color(signal.color))),
+            );
+            ui.label(
+                egui::RichText::new(value_label)
+                    .font(mono_font(10.0, 400))
+                    .color(TEXT_PRIMARY),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.label(
+                    egui::RichText::new(client.sample_count(&visible).to_string())
+                        .font(mono_font(10.0, 400))
+                        .color(TEXT_PRIMARY),
+                );
+                ui.label(egui::RichText::new("数据点:").color(TEXT_SECONDARY));
+            });
+        });
+    });
 }
 
 fn time_format_label(format: TimeFormat) -> &'static str {
@@ -749,30 +880,30 @@ fn render_lane_titles(
         let Some(signal) = signals.iter().find(|signal| signal.key == lane.key) else {
             continue;
         };
-        let title_rect = Rect::from_min_size(
-            Pos2::new(lane.x + 6.0, lane.y + 3.0),
-            egui::vec2((lane.w - 12.0).clamp(0.0, 180.0), 16.0),
+        let axis_rect = lane_axis_rect(lane_layout, lane);
+        let title_rect = Rect::from_center_size(
+            Pos2::new(axis_rect.right() - 8.0, lane.y + lane.h * 0.5),
+            egui::vec2(16.0, lane.h),
         )
-        .intersect(rect_from_geometry(lane_layout.plot));
+        .intersect(axis_rect);
         let response = ui.interact(
             title_rect,
             ui.scope_id()
                 .with(("chart-lane-title", panel_id.0, &lane.key)),
             Sense::click(),
         );
-        ui.painter()
-            .with_clip_rect(rect_from_lane(lane).intersect(rect_from_geometry(lane_layout.plot)))
-            .text(
-                title_rect.left_top(),
-                Align2::LEFT_TOP,
-                &signal.name,
-                sans_font(11.0, 400),
-                if primary == Some(&lane.key) {
-                    TEXT_PRIMARY
-                } else {
-                    signal_color(signal.color)
-                },
-            );
+        let color = if primary == Some(&lane.key) {
+            ACCENT
+        } else {
+            signal_color(signal.color)
+        };
+        let galley = ui
+            .painter()
+            .layout_no_wrap(signal.name.clone(), sans_font(9.0, 500), color);
+        let text_position = title_rect.center() - galley.size() * 0.5;
+        let text = egui::epaint::TextShape::new(text_position, galley, color)
+            .with_angle_and_anchor(-std::f32::consts::FRAC_PI_2, Align2::CENTER_CENTER);
+        ui.painter().with_clip_rect(axis_rect).add(text);
         if response.clicked() {
             state.apply(Command::SetPrimarySignal {
                 panel: panel_id,
@@ -1265,6 +1396,11 @@ mod tests {
         (state, panel_id)
     }
 
+    fn show_toolbar(ui: &mut Ui, rect: Rect, state: &mut AppState, panel_id: PanelId) {
+        let mut sidebar_state = SidebarState::default();
+        let _ = render_toolbar(ui, rect, state, panel_id, 120.0, &mut sidebar_state);
+    }
+
     fn input_scene() -> crate::chart::scene::ChartScene {
         crate::chart::scene::ChartScene {
             x_range: (60_000.0, 120_000.0),
@@ -1331,7 +1467,10 @@ mod tests {
         });
         let lane_layout =
             layout::compute_lanes((0.0, 0.0, 320.0, 120.0), &keys, LaneMode::Split, 0.0);
-        let click_pos = Pos2::new(lane_layout.lanes[1].x + 12.0, lane_layout.lanes[1].y + 8.0);
+        let click_pos = Pos2::new(
+            lane_layout.y_axis.0 + lane_layout.y_axis.2 - 8.0,
+            lane_layout.lanes[1].y + 8.0,
+        );
         let mut harness = Harness::builder().allow_missing_glyphs().build_ui(|ui| {
             render_lane_titles(
                 ui,
@@ -1898,10 +2037,10 @@ mod tests {
     #[test]
     fn pause_button_updates_view_state() {
         let (mut state, panel_id) = chart_state();
-        let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(400.0, 40.0));
+        let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(1000.0, 40.0));
         let mut harness = Harness::builder()
             .allow_missing_glyphs()
-            .build_ui(|ui| render_toolbar(ui, rect, &mut state, panel_id, 120.0));
+            .build_ui(|ui| show_toolbar(ui, rect, &mut state, panel_id));
 
         harness.get_by_label("暂停").click();
         harness.run();
@@ -1913,15 +2052,13 @@ mod tests {
     #[test]
     fn chart_display_menu_updates_persisted_options() {
         let (mut state, panel_id) = chart_state();
-        let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(400.0, 40.0));
+        let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(1000.0, 40.0));
         let mut harness = Harness::builder()
             .allow_missing_glyphs()
             .with_accessibility_check(false)
-            .build_ui(|ui| render_toolbar(ui, rect, &mut state, panel_id, 120.0));
+            .build_ui(|ui| show_toolbar(ui, rect, &mut state, panel_id));
 
-        harness.get_by_label("显示").click();
-        harness.run();
-        harness.get_by_label("显示网格").click();
+        harness.get_by_label("网格").click();
         harness.run();
         drop(harness);
 
@@ -1934,10 +2071,10 @@ mod tests {
         let (mut state, panel_id) = chart_state();
         state.chart.as_mut().unwrap().view.paused = true;
         state.chart.as_mut().unwrap().view.x = XView::Manual { lo: 30.0, hi: 60.0 };
-        let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(400.0, 40.0));
+        let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(1000.0, 40.0));
         let mut harness = Harness::builder()
             .allow_missing_glyphs()
-            .build_ui(|ui| render_toolbar(ui, rect, &mut state, panel_id, 120.0));
+            .build_ui(|ui| show_toolbar(ui, rect, &mut state, panel_id));
 
         harness.get_by_label("跟随").click();
         harness.run();
@@ -1956,10 +2093,10 @@ mod tests {
     #[test]
     fn time_format_button_cycles_view_format() {
         let (mut state, panel_id) = chart_state();
-        let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(400.0, 40.0));
+        let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(1000.0, 40.0));
         let mut harness = Harness::builder()
             .allow_missing_glyphs()
-            .build_ui(|ui| render_toolbar(ui, rect, &mut state, panel_id, 120.0));
+            .build_ui(|ui| show_toolbar(ui, rect, &mut state, panel_id));
 
         harness.get_by_label("秒").click();
         harness.run();
@@ -1974,20 +2111,24 @@ mod tests {
     #[test]
     fn lane_mode_button_toggles_overlay_and_split() {
         let (mut state, panel_id) = chart_state();
-        let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(400.0, 40.0));
+        let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(1000.0, 40.0));
         let mut harness = Harness::builder()
             .allow_missing_glyphs()
-            .build_ui(|ui| render_toolbar(ui, rect, &mut state, panel_id, 120.0));
+            .build_ui(|ui| show_toolbar(ui, rect, &mut state, panel_id));
 
         harness.get_by_label("叠加").click();
+        harness.run();
+        harness.get_by_label("信号分轨").click();
         harness.run();
         drop(harness);
         assert_eq!(state.chart.as_ref().unwrap().view.lanes, LaneMode::Split);
 
         let mut harness = Harness::builder()
             .allow_missing_glyphs()
-            .build_ui(|ui| render_toolbar(ui, rect, &mut state, panel_id, 120.0));
+            .build_ui(|ui| show_toolbar(ui, rect, &mut state, panel_id));
         harness.get_by_label("分轨").click();
+        harness.run();
+        harness.get_by_label("叠加视图").click();
         harness.run();
         drop(harness);
         assert_eq!(state.chart.as_ref().unwrap().view.lanes, LaneMode::Overlay);
