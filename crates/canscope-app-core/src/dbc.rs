@@ -263,6 +263,12 @@ impl DbcRegistry {
             .map(|dbc| dbc.messages.as_slice())
     }
 
+    pub fn resource_nodes(&self, path: impl AsRef<Path>) -> Option<&[String]> {
+        self.resources_by_path
+            .get(&canonical_or_original(path.as_ref()))
+            .map(|dbc| dbc.nodes.as_slice())
+    }
+
     pub fn chart_signals(&self, bus_id: u8) -> Vec<ChartSignalRef> {
         let Some(dbc) = self.merged.get(&bus_id) else {
             return Vec::new();
@@ -649,7 +655,7 @@ mod tests {
     fn resource_messages_are_available_without_channel_binding() {
         let path = temp_dbc(
             "resource_messages",
-            "BO_ 256 Engine: 1 ECU\n SG_ Speed : 0|8@1+ (1,0) [0|255] \"km/h\" ECU\n",
+            "BU_: ECU\nBO_ 256 Engine: 1 ECU\n SG_ Speed : 0|8@1+ (1,0) [0|255] \"km/h\" ECU\n",
         );
         let mut registry = DbcRegistry::default();
         registry.import(&path).unwrap();
@@ -658,6 +664,7 @@ mod tests {
         assert_eq!(messages.len(), 1);
         assert_eq!(messages[0].name, "Engine");
         assert_eq!(messages[0].signals[0].name, "Speed");
+        assert_eq!(registry.resource_nodes(&path).unwrap(), ["ECU"]);
         assert!(registry.bound_signal_groups(0).is_empty());
 
         fs::remove_file(path).ok();

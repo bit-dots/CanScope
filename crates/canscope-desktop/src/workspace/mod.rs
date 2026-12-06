@@ -104,6 +104,7 @@ pub fn render(
     let loop_scope = session.loop_scope();
     let dbc_resources = session.dbc_resources();
     let dbc_resource_messages = session.dbc_resource_messages();
+    let dbc_resource_nodes = session.dbc_resource_nodes();
     let channel_bindings = session.channel_bindings();
     let dbc_conflict = session.dbc_conflict_policy();
     let playlist_entries = session.playlist_entries();
@@ -476,6 +477,7 @@ pub fn render(
         &channel_bindings,
         dbc_conflict,
         &dbc_resource_messages,
+        &dbc_resource_nodes,
         dbc_error,
     ));
     events

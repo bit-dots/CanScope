@@ -34,7 +34,9 @@ pub struct ResourcePanelState {
     database_help_open: bool,
     resource_picker_open: bool,
     database_expanded_paths: std::collections::BTreeSet<PathBuf>,
+    database_expanded_sections: std::collections::BTreeSet<String>,
     database_expanded_messages: std::collections::BTreeSet<String>,
+    database_expanded_nodes: std::collections::BTreeSet<String>,
     database_properties_open: bool,
     expanded_nodes: std::collections::BTreeSet<String>,
     dirty: bool,
@@ -60,7 +62,9 @@ impl Default for ResourcePanelState {
             database_help_open: false,
             resource_picker_open: false,
             database_expanded_paths: std::collections::BTreeSet::new(),
+            database_expanded_sections: std::collections::BTreeSet::new(),
             database_expanded_messages: std::collections::BTreeSet::new(),
+            database_expanded_nodes: std::collections::BTreeSet::new(),
             database_properties_open: false,
             expanded_nodes: std::collections::BTreeSet::from([
                 "project:databases".to_string(),
@@ -118,6 +122,7 @@ pub fn render_dialogs(
     bindings: &[ChannelBinding],
     conflict: DbcConflictPolicy,
     resource_messages: &HashMap<PathBuf, &[DbcMessage]>,
+    resource_nodes: &HashMap<PathBuf, &[String]>,
     error: Option<&str>,
 ) -> Vec<Event> {
     let mut events = Vec::new();
@@ -191,6 +196,7 @@ pub fn render_dialogs(
                 bindings,
                 conflict,
                 resource_messages,
+                resource_nodes,
                 error,
                 size,
                 &mut close_dialog,
@@ -502,6 +508,7 @@ mod tests {
                     &bindings,
                     DbcConflictPolicy::LastWins,
                     &HashMap::new(),
+                    &HashMap::new(),
                     None,
                 );
             });
@@ -571,6 +578,7 @@ mod tests {
                     &bindings,
                     DbcConflictPolicy::LastWins,
                     &HashMap::new(),
+                    &HashMap::new(),
                     None,
                 );
             });
@@ -639,7 +647,9 @@ mod tests {
                 comment: None,
             },
         ];
-        let resource_messages = HashMap::from([(path, messages.as_slice())]);
+        let resource_messages = HashMap::from([(path.clone(), messages.as_slice())]);
+        let node_names = vec!["ECU".to_owned()];
+        let resource_nodes = HashMap::from([(path, node_names.as_slice())]);
         let mut panel_state = ResourcePanelState {
             database_dialog_open: true,
             ..ResourcePanelState::default()
@@ -656,6 +666,7 @@ mod tests {
                     &[],
                     DbcConflictPolicy::LastWins,
                     &resource_messages,
+                    &resource_nodes,
                     None,
                 );
             });
@@ -663,15 +674,32 @@ mod tests {
         harness.get_by_label("展开 engine.dbc").click();
         harness.run();
         harness
+            .get_by_role_and_label(egui::Role::Button, "Messages (2)")
+            .click();
+        harness.run();
+        harness
             .get_by_role_and_label(egui::Role::Button, "Engine")
             .click();
         harness.run();
         let _ = harness.get_by_role_and_label(egui::Role::Button, "Heartbeat");
+        harness
+            .get_by_role_and_label(egui::Role::Button, "Network nodes (1)")
+            .click();
+        harness.run();
+        harness
+            .get_by_role_and_label(egui::Role::Button, "ECU")
+            .click();
+        harness.run();
         drop(harness);
         assert!(
             panel_state
                 .database_expanded_messages
-                .contains("engine.dbc:256:false:Engine")
+                .contains("engine.dbc:messages:256:false")
+        );
+        assert!(
+            panel_state
+                .database_expanded_nodes
+                .contains("engine.dbc:node:ECU")
         );
     }
 
@@ -702,6 +730,7 @@ mod tests {
                     &resources,
                     &bindings,
                     DbcConflictPolicy::LastWins,
+                    &HashMap::new(),
                     &HashMap::new(),
                     None,
                 ));
@@ -747,6 +776,7 @@ mod tests {
                     &[],
                     &[],
                     DbcConflictPolicy::LastWins,
+                    &HashMap::new(),
                     &HashMap::new(),
                     None,
                 );

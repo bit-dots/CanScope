@@ -710,6 +710,22 @@ impl SessionRuntime {
             .collect()
     }
 
+    pub fn dbc_resource_nodes(&self) -> HashMap<PathBuf, &[String]> {
+        self.driver
+            .session
+            .dbc
+            .resources
+            .iter()
+            .filter_map(|resource| {
+                self.driver
+                    .session
+                    .dbc
+                    .resource_nodes(&resource.path)
+                    .map(|nodes| (resource.path.clone(), nodes))
+            })
+            .collect()
+    }
+
     pub fn dbc_signals(&self, bus_id: u8) -> Vec<ChartSignalRef> {
         self.driver.session.dbc.chart_signals(bus_id)
     }
