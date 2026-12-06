@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::data::client::{ChartDataClient, SignalSummary};
 use crate::theme::{
@@ -18,6 +18,12 @@ pub struct SidebarState {
     search: String,
     selected: BTreeSet<canscope_chartdata::SeriesKey>,
     range_anchor: Option<canscope_chartdata::SeriesKey>,
+    expanded_channels: BTreeSet<u8>,
+    selected_dbc: Option<(u8, String)>,
+    dbc_expanded: bool,
+    expanded_sections: BTreeSet<SignalTreeSection>,
+    expanded_messages: BTreeSet<(SignalTreeSection, u32, bool)>,
+    expanded_nodes: BTreeSet<String>,
     summary_cache: Option<SignalSummaryCache>,
 }
 
@@ -27,7 +33,19 @@ impl SidebarState {
         self.search.clear();
         self.selected.clear();
         self.range_anchor = None;
+        self.expanded_channels.clear();
+        self.selected_dbc = None;
+        self.dbc_expanded = true;
+        self.expanded_sections.clear();
+        self.expanded_messages.clear();
+        self.expanded_nodes.clear();
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum SignalTreeSection {
+    Messages,
+    NetworkNodes,
 }
 
 struct SignalSummaryCache {
@@ -343,14 +361,6 @@ pub fn render(
     events
 }
 
-#[derive(Clone, Copy)]
-enum SignalChoiceRow {
-    Channel(u8),
-    Dbc(usize),
-    Message(usize),
-    Signal(usize, usize),
-}
-
 fn render_add_signal_dialog(
     root: &mut Ui,
     state: &mut AppState,
@@ -364,145 +374,867 @@ fn render_add_signal_dialog(
         .into_iter()
         .flat_map(|chart| chart.signals.iter().map(|signal| signal.key.clone()))
         .collect();
-    let rows = visible_choice_rows(groups, &dialog.search);
-    let selectable_keys: Vec<_> = rows
+    let available_signals: Vec<_> = groups
         .iter()
-        .filter_map(|row| match row {
-            SignalChoiceRow::Signal(group_index, signal_index) => {
-                Some(groups[*group_index].signals[*signal_index].key.clone())
-            }
-            _ => None,
+        .flat_map(|group| group.signals.iter().cloned())
+        .collect();
+    let mut channels: BTreeMap<u8, BTreeSet<&str>> = BTreeMap::new();
+    for group in groups {
+        channels
+            .entry(group.bus_id)
+            .or_default()
+            .insert(&group.dbc_name);
+    }
+
+    let selected_dbc = dialog.selected_dbc.clone();
+    let query = dialog.search.trim().to_lowercase();
+    let selected_groups: Vec<_> = selected_dbc
+        .as_ref()
+        .map(|(bus_id, dbc_name)| {
+            groups
+                .iter()
+                .enumerate()
+                .filter(|(_, group)| group.bus_id == *bus_id && group.dbc_name == *dbc_name)
+                .filter(|(_, group)| signal_group_matches_query(group, &query))
+                .map(|(index, _)| index)
+                .collect()
+        })
+        .unwrap_or_default();
+    let selectable_keys: Vec<_> = selected_groups
+        .iter()
+        .flat_map(|index| {
+            let group = &groups[*index];
+            visible_signal_indices(group, &query)
+                .into_iter()
+                .map(|signal_index| group.signals[signal_index].key.clone())
         })
         .collect();
     let mut is_open = dialog.add_signal_dialog;
     let mut close_dialog = false;
-    egui::Window::new("添加曲线信号")
-        .open(&mut is_open)
-        .resizable(true)
-        .default_size([520.0, 480.0])
-        .show(root.ctx(), |ui| {
-            ui.label("仅显示已启用并绑定到逻辑通道的 DBC 信号。");
-            ui.label("新加入信号从加入时起采集，不会自动回填历史数据。");
-            ui.label("可用 Ctrl/Cmd 多选或 Shift 连选。");
-            ui.add(
-                egui::TextEdit::singleline(&mut dialog.search)
-                    .hint_text("搜索通道、报文 ID 或信号名称"),
-            );
-            egui::ScrollArea::vertical().show_rows(ui, 24.0, rows.len(), |ui, visible_rows| {
-                for row_index in visible_rows {
-                    match rows[row_index] {
-                        SignalChoiceRow::Channel(bus_id) => {
-                            ui.strong(format!("CAN {}", bus_id + 1));
-                        }
-                        SignalChoiceRow::Dbc(group_index) => {
-                            ui.label(format!("  DBC · {}", groups[group_index].dbc_name));
-                        }
-                        SignalChoiceRow::Message(group_index) => {
-                            let group = &groups[group_index];
-                            ui.label(format!(
-                                "    {} · {}0x{:X}{}",
-                                group.message_name,
-                                if group.is_extended { "EXT " } else { "" },
-                                group.can_id,
-                                if group.sender.is_empty() {
-                                    String::new()
-                                } else {
-                                    format!(" · {}", group.sender)
-                                }
-                            ));
-                        }
-                        SignalChoiceRow::Signal(group_index, signal_index) => {
-                            let signal = &groups[group_index].signals[signal_index];
-                            let mut checked = existing.contains(&signal.key)
-                                || dialog.selected.contains(&signal.key);
-                            let label = format!(
-                                "      {}{}",
-                                signal.name,
-                                if signal.unit.is_empty() {
-                                    String::new()
-                                } else {
-                                    format!(" ({})", signal.unit)
-                                }
-                            );
-                            let response = ui.add_enabled(
-                                !existing.contains(&signal.key),
-                                egui::Checkbox::new(&mut checked, label),
-                            );
-                            if response.changed() {
-                                let shift = ui.input(|input| input.modifiers.shift);
-                                if shift && checked {
-                                    let current = selectable_keys
-                                        .iter()
-                                        .position(|key| key == &signal.key)
-                                        .unwrap_or(0);
-                                    let anchor = dialog
-                                        .range_anchor
-                                        .as_ref()
-                                        .and_then(|anchor| {
-                                            selectable_keys.iter().position(|key| key == anchor)
-                                        })
-                                        .unwrap_or(current);
-                                    for key in
-                                        &selectable_keys[anchor.min(current)..=anchor.max(current)]
-                                    {
-                                        if !existing.contains(key) {
-                                            dialog.selected.insert(key.clone());
+    let window_id = root.scope_id().with("add-signal-dialog");
+    let modal_response = egui::Modal::new(window_id.with("modal"))
+        .backdrop_color(crate::theme::OVERLAY_BG)
+        .show(root.ctx(), |_modal_ui| {
+            let window_response = egui::Window::new("添加信号")
+                .id(window_id)
+                .order(egui::Order::Foreground)
+                .title_bar(false)
+                .collapsible(false)
+                .open(&mut is_open)
+                .resizable(true)
+                .default_size([720.0, 520.0])
+                .min_size([560.0, 360.0])
+                .frame(
+                    egui::Frame::new()
+                        .fill(BG_SECONDARY)
+                        .stroke(egui::Stroke::new(1.0, BORDER))
+                        .corner_radius(egui::CornerRadius::same(6))
+                        .inner_margin(egui::Margin::same(0)),
+                )
+                .show(root.ctx(), |ui| {
+                    ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                    let width = ui.available_width();
+                    let height = ui.available_height();
+
+                    let (header_rect, _) =
+                        ui.allocate_exact_size(egui::vec2(width, 36.0), egui::Sense::hover());
+                    ui.painter().rect_filled(header_rect, 0.0, BG_SECONDARY);
+                    ui.painter().line_segment(
+                        [header_rect.left_bottom(), header_rect.right_bottom()],
+                        egui::Stroke::new(1.0, BORDER),
+                    );
+                    ui.painter().text(
+                        header_rect.left_center() + egui::vec2(12.0, 0.0),
+                        egui::Align2::LEFT_CENTER,
+                        "添加信号",
+                        sans_font(12.0, 600),
+                        TEXT_PRIMARY,
+                    );
+                    let close_rect = egui::Rect::from_center_size(
+                        egui::pos2(header_rect.right() - 24.0, header_rect.center().y),
+                        egui::vec2(24.0, 24.0),
+                    );
+                    let close =
+                        ui.interact(close_rect, window_id.with("close"), egui::Sense::click());
+                    if close.hovered() {
+                        ui.painter().rect_filled(
+                            close_rect,
+                            egui::CornerRadius::same(4),
+                            BG_TERTIARY,
+                        );
+                    }
+                    ui.put(
+                        close_rect.shrink(5.0),
+                        components::icon_with_color(Lucide::X, 14.0, TEXT_SECONDARY),
+                    );
+                    close.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::Role::Button, true, "关闭")
+                    });
+                    if close.clicked() {
+                        close_dialog = true;
+                    }
+
+                    let footer_height = 36.0;
+                    let body_height = (height - 36.0 - footer_height).max(0.0);
+                    ui.horizontal(|ui| {
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(200.0, body_height),
+                            egui::Layout::top_down(egui::Align::Min),
+                            |left| {
+                                left.set_min_width(200.0);
+                                left.set_max_width(200.0);
+                                left.set_min_height(body_height);
+                                left.set_max_height(body_height);
+                                left.painter()
+                                    .rect_filled(left.max_rect(), 0.0, BG_SECONDARY);
+                                let (heading, _) = left.allocate_exact_size(
+                                    egui::vec2(200.0, 32.0),
+                                    egui::Sense::hover(),
+                                );
+                                left.painter().line_segment(
+                                    [heading.left_bottom(), heading.right_bottom()],
+                                    egui::Stroke::new(1.0, BORDER),
+                                );
+                                left.painter().text(
+                                    heading.left_center() + egui::vec2(10.0, 0.0),
+                                    egui::Align2::LEFT_CENTER,
+                                    "通道 / DBC",
+                                    sans_font(11.0, 600),
+                                    TEXT_SECONDARY,
+                                );
+                                egui::ScrollArea::vertical()
+                                    .id_salt("add-signal-dbc-list")
+                                    .auto_shrink([false, false])
+                                    .show(left, |list| {
+                                        if channels.is_empty() {
+                                            list.add_space(20.0);
+                                            list.label(
+                                                egui::RichText::new(
+                                                    "暂无绑定的 DBC 文件\n请先在数据库管理器中导入",
+                                                )
+                                                .font(sans_font(11.0, 400))
+                                                .color(TEXT_SECONDARY),
+                                            );
                                         }
+                                        for (bus_id, dbcs) in &channels {
+                                            let expanded =
+                                                dialog.expanded_channels.contains(bus_id);
+                                            let response = signal_picker_tree_row(
+                                                list,
+                                                0,
+                                                Some(if expanded {
+                                                    Lucide::ChevronDown
+                                                } else {
+                                                    Lucide::ChevronRight
+                                                }),
+                                                Some(Lucide::Radio),
+                                                format!("CAN {}", bus_id + 1),
+                                                Some(format!("{} DBC", dbcs.len())),
+                                                false,
+                                                false,
+                                                false,
+                                                28.0,
+                                            );
+                                            if response.clicked() {
+                                                if !dialog.expanded_channels.insert(*bus_id) {
+                                                    dialog.expanded_channels.remove(bus_id);
+                                                }
+                                            }
+                                            if dialog.expanded_channels.contains(bus_id) {
+                                                for dbc_name in dbcs {
+                                                    let selected = dialog.selected_dbc.as_ref()
+                                                        == Some(&(*bus_id, (*dbc_name).to_owned()));
+                                                    let dbc_response = signal_picker_tree_row(
+                                                        list,
+                                                        1,
+                                                        None,
+                                                        Some(Lucide::File),
+                                                        (*dbc_name).to_owned(),
+                                                        None,
+                                                        selected,
+                                                        false,
+                                                        false,
+                                                        26.0,
+                                                    );
+                                                    if dbc_response.clicked() && !selected {
+                                                        dialog.selected_dbc =
+                                                            Some((*bus_id, (*dbc_name).to_owned()));
+                                                        dialog.search.clear();
+                                                        dialog.selected.clear();
+                                                        dialog.range_anchor = None;
+                                                        dialog.dbc_expanded = true;
+                                                        dialog.expanded_sections.clear();
+                                                        dialog.expanded_messages.clear();
+                                                        dialog.expanded_nodes.clear();
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    });
+                            },
+                        );
+
+                        ui.separator();
+                        ui.allocate_ui_with_layout(
+                            egui::vec2((width - 201.0).max(0.0), body_height),
+                            egui::Layout::top_down(egui::Align::Min),
+                            |right| {
+                                right.set_min_height(body_height);
+                                right.set_max_height(body_height);
+                                right
+                                    .painter()
+                                    .rect_filled(right.max_rect(), 0.0, BG_SECONDARY);
+                                if let Some((_, dbc_name)) = dialog.selected_dbc.clone() {
+                                    render_signal_search(right, &mut dialog.search);
+                                    if selected_groups.is_empty() {
+                                        render_signal_empty_state(right, "没有匹配的信号");
+                                        return;
                                     }
-                                } else if checked {
-                                    dialog.selected.insert(signal.key.clone());
+                                    let root_row = signal_picker_tree_row(
+                                        right,
+                                        0,
+                                        Some(if dialog.dbc_expanded || !query.is_empty() {
+                                            Lucide::ChevronDown
+                                        } else {
+                                            Lucide::ChevronRight
+                                        }),
+                                        Some(Lucide::File),
+                                        dbc_name,
+                                        None,
+                                        false,
+                                        true,
+                                        false,
+                                        28.0,
+                                    );
+                                    if root_row.clicked() && query.is_empty() {
+                                        dialog.dbc_expanded = !dialog.dbc_expanded;
+                                    }
+                                    if dialog.dbc_expanded || !query.is_empty() {
+                                        render_signal_section(
+                                            right,
+                                            groups,
+                                            &selected_groups,
+                                            &selectable_keys,
+                                            &existing,
+                                            dialog,
+                                            SignalTreeSection::Messages,
+                                            "Messages",
+                                            &query,
+                                        );
+                                        render_signal_network_nodes(
+                                            right,
+                                            groups,
+                                            &selected_groups,
+                                            &selectable_keys,
+                                            &existing,
+                                            dialog,
+                                            &query,
+                                        );
+                                    }
                                 } else {
-                                    dialog.selected.remove(&signal.key);
+                                    render_signal_empty_state(right, "请在左侧选择一个 DBC 文件");
                                 }
-                                if !shift {
-                                    dialog.range_anchor = Some(signal.key.clone());
-                                }
-                            }
-                        }
-                    }
-                }
-            });
-            ui.separator();
-            ui.horizontal(|ui| {
-                ui.label(format!("已选 {} 项", dialog.selected.len()));
-                if ui
-                    .add_enabled(!dialog.selected.is_empty(), egui::Button::new("应用"))
-                    .clicked()
-                {
-                    events.extend(add_staged_signals(
-                        state,
-                        &groups
-                            .iter()
-                            .flat_map(|group| group.signals.iter().cloned())
-                            .collect::<Vec<_>>(),
-                        &dialog.selected,
-                    ));
-                    dialog.selected.clear();
-                    dialog.range_anchor = None;
-                }
-                if ui.button("确定").clicked() {
-                    if !dialog.selected.is_empty() {
-                        events.extend(add_staged_signals(
-                            state,
-                            &groups
-                                .iter()
-                                .flat_map(|group| group.signals.iter().cloned())
-                                .collect::<Vec<_>>(),
-                            &dialog.selected,
-                        ));
-                    }
-                    close_dialog = true;
-                    dialog.selected.clear();
-                    dialog.range_anchor = None;
-                }
-                if ui.button("取消").clicked() {
-                    close_dialog = true;
-                    dialog.selected.clear();
-                    dialog.range_anchor = None;
-                }
-            });
+                            },
+                        );
+                    });
+
+                    ui.separator();
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(width, footer_height),
+                        egui::Layout::left_to_right(egui::Align::Center),
+                        |footer| {
+                            footer.add_space(12.0);
+                            footer.label(
+                                egui::RichText::new(format!(
+                                    "已选中 {} 个信号",
+                                    dialog.selected.len()
+                                ))
+                                .font(sans_font(11.0, 400))
+                                .color(TEXT_SECONDARY),
+                            );
+                            footer.add_space(12.0);
+                            footer.label(
+                                egui::RichText::new("Ctrl/Cmd 多选，Shift 连选（同一报文内）")
+                                    .font(sans_font(10.0, 400))
+                                    .color(TEXT_MUTED),
+                            );
+                            footer.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |actions| {
+                                    actions.add_space(10.0);
+                                    if signal_picker_button(actions, "取消", false).clicked() {
+                                        close_dialog = true;
+                                    }
+                                    actions.add_space(6.0);
+                                    if signal_picker_button(actions, "应用", false).clicked()
+                                        && !dialog.selected.is_empty()
+                                    {
+                                        events.extend(add_staged_signals(
+                                            state,
+                                            &available_signals,
+                                            &dialog.selected,
+                                        ));
+                                        dialog.selected.clear();
+                                        dialog.range_anchor = None;
+                                    }
+                                    actions.add_space(6.0);
+                                    if signal_picker_button(actions, "确定", true).clicked() {
+                                        if !dialog.selected.is_empty() {
+                                            events.extend(add_staged_signals(
+                                                state,
+                                                &available_signals,
+                                                &dialog.selected,
+                                            ));
+                                        }
+                                        close_dialog = true;
+                                    }
+                                },
+                            );
+                        },
+                    );
+                });
+            window_response
         });
-    dialog.add_signal_dialog = is_open && !close_dialog;
+    dialog.add_signal_dialog = is_open && !close_dialog && !modal_response.should_close();
+    if close_dialog || !dialog.add_signal_dialog {
+        dialog.selected.clear();
+        dialog.range_anchor = None;
+    }
+}
+
+fn signal_picker_button(ui: &mut Ui, label: &str, primary: bool) -> egui::Response {
+    let (fill, stroke, text) = if primary {
+        (
+            ACCENT,
+            egui::Stroke::new(1.0, ACCENT),
+            crate::theme::ACCENT_FOREGROUND,
+        )
+    } else {
+        (
+            crate::theme::BG_PRIMARY,
+            egui::Stroke::new(1.0, BORDER),
+            TEXT_PRIMARY,
+        )
+    };
+    ui.add(
+        egui::Button::new(
+            egui::RichText::new(label)
+                .font(sans_font(11.0, 500))
+                .color(text),
+        )
+        .min_size(egui::vec2(0.0, 26.0))
+        .fill(fill)
+        .stroke(stroke)
+        .corner_radius(egui::CornerRadius::same(4)),
+    )
+}
+
+fn signal_group_matches_query(group: &DbcSignalGroup, query: &str) -> bool {
+    query.is_empty()
+        || group.dbc_name.to_lowercase().contains(query)
+        || group.message_name.to_lowercase().contains(query)
+        || group.sender.to_lowercase().contains(query)
+        || format!("0x{:X}", group.can_id)
+            .to_lowercase()
+            .contains(query)
+        || format!("can {}", group.bus_id + 1).contains(query)
+        || group.signals.iter().any(|signal| {
+            signal.name.to_lowercase().contains(query) || signal.unit.to_lowercase().contains(query)
+        })
+}
+
+fn visible_signal_indices(group: &DbcSignalGroup, query: &str) -> Vec<usize> {
+    let group_matches = query.is_empty()
+        || group.message_name.to_lowercase().contains(query)
+        || group.sender.to_lowercase().contains(query)
+        || format!("0x{:X}", group.can_id)
+            .to_lowercase()
+            .contains(query)
+        || format!("can {}", group.bus_id + 1).contains(query)
+        || group.dbc_name.to_lowercase().contains(query);
+    group
+        .signals
+        .iter()
+        .enumerate()
+        .filter(|(_, signal)| {
+            group_matches
+                || signal.name.to_lowercase().contains(query)
+                || signal.unit.to_lowercase().contains(query)
+        })
+        .map(|(index, _)| index)
+        .collect()
+}
+
+fn signal_picker_tree_row(
+    ui: &mut Ui,
+    depth: usize,
+    arrow: Option<Lucide>,
+    icon: Option<Lucide>,
+    label: String,
+    detail: Option<String>,
+    selected: bool,
+    accent_label: bool,
+    disabled: bool,
+    height: f32,
+) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), height),
+        egui::Sense::click(),
+    );
+    let text_color = if disabled {
+        TEXT_MUTED
+    } else if selected {
+        ACCENT
+    } else {
+        TEXT_PRIMARY
+    };
+    if selected {
+        ui.painter().rect_filled(
+            rect,
+            0.0,
+            crate::theme::BG_PRIMARY + ACCENT.linear_multiply(0.15),
+        );
+    } else if response.hovered() {
+        ui.painter()
+            .rect_filled(rect, 0.0, crate::theme::BG_TERTIARY.gamma_multiply(0.55));
+    }
+
+    let mut x = rect.left() + 8.0 + depth as f32 * 16.0;
+    if let Some(arrow) = arrow {
+        ui.put(
+            egui::Rect::from_min_size(egui::pos2(x, rect.center().y - 6.0), egui::vec2(12.0, 12.0)),
+            components::icon_with_color(arrow, 12.0, TEXT_SECONDARY),
+        );
+    }
+    x += 16.0;
+    if let Some(icon) = icon {
+        ui.put(
+            egui::Rect::from_min_size(egui::pos2(x, rect.center().y - 6.0), egui::vec2(12.0, 12.0)),
+            components::icon_with_color(
+                icon,
+                12.0,
+                if accent_label { ACCENT } else { TEXT_SECONDARY },
+            ),
+        );
+    }
+    x += 17.0;
+    ui.painter().text(
+        egui::pos2(x, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        &label,
+        sans_font(11.0, if selected || accent_label { 600 } else { 400 }),
+        text_color,
+    );
+    if let Some(detail) = detail {
+        ui.painter().text(
+            egui::pos2(rect.right() - 8.0, rect.center().y),
+            egui::Align2::RIGHT_CENTER,
+            detail,
+            mono_font(10.0, 400),
+            TEXT_SECONDARY,
+        );
+    }
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, !disabled, &label));
+    response
+}
+
+fn render_signal_search(ui: &mut Ui, search: &mut String) {
+    ui.add_space(10.0);
+    let width = ui.available_width();
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 30.0), egui::Sense::hover());
+    ui.painter()
+        .rect_filled(rect, egui::CornerRadius::same(4), crate::theme::BG_PRIMARY);
+    ui.painter().rect_stroke(
+        rect,
+        egui::CornerRadius::same(4),
+        egui::Stroke::new(1.0, BORDER),
+        egui::StrokeKind::Inside,
+    );
+    let content_rect = rect.shrink2(egui::vec2(9.0, 1.0));
+    ui.scope_builder(egui::UiBuilder::new().max_rect(content_rect), |search_ui| {
+        search_ui.spacing_mut().item_spacing.x = 6.0;
+        search_ui.horizontal(|search_ui| {
+            search_ui.add(components::icon_with_color(
+                Lucide::Search,
+                14.0,
+                TEXT_SECONDARY,
+            ));
+            let clear_width = if search.is_empty() { 0.0 } else { 20.0 };
+            let input_width =
+                (search_ui.available_width() - clear_width - search_ui.spacing().item_spacing.x)
+                    .max(0.0);
+            search_ui.add_sized(
+                egui::vec2(input_width, 28.0),
+                egui::TextEdit::singleline(search)
+                    .id_salt("add-signal-search")
+                    .hint_text("搜索当前 DBC 中的信号")
+                    .font(sans_font(11.0, 400))
+                    .margin(egui::Margin::ZERO)
+                    .background_color(egui::Color32::TRANSPARENT)
+                    .frame(egui::Frame::NONE),
+            );
+            if !search.is_empty() {
+                let clear_rect = egui::Rect::from_min_size(
+                    egui::pos2(
+                        search_ui.available_rect_before_wrap().right() - 20.0,
+                        rect.top() + 5.0,
+                    ),
+                    egui::vec2(20.0, 20.0),
+                );
+                let clear = search_ui.interact(
+                    clear_rect,
+                    search_ui.make_persistent_id("add-signal-search-clear"),
+                    egui::Sense::click(),
+                );
+                if clear.hovered() {
+                    search_ui.painter().rect_filled(
+                        clear_rect,
+                        egui::CornerRadius::same(3),
+                        BG_TERTIARY,
+                    );
+                }
+                search_ui.put(
+                    clear_rect.shrink(4.0),
+                    components::icon_with_color(Lucide::X, 12.0, TEXT_SECONDARY),
+                );
+                clear.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::Role::Button, true, "清空信号搜索")
+                });
+                if clear.clicked() {
+                    search.clear();
+                }
+            }
+        });
+    });
+    ui.add_space(6.0);
+}
+
+fn render_signal_empty_state(ui: &mut Ui, message: &str) {
+    let rect = ui.available_rect_before_wrap();
+    ui.painter().text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        message,
+        sans_font(12.0, 400),
+        TEXT_SECONDARY,
+    );
+    ui.advance_cursor_after_rect(rect);
+}
+
+fn render_signal_section(
+    ui: &mut Ui,
+    groups: &[DbcSignalGroup],
+    group_indices: &[usize],
+    selectable_keys: &[canscope_chartdata::SeriesKey],
+    existing: &BTreeSet<canscope_chartdata::SeriesKey>,
+    dialog: &mut SidebarState,
+    section: SignalTreeSection,
+    title: &str,
+    query: &str,
+) {
+    let expanded = !query.is_empty() || dialog.expanded_sections.contains(&section);
+    let response = signal_picker_tree_row(
+        ui,
+        1,
+        Some(if expanded {
+            Lucide::ChevronDown
+        } else {
+            Lucide::ChevronRight
+        }),
+        Some(Lucide::Layers),
+        title.to_owned(),
+        Some(group_indices.len().to_string()),
+        false,
+        false,
+        false,
+        30.0,
+    );
+    if response.clicked() && query.is_empty() {
+        if !dialog.expanded_sections.insert(section) {
+            dialog.expanded_sections.remove(&section);
+        }
+    }
+    if !expanded {
+        return;
+    }
+    for group_index in group_indices {
+        render_signal_message(
+            ui,
+            &groups[*group_index],
+            section,
+            2,
+            selectable_keys,
+            existing,
+            dialog,
+            query,
+        );
+    }
+}
+
+fn render_signal_network_nodes(
+    ui: &mut Ui,
+    groups: &[DbcSignalGroup],
+    group_indices: &[usize],
+    selectable_keys: &[canscope_chartdata::SeriesKey],
+    existing: &BTreeSet<canscope_chartdata::SeriesKey>,
+    dialog: &mut SidebarState,
+    query: &str,
+) {
+    let mut nodes: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+    for index in group_indices {
+        let sender = &groups[*index].sender;
+        if !sender.trim().is_empty() {
+            nodes.entry(sender.clone()).or_default().push(*index);
+        }
+    }
+    if nodes.is_empty() {
+        return;
+    }
+    let section = SignalTreeSection::NetworkNodes;
+    let expanded = !query.is_empty() || dialog.expanded_sections.contains(&section);
+    let response = signal_picker_tree_row(
+        ui,
+        1,
+        Some(if expanded {
+            Lucide::ChevronDown
+        } else {
+            Lucide::ChevronRight
+        }),
+        Some(Lucide::Layers),
+        "Network nodes".to_owned(),
+        Some(nodes.len().to_string()),
+        false,
+        false,
+        false,
+        30.0,
+    );
+    if response.clicked() && query.is_empty() {
+        if !dialog.expanded_sections.insert(section) {
+            dialog.expanded_sections.remove(&section);
+        }
+    }
+    if !expanded {
+        return;
+    }
+    for (node, message_indices) in nodes {
+        let expanded_node = !query.is_empty() || dialog.expanded_nodes.contains(&node);
+        let signal_count: usize = message_indices
+            .iter()
+            .map(|index| visible_signal_indices(&groups[*index], query).len())
+            .sum();
+        let response = signal_picker_tree_row(
+            ui,
+            2,
+            Some(if expanded_node {
+                Lucide::ChevronDown
+            } else {
+                Lucide::ChevronRight
+            }),
+            Some(Lucide::Cpu),
+            node.clone(),
+            Some(format!(
+                "{} msgs · {signal_count} sigs",
+                message_indices.len()
+            )),
+            false,
+            true,
+            false,
+            26.0,
+        );
+        if response.clicked() && query.is_empty() {
+            if !dialog.expanded_nodes.insert(node.clone()) {
+                dialog.expanded_nodes.remove(&node);
+            }
+        }
+        if expanded_node {
+            for group_index in message_indices {
+                render_signal_message(
+                    ui,
+                    &groups[group_index],
+                    section,
+                    3,
+                    selectable_keys,
+                    existing,
+                    dialog,
+                    query,
+                );
+            }
+        }
+    }
+}
+
+fn render_signal_message(
+    ui: &mut Ui,
+    group: &DbcSignalGroup,
+    section: SignalTreeSection,
+    depth: usize,
+    selectable_keys: &[canscope_chartdata::SeriesKey],
+    existing: &BTreeSet<canscope_chartdata::SeriesKey>,
+    dialog: &mut SidebarState,
+    query: &str,
+) {
+    let key = (section, group.can_id, group.is_extended);
+    let expanded = !query.is_empty() || dialog.expanded_messages.contains(&key);
+    let detail = format!(
+        "0x{:X} {} · {}",
+        group.can_id,
+        if group.is_extended { "EXT" } else { "STD" },
+        group.sender
+    );
+    let response = signal_picker_tree_row(
+        ui,
+        depth,
+        Some(if expanded {
+            Lucide::ChevronDown
+        } else {
+            Lucide::ChevronRight
+        }),
+        Some(Lucide::Mail),
+        group.message_name.clone(),
+        Some(detail),
+        false,
+        false,
+        false,
+        26.0,
+    );
+    if response.clicked() && query.is_empty() {
+        if !dialog.expanded_messages.insert(key) {
+            dialog.expanded_messages.remove(&key);
+        }
+    }
+    if !expanded {
+        return;
+    }
+    for signal_index in visible_signal_indices(group, query) {
+        let signal = &group.signals[signal_index];
+        let is_existing = existing.contains(&signal.key);
+        let selected = dialog.selected.contains(&signal.key);
+        let (rect, response) =
+            ui.allocate_exact_size(egui::vec2(ui.available_width(), 26.0), egui::Sense::click());
+        if selected {
+            ui.painter().rect_filled(
+                rect,
+                egui::CornerRadius::same(3),
+                crate::theme::BG_PRIMARY + ACCENT.linear_multiply(0.25),
+            );
+            ui.painter().rect_filled(
+                egui::Rect::from_min_size(rect.left_top(), egui::vec2(3.0, rect.height())),
+                0.0,
+                ACCENT,
+            );
+        } else if response.hovered() && !is_existing {
+            ui.painter()
+                .rect_filled(rect, 0.0, ACCENT.gamma_multiply(0.06));
+        }
+
+        let x = rect.left() + 8.0 + depth as f32 * 16.0 + 16.0;
+        ui.put(
+            egui::Rect::from_min_size(egui::pos2(x, rect.center().y - 6.0), egui::vec2(12.0, 12.0)),
+            components::icon_with_color(
+                Lucide::Activity,
+                12.0,
+                if is_existing {
+                    TEXT_MUTED
+                } else {
+                    TEXT_SECONDARY
+                },
+            ),
+        );
+        let check_rect = egui::Rect::from_min_size(
+            egui::pos2(x + 16.0, rect.center().y - 6.0),
+            egui::vec2(12.0, 12.0),
+        );
+        ui.painter().rect(
+            check_rect,
+            egui::CornerRadius::same(2),
+            if selected {
+                ACCENT
+            } else {
+                crate::theme::BG_PRIMARY
+            },
+            egui::Stroke::new(
+                1.0,
+                if is_existing || selected {
+                    ACCENT
+                } else {
+                    BORDER
+                },
+            ),
+            egui::StrokeKind::Inside,
+        );
+        if selected || is_existing {
+            ui.put(
+                check_rect.shrink(2.0),
+                components::icon_with_color(
+                    Lucide::Check,
+                    8.0,
+                    if selected {
+                        crate::theme::BG_PRIMARY
+                    } else {
+                        crate::theme::SUCCESS
+                    },
+                ),
+            );
+        }
+        let label_color = if is_existing {
+            TEXT_MUTED
+        } else if selected {
+            ACCENT
+        } else {
+            TEXT_PRIMARY
+        };
+        ui.painter().text(
+            egui::pos2(x + 34.0, rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            &signal.name,
+            sans_font(11.0, if selected { 600 } else { 500 }),
+            label_color,
+        );
+        if !signal.unit.is_empty() {
+            ui.painter().text(
+                egui::pos2(rect.right() - 10.0, rect.center().y),
+                egui::Align2::RIGHT_CENTER,
+                &signal.unit,
+                sans_font(10.0, 400),
+                TEXT_SECONDARY,
+            );
+        }
+        response.widget_info(|| {
+            egui::WidgetInfo::selected(
+                egui::Role::CheckBox,
+                !is_existing,
+                selected || is_existing,
+                &signal.name,
+            )
+        });
+        if response.clicked() && !is_existing {
+            let checked = !selected;
+            let shift = ui.input(|input| input.modifiers.shift);
+            if shift && checked {
+                let current = selectable_keys
+                    .iter()
+                    .position(|key| key == &signal.key)
+                    .unwrap_or(0);
+                let anchor = dialog
+                    .range_anchor
+                    .as_ref()
+                    .and_then(|anchor| selectable_keys.iter().position(|key| key == anchor))
+                    .unwrap_or(current);
+                for key in &selectable_keys[anchor.min(current)..=anchor.max(current)] {
+                    if !existing.contains(key) {
+                        dialog.selected.insert(key.clone());
+                    }
+                }
+            } else if checked {
+                dialog.selected.insert(signal.key.clone());
+            } else {
+                dialog.selected.remove(&signal.key);
+            }
+            if !shift {
+                dialog.range_anchor = Some(signal.key.clone());
+            }
+        }
+    }
 }
 
 fn add_staged_signals(
@@ -538,73 +1270,12 @@ fn add_staged_signals(
     events
 }
 
-fn visible_choice_rows(groups: &[DbcSignalGroup], search: &str) -> Vec<SignalChoiceRow> {
-    let query = search.trim().to_lowercase();
-    let mut sorted: Vec<_> = groups
-        .iter()
-        .enumerate()
-        .filter(|(_, group)| {
-            query.is_empty()
-                || group.dbc_name.to_lowercase().contains(&query)
-                || group.message_name.to_lowercase().contains(&query)
-                || group.sender.to_lowercase().contains(&query)
-                || group.signals.iter().any(|signal| {
-                    signal.name.to_lowercase().contains(&query)
-                        || signal.unit.to_lowercase().contains(&query)
-                        || format!("0x{:X}", group.can_id)
-                            .to_lowercase()
-                            .contains(&query)
-                        || format!("can {}", group.bus_id + 1).contains(&query)
-                })
-        })
-        .collect();
-    sorted.sort_by(|(_, left), (_, right)| {
-        (left.bus_id, &left.dbc_name, left.can_id, left.is_extended).cmp(&(
-            right.bus_id,
-            &right.dbc_name,
-            right.can_id,
-            right.is_extended,
-        ))
-    });
-
-    let mut rows = Vec::new();
-    let mut previous_channel = None;
-    let mut previous_dbc: Option<(u8, String)> = None;
-    for (group_index, group) in sorted {
-        let channel = group.bus_id;
-        if previous_channel != Some(channel) {
-            rows.push(SignalChoiceRow::Channel(channel));
-            previous_channel = Some(channel);
-        }
-        let dbc = (channel, group.dbc_name.clone());
-        if previous_dbc.as_ref() != Some(&dbc) {
-            rows.push(SignalChoiceRow::Dbc(group_index));
-            previous_dbc = Some(dbc);
-        }
-        rows.push(SignalChoiceRow::Message(group_index));
-        for (signal_index, signal) in group.signals.iter().enumerate() {
-            if query.is_empty()
-                || signal.name.to_lowercase().contains(&query)
-                || signal.unit.to_lowercase().contains(&query)
-                || format!("0x{:X}", group.can_id)
-                    .to_lowercase()
-                    .contains(&query)
-                || format!("can {}", group.bus_id + 1).contains(&query)
-                || group.message_name.to_lowercase().contains(&query)
-                || group.dbc_name.to_lowercase().contains(&query)
-                || group.sender.to_lowercase().contains(&query)
-            {
-                rows.push(SignalChoiceRow::Signal(group_index, signal_index));
-            }
-        }
-    }
-    rows
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use canscope_chartdata::SeriesKey;
+    use egui_kittest::{Harness, kittest::Queryable};
+    use std::{cell::RefCell, rc::Rc};
 
     fn signal(name: &str, bus_id: u8, can_id: u32) -> ChartSignalRef {
         ChartSignalRef {
@@ -637,8 +1308,24 @@ mod tests {
     }
 
     #[test]
-    fn signal_search_rows_keep_channel_and_message_hierarchy() {
+    fn signal_search_matches_message_metadata_and_filters_signal_rows() {
         let groups = [DbcSignalGroup {
+            bus_id: 0,
+            dbc_name: "engine.dbc".into(),
+            message_name: "Engine".into(),
+            sender: "ECU".into(),
+            can_id: 0x100,
+            is_extended: false,
+            signals: vec![signal("Speed", 0, 0x100), signal("Load", 0, 0x100)],
+        }];
+        assert!(signal_group_matches_query(&groups[0], "engine"));
+        assert_eq!(visible_signal_indices(&groups[0], "engine"), [0, 1]);
+        assert_eq!(visible_signal_indices(&groups[0], "speed"), [0]);
+    }
+
+    #[test]
+    fn add_signal_dialog_uses_channel_dbc_and_two_section_tree_layout() {
+        let groups = vec![DbcSignalGroup {
             bus_id: 0,
             dbc_name: "engine.dbc".into(),
             message_name: "Engine".into(),
@@ -647,13 +1334,61 @@ mod tests {
             is_extended: false,
             signals: vec![signal("Speed", 0, 0x100)],
         }];
-        let rows = visible_choice_rows(&groups, "speed");
+        let state = AppState::default();
+        let mut dialog = SidebarState::default();
+        dialog.add_signal_dialog = true;
+        let events = Vec::new();
+        let state = Rc::new(RefCell::new(state));
+        let dialog = Rc::new(RefCell::new(dialog));
+        let events = Rc::new(RefCell::new(events));
+        let state_for_ui = Rc::clone(&state);
+        let dialog_for_ui = Rc::clone(&dialog);
+        let events_for_ui = Rc::clone(&events);
+        let groups_for_ui = groups.clone();
+        let mut harness = Harness::builder()
+            .with_size([1000.0, 800.0])
+            .allow_missing_glyphs()
+            .with_accessibility_check(false)
+            .build_ui(|ui| {
+                render_add_signal_dialog(
+                    ui,
+                    &mut state_for_ui.borrow_mut(),
+                    &mut dialog_for_ui.borrow_mut(),
+                    &groups_for_ui,
+                    &mut events_for_ui.borrow_mut(),
+                );
+            });
 
-        assert!(matches!(rows[0], SignalChoiceRow::Channel(0)));
-        assert!(matches!(rows[1], SignalChoiceRow::Dbc(0)));
-        assert!(matches!(rows[2], SignalChoiceRow::Message(0)));
-        assert!(matches!(rows[3], SignalChoiceRow::Signal(0, 0)));
-        assert_eq!(rows.len(), 4);
+        harness
+            .get_by_role_and_label(egui::Role::Button, "CAN 1")
+            .click();
+        harness.run();
+        harness
+            .get_by_role_and_label(egui::Role::Button, "engine.dbc")
+            .click();
+        harness.run();
+        harness
+            .get_by_role_and_label(egui::Role::Button, "Messages")
+            .click();
+        harness.run();
+        harness
+            .get_by_role_and_label(egui::Role::Button, "Engine")
+            .click();
+        harness.run();
+        harness.get_by_role_and_label(egui::Role::CheckBox, "Speed");
+        harness.get_by_role_and_label(egui::Role::Button, "Network nodes");
+        harness
+            .get_by_role_and_label(egui::Role::CheckBox, "Speed")
+            .click();
+        harness.run();
+        harness.get_by_label("已选中 1 个信号");
+        harness.get_by_label("应用").click();
+        harness.run();
+        drop(harness);
+        assert_eq!(
+            state.borrow().chart.as_ref().unwrap().signals,
+            vec![signal("Speed", 0, 0x100)]
+        );
     }
 
     #[test]
