@@ -1022,6 +1022,55 @@ fn signal_search_input(search: &mut String) -> egui::TextEdit<'_> {
         .align(egui::Align2::LEFT_CENTER)
 }
 
+fn render_signal_search_contents(ui: &mut Ui, search: &mut String, rect: egui::Rect) -> egui::Rect {
+    ui.spacing_mut().item_spacing.x = 6.0;
+    ui.horizontal_centered(|search_ui| {
+        let icon = search_ui.add(components::icon_with_color(
+            Lucide::Search,
+            14.0,
+            TEXT_SECONDARY,
+        ));
+        let clear_width = if search.is_empty() { 0.0 } else { 20.0 };
+        let input_width =
+            (search_ui.available_width() - clear_width - search_ui.spacing().item_spacing.x)
+                .max(0.0);
+        search_ui.add_sized(egui::vec2(input_width, 28.0), signal_search_input(search));
+        if !search.is_empty() {
+            let clear_rect = egui::Rect::from_min_size(
+                egui::pos2(
+                    search_ui.available_rect_before_wrap().right() - 20.0,
+                    rect.top() + 5.0,
+                ),
+                egui::vec2(20.0, 20.0),
+            );
+            let clear = search_ui.interact(
+                clear_rect,
+                search_ui.make_persistent_id("add-signal-search-clear"),
+                egui::Sense::click(),
+            );
+            if clear.hovered() {
+                search_ui.painter().rect_filled(
+                    clear_rect,
+                    egui::CornerRadius::same(3),
+                    BG_TERTIARY,
+                );
+            }
+            search_ui.put(
+                clear_rect.shrink(4.0),
+                components::icon_with_color(Lucide::X, 12.0, TEXT_SECONDARY),
+            );
+            clear.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::Role::Button, true, "清空信号搜索")
+            });
+            if clear.clicked() {
+                search.clear();
+            }
+        }
+        icon.rect
+    })
+    .inner
+}
+
 fn render_signal_search(ui: &mut Ui, search: &mut String) {
     ui.add_space(10.0);
     let (row_rect, _) =
@@ -1037,50 +1086,7 @@ fn render_signal_search(ui: &mut Ui, search: &mut String) {
     );
     let content_rect = rect.shrink2(egui::vec2(9.0, 1.0));
     ui.scope_builder(egui::UiBuilder::new().max_rect(content_rect), |search_ui| {
-        search_ui.spacing_mut().item_spacing.x = 6.0;
-        search_ui.horizontal(|search_ui| {
-            search_ui.add(components::icon_with_color(
-                Lucide::Search,
-                14.0,
-                TEXT_SECONDARY,
-            ));
-            let clear_width = if search.is_empty() { 0.0 } else { 20.0 };
-            let input_width =
-                (search_ui.available_width() - clear_width - search_ui.spacing().item_spacing.x)
-                    .max(0.0);
-            search_ui.add_sized(egui::vec2(input_width, 28.0), signal_search_input(search));
-            if !search.is_empty() {
-                let clear_rect = egui::Rect::from_min_size(
-                    egui::pos2(
-                        search_ui.available_rect_before_wrap().right() - 20.0,
-                        rect.top() + 5.0,
-                    ),
-                    egui::vec2(20.0, 20.0),
-                );
-                let clear = search_ui.interact(
-                    clear_rect,
-                    search_ui.make_persistent_id("add-signal-search-clear"),
-                    egui::Sense::click(),
-                );
-                if clear.hovered() {
-                    search_ui.painter().rect_filled(
-                        clear_rect,
-                        egui::CornerRadius::same(3),
-                        BG_TERTIARY,
-                    );
-                }
-                search_ui.put(
-                    clear_rect.shrink(4.0),
-                    components::icon_with_color(Lucide::X, 12.0, TEXT_SECONDARY),
-                );
-                clear.widget_info(|| {
-                    egui::WidgetInfo::labeled(egui::Role::Button, true, "清空信号搜索")
-                });
-                if clear.clicked() {
-                    search.clear();
-                }
-            }
-        });
+        render_signal_search_contents(search_ui, search, rect);
     });
     ui.add_space(6.0);
 }
@@ -1512,6 +1518,32 @@ mod tests {
                 assert!(
                     (text_center_y - input_center_y).abs() <= 0.5,
                     "search text should be centered in the input: text_y={text_center_y}, input_y={input_center_y}"
+                );
+            });
+        harness.run();
+    }
+
+    #[test]
+    fn signal_search_icon_is_vertically_centered_in_its_input() {
+        let mut search = String::new();
+        let mut harness = Harness::builder()
+            .with_size([320.0, 80.0])
+            .allow_missing_glyphs()
+            .build_ui(|ui| {
+                ui.allocate_ui_with_layout(
+                    egui::vec2(280.0, 28.0),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |row_ui| {
+                        let row_rect = row_ui.max_rect();
+                        let icon_rect =
+                            render_signal_search_contents(row_ui, &mut search, row_rect);
+                        assert!(
+                            (icon_rect.center().y - row_rect.center().y).abs() <= 0.5,
+                            "search icon should be centered in the input: icon_y={}, input_y={}",
+                            icon_rect.center().y,
+                            row_rect.center().y
+                        );
+                    },
                 );
             });
         harness.run();
