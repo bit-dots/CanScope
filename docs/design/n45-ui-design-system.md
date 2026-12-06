@@ -249,7 +249,7 @@ egui-lucide = "0.2.0"                                    # 依赖 egui ^0.37
 ### P4 报文监控表
 
 - 参考：`FrameTable.tsx` 及其 CSS、`frame-monitor-audit.md`。
-- 任务：工具栏 40px（查找/暂停/时间格式/列/清空/自动跟随）；FilterBar 30px；表头 13/600、2px 底边、sticky；行 28px、hover bg-tertiary、选中 tint；Mono 数据列；功能色徽标；变化字节高亮（warning 闪烁 300~450ms）；信号子行；属性面板；右键菜单；空/加载/错误状态。
+- 任务：工具栏 40px（查找/暂停/时间格式/列/清空/自动跟随）；FilterBar 30px；表头 13/600、2px 底边、sticky；行 28px、hover bg-tertiary、选中 tint；Mono 数据列；功能色徽标；变化字节高亮（warning 闪烁 300~450ms）；信号子行（时间列按帧展开，使用当前通道绑定的 DBC 解码，展示物理值、单位、值表标签和信号注释）；属性面板；右键菜单；空/加载/错误状态。
 - 验收：100k 行滚动视觉；列宽/显隐；选中/多选；右键菜单；高亮动画。
 
 ### P5 回放面板
