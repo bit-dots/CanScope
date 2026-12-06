@@ -12,6 +12,7 @@
 
 - 本文是原生化落地的实施基线：模块划分、技术选型、UI/图表/数据设计、迁移阶段与验收。
 - 开发者/agent 先读 [native-desktop-architecture.md](native-desktop-architecture.md) 的 §1（需求）、§2（决策）、§4（数据层），再按本文实施。
+- **Legacy 参照原则**：legacy 用于理解既有功能意图、交互语义和视觉方向，不是原生实现的模板；不得机械照搬 DOM/CSS 结构、像素布局或 Web 专属交互。应优先采用 egui 的布局、`Painter`、响应与状态模型实现；在保留用户目标和关键行为的前提下，按 egui 特性调整细节，并验证适配后的交互结果。
 - **不要更换技术栈**（egui/eframe + wgpu），除非本文 §15 的退出条件被触发并修订文档。
 - 当前状态（2026-12-04）：N0 Spike 完成；N1 `canscope-chartdata`（tag `egui-n1`）、N2 应用外壳（tag `egui-n2`）、N3 图表交互（tag `egui-n3`）完成；**N4 其余面板与真实数据接入完成（功能与手工验收，统一基准已接入；待真实窗口/WGPU 性能测量）**；**N4.5 UI 设计系统与打磨详细设计已产出（[n45-ui-design-system.md](n45-ui-design-system.md)），待评审后按页面实施**；N5 发布需在 N4.5 通过后执行；N5 详细设计已产出（[n5-release-detailed-design.md](n5-release-detailed-design.md)）。命令行/拖放打开、运行日志写文件按决策延后（不影响 N4），Ribbon 播放控制保留在回放面板。开发分支 `egui`，本地开发、暂不 push。
 - 基准与结果见 [native-desktop-architecture.md](native-desktop-architecture.md) §7.6；基准代码与运行说明保留在 `spike` 分支（不纳入 main）。
