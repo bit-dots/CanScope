@@ -332,6 +332,36 @@ fn chart_snapshot(
     })
 }
 
+fn menu_icon_button<R>(
+    ui: &mut Ui,
+    icon: Lucide,
+    contents: impl FnOnce(&mut Ui) -> R,
+) -> egui::Response {
+    let button = egui::Button::new("")
+        .min_size(egui::vec2(28.0, 28.0))
+        .corner_radius(egui::CornerRadius::same(4));
+    let (response, menu) = egui::containers::menu::MenuButton::from_button(button).ui(ui, contents);
+    let icon_rect = Rect::from_center_size(
+        response.rect.left_center() + egui::vec2(8.5, 0.0),
+        egui::vec2(14.0, 14.0),
+    );
+    ui.put(icon_rect, components::icon(icon, 14.0).image().alt_text(""));
+    let chevron = if menu.is_some() {
+        Lucide::ChevronUp
+    } else {
+        Lucide::ChevronDown
+    };
+    let chevron_rect = Rect::from_center_size(
+        response.rect.right_center() - egui::vec2(7.0, 0.0),
+        egui::vec2(12.0, 12.0),
+    );
+    ui.put(
+        chevron_rect,
+        components::icon(chevron, 12.0).image().alt_text(""),
+    );
+    response
+}
+
 pub(crate) fn render_toolbar(
     ui: &mut Ui,
     rect: Rect,
@@ -548,14 +578,7 @@ pub(crate) fn render_toolbar(
                     }
 
                     let mut selected_lane_mode = view.lanes;
-                    let view_mode_button =
-                        egui::Button::image(components::icon(Lucide::PanelsTopLeft, 14.0).image())
-                            .min_size(egui::vec2(28.0, 28.0))
-                            .corner_radius(egui::CornerRadius::same(4));
-                    let (view_mode_response, _) = egui::containers::menu::MenuButton::from_button(
-                        view_mode_button,
-                    )
-                    .ui(ui, |ui| {
+                    let view_mode_response = menu_icon_button(ui, Lucide::PanelsTopLeft, |ui| {
                         ui.selectable_value(&mut selected_lane_mode, LaneMode::Overlay, "叠加视图");
                         ui.selectable_value(&mut selected_lane_mode, LaneMode::Split, "信号分轨");
                     });
@@ -571,31 +594,23 @@ pub(crate) fn render_toolbar(
                     }
 
                     let mut selected_time_format = view.time_format;
-                    let time_format_button =
-                        egui::Button::image(components::icon(Lucide::ListClock, 14.0).image())
-                            .min_size(egui::vec2(28.0, 28.0))
-                            .corner_radius(egui::CornerRadius::same(4));
-                    let (time_format_response, _) =
-                        egui::containers::menu::MenuButton::from_button(time_format_button).ui(
-                            ui,
-                            |ui| {
-                                ui.selectable_value(
-                                    &mut selected_time_format,
-                                    TimeFormat::RelativeSecs,
-                                    "相对时间（秒）",
-                                );
-                                ui.selectable_value(
-                                    &mut selected_time_format,
-                                    TimeFormat::RelativeMmSs,
-                                    "相对时间（mm:ss）",
-                                );
-                                ui.selectable_value(
-                                    &mut selected_time_format,
-                                    TimeFormat::Clock,
-                                    "相对时间（HH:mm:ss.mmm）",
-                                );
-                            },
+                    let time_format_response = menu_icon_button(ui, Lucide::ListClock, |ui| {
+                        ui.selectable_value(
+                            &mut selected_time_format,
+                            TimeFormat::RelativeSecs,
+                            "相对时间（秒）",
                         );
+                        ui.selectable_value(
+                            &mut selected_time_format,
+                            TimeFormat::RelativeMmSs,
+                            "相对时间（mm:ss）",
+                        );
+                        ui.selectable_value(
+                            &mut selected_time_format,
+                            TimeFormat::Clock,
+                            "相对时间（HH:mm:ss.mmm）",
+                        );
+                    });
                     let time_format_tooltip =
                         format!("X 轴时间格式：{}", time_format_label(view.time_format));
                     time_format_response.widget_info(|| {
