@@ -15,7 +15,7 @@ use crate::theme::{
     ACCENT, BG_PRIMARY, BG_SECONDARY, BORDER, CHART_CYAN, CHART_ORANGE, OVERLAY_BG, TEXT_PRIMARY,
     TEXT_SECONDARY, mono_font, sans_font, signal_color,
 };
-use crate::ui::components::{self, ButtonVariant};
+use crate::ui::components;
 use crate::ui::sidebar::SidebarState;
 use canscope_chartdata::SeriesKey;
 use wgpu::TextureFormat;
@@ -438,48 +438,59 @@ pub(crate) fn render_toolbar(
                     toolbar_separator(ui);
 
                     let sidebar_visible = state.ui.sidebar_visible;
-                    if components::button_with_icon(
+                    if toolbar_icon_button(
                         ui,
                         if sidebar_visible {
                             Lucide::PanelLeftClose
                         } else {
                             Lucide::PanelLeftOpen
                         },
-                        "信号",
                         if sidebar_visible {
-                            ButtonVariant::Toggle
+                            "隐藏侧栏"
                         } else {
-                            ButtonVariant::Default
+                            "显示侧栏"
                         },
+                        sidebar_visible,
                     )
-                    .on_hover_text(if sidebar_visible {
-                        "隐藏侧栏"
-                    } else {
-                        "显示侧栏"
-                    })
                     .clicked()
                     {
                         state.apply(Command::ToggleSidebar);
                     }
 
-                    for (icon, label, active) in [
-                        (Lucide::Grid3x3, "网格", view.grid_enabled),
-                        (Lucide::ChartScatter, "采样点", view.sample_markers),
-                        (Lucide::Scaling, "Y适配", view.y_auto_fit),
-                    ] {
-                        if components::button_with_icon(
-                            ui,
-                            icon,
-                            label,
-                            if active {
-                                ButtonVariant::Toggle
+                    for (icon, setting, tooltip, active) in [
+                        (
+                            Lucide::Grid3x3,
+                            "网格",
+                            if view.grid_enabled {
+                                "隐藏网格"
                             } else {
-                                ButtonVariant::Default
+                                "显示网格"
                             },
-                        )
-                        .clicked()
-                        {
-                            match label {
+                            view.grid_enabled,
+                        ),
+                        (
+                            Lucide::ChartScatter,
+                            "采样点",
+                            if view.sample_markers {
+                                "隐藏采样点"
+                            } else {
+                                "显示采样点"
+                            },
+                            view.sample_markers,
+                        ),
+                        (
+                            Lucide::Scaling,
+                            "Y适配",
+                            if view.y_auto_fit {
+                                "关闭 Y 轴自适应"
+                            } else {
+                                "开启 Y 轴自适应"
+                            },
+                            view.y_auto_fit,
+                        ),
+                    ] {
+                        if toolbar_icon_button(ui, icon, tooltip, active).clicked() {
+                            match setting {
                                 "网格" => display_options.0 = !display_options.0,
                                 "采样点" => display_options.1 = !display_options.1,
                                 "Y适配" => display_options.3 = !display_options.3,
@@ -489,25 +500,20 @@ pub(crate) fn render_toolbar(
                         }
                     }
 
-                    if components::button_with_icon(
+                    if toolbar_icon_button(
                         ui,
                         if view.paused {
                             Lucide::Play
                         } else {
                             Lucide::Pause
                         },
-                        if view.paused { "继续" } else { "暂停" },
                         if view.paused {
-                            ButtonVariant::Toggle
+                            "恢复实时并回到最新"
                         } else {
-                            ButtonVariant::Default
+                            "暂停曲线视图"
                         },
+                        view.paused,
                     )
-                    .on_hover_text(if view.paused {
-                        "恢复实时并回到最新"
-                    } else {
-                        "暂停曲线视图"
-                    })
                     .clicked()
                     {
                         state.apply(Command::TogglePause {
@@ -518,15 +524,15 @@ pub(crate) fn render_toolbar(
 
                     let follows_latest =
                         matches!(view.x, canscope_app_core::XView::FollowLatest { .. });
-                    if components::button_with_icon(
+                    if toolbar_icon_button(
                         ui,
                         Lucide::Activity,
-                        "跟随",
                         if follows_latest {
-                            ButtonVariant::Toggle
+                            "已跟随最新数据"
                         } else {
-                            ButtonVariant::Default
+                            "跟随最新数据"
                         },
+                        follows_latest,
                     )
                     .clicked()
                     {
@@ -537,29 +543,21 @@ pub(crate) fn render_toolbar(
                     }
 
                     let mut selected_lane_mode = view.lanes;
-                    let view_mode_button = egui::Button::image_and_text(
-                        components::icon(Lucide::PanelsTopLeft, 14.0).image(),
-                        match view.lanes {
-                            LaneMode::Overlay => "叠加",
-                            LaneMode::Split => "分轨",
-                        },
+                    let view_mode_button =
+                        egui::Button::image(components::icon(Lucide::PanelsTopLeft, 14.0).image())
+                            .min_size(egui::vec2(28.0, 28.0))
+                            .corner_radius(egui::CornerRadius::same(4));
+                    let (view_mode_response, _) = egui::containers::menu::MenuButton::from_button(
+                        view_mode_button,
                     )
-                    .min_size(egui::vec2(0.0, 28.0));
-                    egui::containers::menu::MenuButton::from_button(view_mode_button).ui(
-                        ui,
-                        |ui| {
-                            ui.selectable_value(
-                                &mut selected_lane_mode,
-                                LaneMode::Overlay,
-                                "叠加视图",
-                            );
-                            ui.selectable_value(
-                                &mut selected_lane_mode,
-                                LaneMode::Split,
-                                "信号分轨",
-                            );
-                        },
-                    );
+                    .ui(ui, |ui| {
+                        ui.selectable_value(&mut selected_lane_mode, LaneMode::Overlay, "叠加视图");
+                        ui.selectable_value(&mut selected_lane_mode, LaneMode::Split, "信号分轨");
+                    });
+                    view_mode_response.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::Role::Button, true, "视图模式")
+                    });
+                    view_mode_response.on_hover_text("视图模式");
                     if selected_lane_mode != view.lanes {
                         state.apply(Command::SetLaneMode {
                             panel: panel_id,
@@ -567,14 +565,10 @@ pub(crate) fn render_toolbar(
                         });
                     }
 
-                    if components::button_with_icon(
-                        ui,
-                        Lucide::Clock3,
-                        time_format_label(view.time_format),
-                        ButtonVariant::Default,
-                    )
-                    .on_hover_text("时间格式")
-                    .clicked()
+                    let time_format_tooltip =
+                        format!("X 轴时间格式：{}", time_format_label(view.time_format));
+                    if components::icon_button(ui, Lucide::Clock3, 14.0, &time_format_tooltip, true)
+                        .clicked()
                     {
                         state.apply(Command::SetTimeFormat {
                             panel: panel_id,
@@ -582,12 +576,14 @@ pub(crate) fn render_toolbar(
                         });
                     }
 
-                    let settings_button = egui::Button::image_and_text(
-                        components::icon(Lucide::Settings, 14.0).image(),
-                        "设置",
+                    let settings_button =
+                        egui::Button::image(components::icon(Lucide::Settings, 14.0).image())
+                            .min_size(egui::vec2(28.0, 28.0))
+                            .corner_radius(egui::CornerRadius::same(4));
+                    let (settings_response, _) = egui::containers::menu::MenuButton::from_button(
+                        settings_button,
                     )
-                    .min_size(egui::vec2(0.0, 28.0));
-                    egui::containers::menu::MenuButton::from_button(settings_button).ui(ui, |ui| {
+                    .ui(ui, |ui| {
                         display_options_changed |= ui
                             .checkbox(&mut display_options.2, "吸附到采样点")
                             .changed();
@@ -598,6 +594,10 @@ pub(crate) fn render_toolbar(
                             )
                             .changed();
                     });
+                    settings_response.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::Role::Button, true, "信号图设置")
+                    });
+                    settings_response.on_hover_text("信号图设置");
                 });
             });
     });
@@ -620,6 +620,31 @@ fn toolbar_separator(ui: &mut Ui) {
         [rect.center_top(), rect.center_bottom()],
         egui::Stroke::new(1.0, BORDER),
     );
+}
+
+fn toolbar_icon_button(ui: &mut Ui, icon: Lucide, tooltip: &str, active: bool) -> egui::Response {
+    ui.scope(|ui| {
+        if active {
+            let active_fill = BG_PRIMARY + ACCENT.linear_multiply(0.18);
+            let hovered_fill = BG_PRIMARY + ACCENT.linear_multiply(0.25);
+            let active_stroke = egui::Stroke::new(1.0, BORDER + ACCENT.linear_multiply(0.35));
+            let widgets = &mut ui.visuals_mut().widgets;
+            widgets.inactive.bg_fill = active_fill;
+            widgets.inactive.bg_stroke = active_stroke;
+            widgets.hovered.bg_fill = hovered_fill;
+            widgets.hovered.bg_stroke = active_stroke;
+            widgets.active.bg_fill = hovered_fill;
+            widgets.active.bg_stroke = active_stroke;
+        }
+        components::icon_button_with_color(
+            ui,
+            icon,
+            14.0,
+            if active { ACCENT } else { TEXT_SECONDARY },
+            tooltip,
+        )
+    })
+    .inner
 }
 
 pub(crate) fn render_statusbar(
@@ -2042,7 +2067,7 @@ mod tests {
             .allow_missing_glyphs()
             .build_ui(|ui| show_toolbar(ui, rect, &mut state, panel_id));
 
-        harness.get_by_label("暂停").click();
+        harness.get_by_label("暂停曲线视图").click();
         harness.run();
         drop(harness);
 
@@ -2058,7 +2083,7 @@ mod tests {
             .with_accessibility_check(false)
             .build_ui(|ui| show_toolbar(ui, rect, &mut state, panel_id));
 
-        harness.get_by_label("网格").click();
+        harness.get_by_label("隐藏网格").click();
         harness.run();
         drop(harness);
 
@@ -2076,7 +2101,7 @@ mod tests {
             .allow_missing_glyphs()
             .build_ui(|ui| show_toolbar(ui, rect, &mut state, panel_id));
 
-        harness.get_by_label("跟随").click();
+        harness.get_by_label("跟随最新数据").click();
         harness.run();
         drop(harness);
 
@@ -2098,7 +2123,7 @@ mod tests {
             .allow_missing_glyphs()
             .build_ui(|ui| show_toolbar(ui, rect, &mut state, panel_id));
 
-        harness.get_by_label("秒").click();
+        harness.get_by_label("X 轴时间格式：秒").click();
         harness.run();
         drop(harness);
 
@@ -2116,7 +2141,7 @@ mod tests {
             .allow_missing_glyphs()
             .build_ui(|ui| show_toolbar(ui, rect, &mut state, panel_id));
 
-        harness.get_by_label("叠加").click();
+        harness.get_by_label("视图模式").click();
         harness.run();
         harness.get_by_label("信号分轨").click();
         harness.run();
@@ -2126,7 +2151,7 @@ mod tests {
         let mut harness = Harness::builder()
             .allow_missing_glyphs()
             .build_ui(|ui| show_toolbar(ui, rect, &mut state, panel_id));
-        harness.get_by_label("分轨").click();
+        harness.get_by_label("视图模式").click();
         harness.run();
         harness.get_by_label("叠加视图").click();
         harness.run();
