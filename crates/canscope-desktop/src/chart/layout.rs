@@ -1,4 +1,6 @@
-use canscope_app_core::{LaneMode, PlaylistEntrySnapshot, TimeFormat, format_chart_axis_tick};
+use canscope_app_core::{
+    LaneMode, PlaylistEntrySnapshot, TimeFormat, format_chart_axis_context, format_chart_axis_tick,
+};
 use canscope_chartdata::SeriesKey;
 use egui::{Align2, Rect, Ui};
 
@@ -183,15 +185,15 @@ pub fn draw_x_grid(
     let range_secs = (x_range.0 / 1000.0, x_range.1 / 1000.0);
     let painter = ui.painter();
     let font = mono_font(10.0, 400);
-    let ticks = x_axis_ticks(range_secs, plot.width(), time_format, playlist, &|label| {
+    let axis = x_axis_ticks(range_secs, plot.width(), time_format, playlist, &|label| {
         painter
             .layout_no_wrap(label.to_owned(), font.clone(), TEXT_MUTED)
             .size()
             .x
     });
-    let labels = visible_x_axis_labels(&ticks, range_secs, plot);
+    let labels = visible_x_axis_labels(&axis.ticks, range_secs, plot, axis.context_width);
     let grid = egui::Stroke::new(1.0, BORDER.gamma_multiply(0.55));
-    for tick in &ticks {
+    for tick in &axis.ticks {
         let x = map_x(tick.seconds, range_secs, plot.left(), plot.width());
         if grid_enabled {
             painter.line_segment(
@@ -199,6 +201,15 @@ pub fn draw_x_grid(
                 grid,
             );
         }
+    }
+    if !axis.context.is_empty() {
+        painter.text(
+            egui::pos2(plot.left() + 3.0, plot.bottom() + 4.0),
+            Align2::LEFT_TOP,
+            axis.context,
+            font.clone(),
+            TEXT_MUTED,
+        );
     }
     for (x, label) in labels {
         painter.text(
@@ -218,15 +229,23 @@ struct XAxisTick {
     label_width: f32,
 }
 
+#[derive(Clone, Debug, Default, PartialEq)]
+struct XAxisLayout {
+    ticks: Vec<XAxisTick>,
+    context: String,
+    context_width: f32,
+}
+
 fn visible_x_axis_labels<'a>(
     ticks: &'a [XAxisTick],
     range: (f64, f64),
     plot: Rect,
+    context_width: f32,
 ) -> Vec<(f32, &'a str)> {
     const EDGE_GAP: f32 = 12.0;
     const LABEL_GAP: f32 = 12.0;
 
-    let mut previous_label_right = plot.left();
+    let mut previous_label_right = plot.left() + context_width;
     ticks
         .iter()
         .filter_map(|tick| {
@@ -251,7 +270,7 @@ fn x_axis_ticks(
     time_format: TimeFormat,
     playlist: &[PlaylistEntrySnapshot],
     measure_label: &impl Fn(&str) -> f32,
-) -> Vec<XAxisTick> {
+) -> XAxisLayout {
     let span = range.1 - range.0;
     if !range.0.is_finite()
         || !range.1.is_finite()
@@ -260,14 +279,14 @@ fn x_axis_ticks(
         || !axis_width.is_finite()
         || axis_width <= 0.0
     {
-        return Vec::new();
+        return XAxisLayout::default();
     }
 
     let Some(max_step_index) = X_AXIS_TICK_INCREMENTS
         .iter()
         .rposition(|step| *step <= span)
     else {
-        return Vec::new();
+        return XAxisLayout::default();
     };
     let target_step = span * X_AXIS_MIN_LABEL_SPACE as f64 / axis_width as f64;
     let preferred_step_index = X_AXIS_TICK_INCREMENTS
@@ -277,40 +296,41 @@ fn x_axis_ticks(
         .min(max_step_index);
 
     for step in &X_AXIS_TICK_INCREMENTS[preferred_step_index..=max_step_index] {
-        let ticks = make_x_axis_ticks(range, *step, time_format, playlist, measure_label);
-        if ticks.is_empty() {
+        let axis = make_x_axis_layout(range, *step, time_format, playlist, measure_label);
+        if axis.ticks.is_empty() {
             continue;
         }
-        let widest_label = ticks
+        let widest_label = axis
+            .ticks
             .iter()
             .map(|tick| tick.label_width)
             .fold(0.0_f32, f32::max);
         let tick_spacing = (*step / span) as f32 * axis_width;
         if tick_spacing >= X_AXIS_MIN_LABEL_SPACE.max(widest_label + 12.0) {
-            return ticks;
+            return axis;
         }
     }
 
     let step = X_AXIS_TICK_INCREMENTS[max_step_index];
-    make_x_axis_ticks(range, step, time_format, playlist, measure_label)
+    make_x_axis_layout(range, step, time_format, playlist, measure_label)
 }
 
-fn make_x_axis_ticks(
+fn make_x_axis_layout(
     range: (f64, f64),
     step: f64,
     time_format: TimeFormat,
     playlist: &[PlaylistEntrySnapshot],
     measure_label: &impl Fn(&str) -> f32,
-) -> Vec<XAxisTick> {
+) -> XAxisLayout {
     let first_index = (range.0 / step - 1e-10).ceil();
     let last_index = (range.1 / step + 1e-10).floor();
     if last_index < first_index {
-        return Vec::new();
+        return XAxisLayout::default();
     }
     let precision = x_axis_tick_precision(step);
     let scale = 10_f64.powi(precision as i32);
     let tick_count = ((last_index - first_index + 1.0).min(256.0)) as usize;
-    (0..tick_count)
+    let ticks = (0..tick_count)
         .map(|index| {
             let seconds = ((first_index + index as f64) * step * scale).round() / scale;
             let label = format_chart_axis_tick(seconds, time_format, step, playlist);
@@ -321,7 +341,21 @@ fn make_x_axis_ticks(
                 label_width,
             }
         })
-        .collect()
+        .collect::<Vec<_>>();
+    let context = ticks.first().map_or_else(String::new, |tick| {
+        format_chart_axis_context(tick.seconds, time_format, step, playlist)
+    });
+    let context_width = if context.is_empty() {
+        0.0
+    } else {
+        measure_label(&context) + 6.0
+    };
+
+    XAxisLayout {
+        ticks,
+        context,
+        context_width,
+    }
 }
 
 fn x_axis_tick_precision(step: f64) -> usize {
@@ -464,11 +498,18 @@ mod tests {
         let wide = x_axis_ticks((1.0, 11.0), 1000.0, TimeFormat::RelativeSecs, &[], &measure);
 
         assert_eq!(
-            narrow.iter().map(|tick| tick.seconds).collect::<Vec<_>>(),
+            narrow
+                .ticks
+                .iter()
+                .map(|tick| tick.seconds)
+                .collect::<Vec<_>>(),
             vec![5.0, 10.0]
         );
         assert_eq!(
-            wide.iter().map(|tick| tick.seconds).collect::<Vec<_>>(),
+            wide.ticks
+                .iter()
+                .map(|tick| tick.seconds)
+                .collect::<Vec<_>>(),
             vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 11.0]
         );
     }
@@ -493,11 +534,16 @@ mod tests {
         );
 
         assert_eq!(
-            clock.iter().map(|tick| tick.seconds).collect::<Vec<_>>(),
+            clock
+                .ticks
+                .iter()
+                .map(|tick| tick.seconds)
+                .collect::<Vec<_>>(),
             vec![0.0, 15.0, 30.0, 45.0, 60.0]
         );
         assert_eq!(
             milliseconds
+                .ticks
                 .iter()
                 .map(|tick| tick.label.as_str())
                 .collect::<Vec<_>>(),
@@ -508,6 +554,7 @@ mod tests {
         );
         assert_eq!(
             relative_seconds
+                .ticks
                 .iter()
                 .map(|tick| tick.label.as_str())
                 .collect::<Vec<_>>(),
@@ -550,8 +597,31 @@ mod tests {
         ];
 
         assert_eq!(
-            visible_x_axis_labels(&ticks, (0.0, 10.0), plot),
+            visible_x_axis_labels(&ticks, (0.0, 10.0), plot, 0.0),
             vec![(130.0, "first"), (170.0, "second")]
+        );
+        assert_eq!(
+            visible_x_axis_labels(&ticks, (0.0, 10.0), plot, 20.0),
+            vec![(170.0, "second")]
+        );
+    }
+
+    #[test]
+    fn x_axis_context_uses_the_same_generated_ticks_and_interval() {
+        let measure = |label: &str| label.len() as f32 * 6.0;
+        let axis = make_x_axis_layout(
+            (86_400.0, 97_200.0),
+            3_600.0,
+            TimeFormat::RelativeDays,
+            &[],
+            &measure,
+        );
+        let first_tick = axis.ticks.first().unwrap().seconds;
+
+        assert_eq!(axis.context, "1:");
+        assert_eq!(
+            axis.context,
+            format_chart_axis_context(first_tick, TimeFormat::RelativeDays, 3_600.0, &[])
         );
     }
 
