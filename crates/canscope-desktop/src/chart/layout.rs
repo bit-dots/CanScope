@@ -1,10 +1,11 @@
 use canscope_app_core::{
-    LaneMode, PlaylistEntrySnapshot, TimeFormat, format_chart_axis_context, format_chart_axis_tick,
+    LaneMode, PlaylistEntrySnapshot, TimeFormat, format_chart_axis_boundary,
+    format_chart_axis_context, format_chart_axis_tick, format_chart_axis_unit,
 };
 use canscope_chartdata::SeriesKey;
 use egui::{Align2, Rect, Ui};
 
-use crate::theme::{BORDER, TEXT_MUTED, mono_font};
+use crate::theme::{BG_PRIMARY, BORDER, TEXT_MUTED, mono_font};
 
 pub const Y_AXIS_WIDTH: f32 = 56.0;
 pub const LANE_GAP: f32 = 6.0;
@@ -191,7 +192,21 @@ pub fn draw_x_grid(
             .size()
             .x
     });
-    let labels = visible_x_axis_labels(&axis.ticks, range_secs, plot, axis.context_width);
+    let boundary_labels = visible_x_axis_boundary_labels(
+        &axis.boundaries,
+        range_secs,
+        plot,
+        axis.context_width,
+        axis.unit_width,
+    );
+    let labels = visible_x_axis_labels(
+        &axis.ticks,
+        range_secs,
+        plot,
+        axis.context_width,
+        axis.unit_width,
+        &boundary_labels,
+    );
     let grid = egui::Stroke::new(1.0, BORDER.gamma_multiply(0.55));
     for tick in &axis.ticks {
         let x = map_x(tick.seconds, range_secs, plot.left(), plot.width());
@@ -211,7 +226,30 @@ pub fn draw_x_grid(
             TEXT_MUTED,
         );
     }
+    if !axis.unit.is_empty() {
+        painter.text(
+            egui::pos2(plot.right() - 3.0, plot.bottom() + 4.0),
+            Align2::RIGHT_TOP,
+            axis.unit,
+            font.clone(),
+            TEXT_MUTED,
+        );
+    }
     for (x, label) in labels {
+        painter.text(
+            egui::pos2(x, plot.bottom() + 4.0),
+            Align2::CENTER_TOP,
+            label,
+            font.clone(),
+            TEXT_MUTED,
+        );
+    }
+    for (x, label, width) in boundary_labels {
+        let label_rect = Rect::from_min_size(
+            egui::pos2(x - width / 2.0, plot.bottom() + 2.0),
+            egui::vec2(width, 16.0),
+        );
+        painter.rect_filled(label_rect, 0.0, BG_PRIMARY);
         painter.text(
             egui::pos2(x, plot.bottom() + 4.0),
             Align2::CENTER_TOP,
@@ -229,11 +267,21 @@ struct XAxisTick {
     label_width: f32,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+struct XAxisBoundary {
+    seconds: f64,
+    label: String,
+    label_width: f32,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 struct XAxisLayout {
     ticks: Vec<XAxisTick>,
     context: String,
     context_width: f32,
+    unit: String,
+    unit_width: f32,
+    boundaries: Vec<XAxisBoundary>,
 }
 
 fn visible_x_axis_labels<'a>(
@@ -241,6 +289,8 @@ fn visible_x_axis_labels<'a>(
     range: (f64, f64),
     plot: Rect,
     context_width: f32,
+    unit_width: f32,
+    boundary_labels: &[(f32, &str, f32)],
 ) -> Vec<(f32, &'a str)> {
     const EDGE_GAP: f32 = 12.0;
     const LABEL_GAP: f32 = 12.0;
@@ -252,11 +302,45 @@ fn visible_x_axis_labels<'a>(
             let x = map_x(tick.seconds, range, plot.left(), plot.width());
             let label_left = x - tick.label_width / 2.0;
             let label_right = x + tick.label_width / 2.0;
+            let overlaps_boundary = boundary_labels.iter().any(|(boundary_x, _, width)| {
+                label_left < boundary_x + width / 2.0 + LABEL_GAP / 2.0
+                    && label_right > boundary_x - width / 2.0 - LABEL_GAP / 2.0
+            });
             if label_left >= previous_label_right + LABEL_GAP
-                && label_right <= plot.right() - EDGE_GAP
+                && label_right <= plot.right() - unit_width - EDGE_GAP
+                && !overlaps_boundary
             {
                 previous_label_right = label_right;
                 Some((x, tick.label.as_str()))
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+fn visible_x_axis_boundary_labels<'a>(
+    boundaries: &'a [XAxisBoundary],
+    range: (f64, f64),
+    plot: Rect,
+    context_width: f32,
+    unit_width: f32,
+) -> Vec<(f32, &'a str, f32)> {
+    const EDGE_GAP: f32 = 12.0;
+    const LABEL_GAP: f32 = 6.0;
+
+    let mut previous_label_right = plot.left() + context_width;
+    boundaries
+        .iter()
+        .filter_map(|boundary| {
+            let x = map_x(boundary.seconds, range, plot.left(), plot.width());
+            let label_left = x - boundary.label_width / 2.0;
+            let label_right = x + boundary.label_width / 2.0;
+            if label_left >= previous_label_right + LABEL_GAP
+                && label_right <= plot.right() - unit_width - EDGE_GAP
+            {
+                previous_label_right = label_right;
+                Some((x, boundary.label.as_str(), boundary.label_width))
             } else {
                 None
             }
@@ -350,11 +434,48 @@ fn make_x_axis_layout(
     } else {
         measure_label(&context) + 6.0
     };
+    let unit = format_chart_axis_unit(step);
+    let unit_width = measure_label(&unit) + 8.0;
+    let mut boundaries: Vec<XAxisBoundary> = ticks
+        .windows(2)
+        .filter_map(|pair| {
+            let [previous, tick] = pair else {
+                return None;
+            };
+            format_chart_axis_boundary(tick.seconds, previous.seconds, time_format, step, playlist)
+                .map(|label| XAxisBoundary {
+                    seconds: tick.seconds,
+                    label_width: measure_label(&label) + 6.0,
+                    label,
+                })
+        })
+        .collect();
+    if let Some(first_tick) = ticks.first()
+        && let Some(label) = format_chart_axis_boundary(
+            first_tick.seconds,
+            first_tick.seconds - step,
+            time_format,
+            step,
+            playlist,
+        )
+    {
+        boundaries.insert(
+            0,
+            XAxisBoundary {
+                seconds: first_tick.seconds,
+                label_width: measure_label(&label) + 6.0,
+                label,
+            },
+        );
+    }
 
     XAxisLayout {
         ticks,
         context,
         context_width,
+        unit,
+        unit_width,
+        boundaries,
     }
 }
 
@@ -559,8 +680,8 @@ mod tests {
                 .map(|tick| tick.label.as_str())
                 .collect::<Vec<_>>(),
             vec![
-                "0.001s", "0.002s", "0.003s", "0.004s", "0.005s", "0.006s", "0.007s", "0.008s",
-                "0.009s", "0.010s"
+                "001.000", "002.000", "003.000", "004.000", "005.000", "006.000", "007.000",
+                "008.000", "009.000", "010.000"
             ]
         );
     }
@@ -597,12 +718,40 @@ mod tests {
         ];
 
         assert_eq!(
-            visible_x_axis_labels(&ticks, (0.0, 10.0), plot, 0.0),
+            visible_x_axis_labels(&ticks, (0.0, 10.0), plot, 0.0, 0.0, &[]),
             vec![(130.0, "first"), (170.0, "second")]
         );
         assert_eq!(
-            visible_x_axis_labels(&ticks, (0.0, 10.0), plot, 20.0),
+            visible_x_axis_labels(&ticks, (0.0, 10.0), plot, 20.0, 0.0, &[]),
             vec![(170.0, "second")]
+        );
+    }
+
+    #[test]
+    fn x_axis_boundary_labels_replace_overlapping_ticks_and_respect_unit_space() {
+        let plot = Rect::from_min_size(egui::pos2(100.0, 20.0), egui::vec2(200.0, 40.0));
+        let ticks = [
+            XAxisTick {
+                seconds: 2.0,
+                label: "before".to_owned(),
+                label_width: 20.0,
+            },
+            XAxisTick {
+                seconds: 5.0,
+                label: "tick".to_owned(),
+                label_width: 20.0,
+            },
+            XAxisTick {
+                seconds: 8.5,
+                label: "near unit".to_owned(),
+                label_width: 20.0,
+            },
+        ];
+        let boundaries = [(200.0, "boundary", 36.0)];
+
+        assert_eq!(
+            visible_x_axis_labels(&ticks, (0.0, 10.0), plot, 0.0, 30.0, &boundaries),
+            vec![(140.0, "before")]
         );
     }
 
@@ -622,6 +771,21 @@ mod tests {
         assert_eq!(
             axis.context,
             format_chart_axis_context(first_tick, TimeFormat::RelativeDays, 3_600.0, &[])
+        );
+    }
+
+    #[test]
+    fn x_axis_boundary_labels_come_from_context_changes_in_shared_ticks() {
+        let measure = |label: &str| label.len() as f32 * 6.0;
+        let axis = make_x_axis_layout((59.0, 61.0), 1.0, TimeFormat::RelativeSecs, &[], &measure);
+
+        assert_eq!(axis.unit, "[s]");
+        assert_eq!(
+            axis.boundaries
+                .iter()
+                .map(|boundary| (boundary.seconds, boundary.label.as_str()))
+                .collect::<Vec<_>>(),
+            vec![(60.0, "1m:00.000")]
         );
     }
 
