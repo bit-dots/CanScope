@@ -23,6 +23,9 @@ const UTILITY_COLUMN_WIDTH: f32 = 22.0;
 const FILTER_BAR_HEIGHT: f32 = 24.0;
 const SOURCE_PAGE_SIZE: usize = 512;
 const FILTER_DEBOUNCE_SECONDS: f64 = 0.2;
+const DATA_BYTE_WIDTH: f32 = 17.0;
+const DATA_CELL_LEFT_PADDING: f32 = 10.0;
+const DATA_CELL_RIGHT_PADDING: f32 = 2.0;
 
 #[derive(Clone)]
 struct SourceRequestTag {
@@ -126,10 +129,12 @@ pub struct FrameTableState {
     filter_changed_at: f64,
     cached_filter: Option<FrameFilter>,
     matching_sequences: VecDeque<u64>,
+    matching_max_payload_len: usize,
     scanned_until: u64,
     source_filter: Option<FrameFilter>,
     source_revision: u64,
     source_page: Option<FramePage>,
+    source_max_payload_len: usize,
     source_total: Option<u64>,
     requested_source_page: Option<u64>,
     source_request_token: u64,
@@ -254,6 +259,7 @@ impl FrameTableState {
         let next = log.next_sequence();
         if self.cached_filter.as_ref() != Some(&self.applied_filter) {
             self.matching_sequences.clear();
+            self.matching_max_payload_len = 0;
             self.scanned_until = first;
             self.cached_filter = Some(self.applied_filter.clone());
             self.selected_indices.clear();
@@ -299,6 +305,8 @@ impl FrameTableState {
                     formatted_time.as_deref(),
                 ) {
                     self.matching_sequences.push_back(sequence);
+                    self.matching_max_payload_len =
+                        self.matching_max_payload_len.max(row.frame.payload().len());
                 }
             }
         }
@@ -313,6 +321,7 @@ impl FrameTableState {
             self.source_filter = Some(filter.clone());
             self.source_revision = revision;
             self.source_page = None;
+            self.source_max_payload_len = 0;
             self.source_total = None;
             self.requested_source_page = Some(0);
             self.source_request_token = self.source_request_token.wrapping_add(1);
@@ -418,6 +427,13 @@ impl FrameTableState {
         match response.result {
             Ok(page) => {
                 self.source_total.get_or_insert(page.total);
+                self.source_max_payload_len = self.source_max_payload_len.max(
+                    page.rows
+                        .iter()
+                        .map(|row| row.frame.payload().len())
+                        .max()
+                        .unwrap_or_default(),
+                );
                 self.source_page = Some(page);
                 self.requested_source_page = None;
             }
@@ -1220,8 +1236,17 @@ pub fn render(
                                 .find(|column| *column == FrameColumn::Time)
                                 .or_else(|| columns.first().copied())
                                 .unwrap_or(FrameColumn::Time);
-                            let widths =
-                                effective_column_widths(settings, &columns, ui.available_width());
+                            let max_payload_len = if source_mode {
+                                state.source_max_payload_len
+                            } else {
+                                state.matching_max_payload_len
+                            };
+                            let widths = effective_column_widths(
+                                settings,
+                                &columns,
+                                ui.available_width(),
+                                max_payload_len,
+                            );
                             let total_width =
                                 render_column_header(ui, state, settings, &columns, &widths);
                             if state.filter_bar_open {
@@ -2182,6 +2207,7 @@ fn effective_column_widths(
     settings: &canscope_app_core::FrameSettings,
     columns: &[FrameColumn],
     available_width: f32,
+    max_payload_len: usize,
 ) -> Vec<f32> {
     let defaults = canscope_app_core::FrameSettings::default().column_widths;
     let mut widths = settings.column_widths.clone();
@@ -2199,9 +2225,14 @@ fn effective_column_widths(
             .sum();
         widths[data_index] = widths[data_index]
             .max(available_width - UTILITY_COLUMN_WIDTH - fixed_width)
+            .max(data_payload_content_width(max_payload_len))
             .max(column_min_width(FrameColumn::Data));
     }
     widths
+}
+
+fn data_payload_content_width(payload_len: usize) -> f32 {
+    DATA_CELL_LEFT_PADDING + payload_len.min(64) as f32 * DATA_BYTE_WIDTH + DATA_CELL_RIGHT_PADDING
 }
 
 fn render_column_header(
@@ -2463,10 +2494,10 @@ fn render_data_cell(
     for (index, byte) in frame.payload().iter().enumerate() {
         let rect = egui::Rect::from_min_size(
             egui::pos2(
-                cell_rect.left() + 10.0 + index as f32 * 17.0,
+                cell_rect.left() + DATA_CELL_LEFT_PADDING + index as f32 * DATA_BYTE_WIDTH,
                 cell_rect.top() + 2.0,
             ),
-            Vec2::new(17.0, ROW_HEIGHT - 4.0),
+            Vec2::new(DATA_BYTE_WIDTH, ROW_HEIGHT - 4.0),
         );
         if rect.left() >= cell_rect.right() {
             break;
@@ -3473,11 +3504,29 @@ mod tests {
                 offset: 0,
                 previous_timestamp: None,
                 previous_frame: None,
-                rows: Vec::new(),
+                rows: vec![FrameRow {
+                    frame: canscope_core::CanFrame {
+                        timestamp: 0.0,
+                        bus_id: 0,
+                        can_id: 0x100,
+                        is_extended: false,
+                        is_remote: false,
+                        is_fd: true,
+                        is_brs: false,
+                        is_error: false,
+                        is_tx: false,
+                        dlc: 64,
+                        data: [0xAA; 64],
+                    },
+                    message_name: None,
+                    time_origin: 0.0,
+                    start_time: None,
+                }],
             }),
         });
 
         assert_eq!(state.source_total, Some(1));
+        assert_eq!(state.source_max_payload_len, 64);
         assert_eq!(state.source_page.as_ref().map(|page| page.offset), Some(0));
         assert_eq!(state.requested_source_page, None);
         assert_eq!(state.dispatched_source_token, None);
@@ -4167,14 +4216,14 @@ mod tests {
                 FrameColumn::Data,
             ]
         );
-        let widths = effective_column_widths(&settings, &columns, 900.0);
+        let widths = effective_column_widths(&settings, &columns, 900.0, 0);
         let table_width = UTILITY_COLUMN_WIDTH
             + columns
                 .iter()
                 .map(|column| widths[column_index(*column)])
                 .sum::<f32>();
         assert_eq!(table_width, 900.0);
-        let wide_widths = effective_column_widths(&settings, &columns, 1800.0);
+        let wide_widths = effective_column_widths(&settings, &columns, 1800.0, 0);
         let wide_table_width = UTILITY_COLUMN_WIDTH
             + columns
                 .iter()
@@ -4183,7 +4232,7 @@ mod tests {
         assert_eq!(wide_table_width, 1800.0);
         let mut resized_settings = settings.clone();
         resized_settings.column_widths[column_index(FrameColumn::Data)] = 400.0;
-        let resized_widths = effective_column_widths(&resized_settings, &columns, 900.0);
+        let resized_widths = effective_column_widths(&resized_settings, &columns, 900.0, 0);
         assert_eq!(
             resized_widths[column_index(FrameColumn::Data)],
             900.0
@@ -4216,6 +4265,57 @@ mod tests {
     }
 
     #[test]
+    fn long_payload_expands_the_data_column_for_horizontal_scrolling() {
+        let settings = canscope_app_core::FrameSettings::default();
+        let columns = visible_frame_columns(&settings, false);
+        let widths = effective_column_widths(&settings, &columns, 900.0, 64);
+        let data_width = widths[column_index(FrameColumn::Data)];
+        let table_width = UTILITY_COLUMN_WIDTH
+            + columns
+                .iter()
+                .map(|column| widths[column_index(*column)])
+                .sum::<f32>();
+
+        assert_eq!(data_width, data_payload_content_width(64));
+        assert!(table_width > 900.0);
+        assert_eq!(
+            data_payload_content_width(65),
+            data_payload_content_width(64)
+        );
+    }
+
+    #[test]
+    fn matching_rows_track_and_reset_the_longest_payload() {
+        let mut log = FrameLog::default();
+        log.append_test_row(FrameRow {
+            frame: canscope_core::CanFrame {
+                timestamp: 0.0,
+                bus_id: 0,
+                can_id: 0x100,
+                is_extended: false,
+                is_remote: false,
+                is_fd: true,
+                is_brs: false,
+                is_error: false,
+                is_tx: false,
+                dlc: 64,
+                data: [0xAA; 64],
+            },
+            message_name: None,
+            time_origin: 0.0,
+            start_time: None,
+        });
+
+        let mut state = FrameTableState::default();
+        state.refresh(&log, None);
+        assert_eq!(state.matching_max_payload_len, 64);
+
+        state.applied_filter.can_id = "0x101".into();
+        state.refresh(&log, None);
+        assert_eq!(state.matching_max_payload_len, 0);
+    }
+
+    #[test]
     fn dragging_a_table_header_boundary_updates_its_column_width() {
         let settings = Rc::new(RefCell::new(canscope_app_core::FrameSettings::default()));
         let state = Rc::new(RefCell::new(FrameTableState::default()));
@@ -4230,7 +4330,7 @@ mod tests {
                 *origin_for_ui.borrow_mut() = ui.cursor().min;
                 let mut settings = settings_for_ui.borrow_mut();
                 let columns = visible_frame_columns(&settings, false);
-                let widths = effective_column_widths(&settings, &columns, ui.available_width());
+                let widths = effective_column_widths(&settings, &columns, ui.available_width(), 0);
                 render_column_header(
                     ui,
                     &mut state_for_ui.borrow_mut(),
@@ -4272,7 +4372,7 @@ mod tests {
             .build_ui(|ui| {
                 let mut settings = settings_for_ui.borrow_mut();
                 let columns = visible_frame_columns(&settings, false);
-                let widths = effective_column_widths(&settings, &columns, 1200.0);
+                let widths = effective_column_widths(&settings, &columns, 1200.0, 0);
                 let total_width = UTILITY_COLUMN_WIDTH
                     + columns
                         .iter()
@@ -4308,7 +4408,7 @@ mod tests {
 
         let settings = settings.borrow();
         let columns = visible_frame_columns(&settings, false);
-        let widths = effective_column_widths(&settings, &columns, 1200.0);
+        let widths = effective_column_widths(&settings, &columns, 1200.0, 0);
         assert_eq!(
             widths[column_index(FrameColumn::Data)],
             total_width
