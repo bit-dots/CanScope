@@ -148,8 +148,8 @@ impl ChartViewJson {
             crate::LaneMode::Overlay
         };
         view.time_format = match self.time_format.as_str() {
-            "absolute" => crate::TimeFormat::Clock,
-            "relative-days" => crate::TimeFormat::RelativeMmSs,
+            "absolute" => crate::TimeFormat::Absolute,
+            "relative-days" => crate::TimeFormat::RelativeDays,
             _ => crate::TimeFormat::RelativeSecs,
         };
         view.grid_enabled = self.grid_enabled;
@@ -173,9 +173,9 @@ impl ChartViewJson {
         }
         .into();
         self.time_format = match view.time_format {
-            crate::TimeFormat::Clock => "absolute",
+            crate::TimeFormat::Absolute => "absolute",
             crate::TimeFormat::RelativeSecs => "relative-seconds",
-            crate::TimeFormat::RelativeMmSs => "relative-days",
+            crate::TimeFormat::RelativeDays => "relative-days",
         }
         .into();
         self.grid_enabled = view.grid_enabled;

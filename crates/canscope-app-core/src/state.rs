@@ -1080,7 +1080,7 @@ mod tests {
 
         state.apply(Command::SetTimeFormat {
             panel: id,
-            format: crate::TimeFormat::Clock,
+            format: crate::TimeFormat::Absolute,
         });
         state.apply(Command::SetCursor {
             panel: id,
@@ -1092,7 +1092,7 @@ mod tests {
         });
 
         let view = &state.chart.as_ref().unwrap().view;
-        assert_eq!(view.time_format, crate::TimeFormat::Clock);
+        assert_eq!(view.time_format, crate::TimeFormat::Absolute);
         assert_eq!(view.cursor, Some(12.0));
         assert_eq!(view.measurements, vec![12.0]);
         assert_eq!(view.revision, 0);

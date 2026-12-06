@@ -5,7 +5,9 @@ use canscope_chartdata::SeriesKey;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
-pub use time::{TimeFormat, format_axis_tick, format_time};
+pub use time::{
+    TimeFormat, format_axis_tick, format_chart_axis_tick, format_chart_time, format_time,
+};
 pub use view::{
     ChartViewState, LaneMode, MAX_SPAN_SECS, MIN_SPAN_SECS, XView, YOverride, clamp_range,
     clamp_span, follow_range, pan_range, pan_y, zoom_range, zoom_y,
