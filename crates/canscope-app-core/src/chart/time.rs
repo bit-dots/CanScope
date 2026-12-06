@@ -67,6 +67,28 @@ pub fn format_chart_axis_tick(
     }
 }
 
+pub fn format_chart_axis_context(
+    seconds: f64,
+    format: TimeFormat,
+    step: f64,
+    playlist: &[crate::PlaylistEntrySnapshot],
+) -> String {
+    match format {
+        TimeFormat::RelativeSecs => String::new(),
+        TimeFormat::RelativeDays => format_relative_days_context(seconds, step),
+        TimeFormat::Absolute => source_datetime(seconds, playlist)
+            .and_then(|datetime| format_absolute_context(&datetime, step))
+            .unwrap_or_else(|| {
+                let context = format_relative_days_context(seconds, step);
+                if context.is_empty() {
+                    context
+                } else {
+                    format!("相对 {context}")
+                }
+            }),
+    }
+}
+
 fn source_datetime(seconds: f64, playlist: &[crate::PlaylistEntrySnapshot]) -> Option<String> {
     if !seconds.is_finite() {
         return None;
@@ -113,6 +135,44 @@ fn format_datetime_tick(datetime: &str, step: f64) -> Option<String> {
         time.get(6..).map(str::to_owned)
     } else {
         time.split_once('.').map(|(_, millis)| millis.to_owned())
+    }
+}
+
+fn format_absolute_context(datetime: &str, step: f64) -> Option<String> {
+    let (date, time) = datetime.split_once(' ')?;
+    if step >= 86_400.0 {
+        Some(String::new())
+    } else if step >= 3_600.0 {
+        Some(format!("{date} "))
+    } else if step >= 60.0 {
+        Some(format!("{date} {}:", time.get(..2)?))
+    } else if step >= 1.0 {
+        Some(format!("{date} {}:", time.get(..5)?))
+    } else {
+        Some(format!("{date} {}.", time.get(..8)?))
+    }
+}
+
+fn format_relative_days_context(seconds: f64, step: f64) -> String {
+    if !seconds.is_finite() || !step.is_finite() || step >= 86_400.0 {
+        return String::new();
+    }
+
+    let absolute = seconds.abs();
+    let sign = if seconds < 0.0 { "-" } else { "" };
+    let whole_seconds = absolute.floor() as u64;
+    let days = whole_seconds / 86_400;
+    let hours = whole_seconds / 3_600 % 24;
+    let minutes = whole_seconds / 60 % 60;
+    if step >= 3_600.0 {
+        format!("{sign}{days}:")
+    } else if step >= 60.0 {
+        format!("{sign}{days}:{hours:02}:")
+    } else if step >= 1.0 {
+        format!("{sign}{days}:{hours:02}:{minutes:02}:")
+    } else {
+        let seconds = whole_seconds % 60;
+        format!("{sign}{days}:{hours:02}:{minutes:02}:{seconds:02}.")
     }
 }
 
@@ -275,6 +335,39 @@ mod tests {
         assert_eq!(
             format_chart_axis_tick(86_400.0, TimeFormat::Absolute, 86_400.0, &playlist),
             "2025-03-05"
+        );
+    }
+
+    #[test]
+    fn axis_context_formats_the_prefix_for_the_selected_tick_scale() {
+        assert_eq!(
+            format_chart_axis_context(90_062.0, TimeFormat::RelativeDays, 60.0, &[]),
+            "1:01:"
+        );
+        assert_eq!(
+            format_chart_axis_context(90_062.0, TimeFormat::RelativeDays, 0.1, &[]),
+            "1:01:01:02."
+        );
+
+        let playlist = [playlist_entry(
+            Some("2025-03-04T10:00:00"),
+            0.0,
+            10_000.0,
+            0.0,
+            0.0,
+            None,
+        )];
+        assert_eq!(
+            format_chart_axis_context(3_661.0, TimeFormat::Absolute, 60.0, &playlist),
+            "2025-03-04 11:"
+        );
+        assert_eq!(
+            format_chart_axis_context(3_661.0, TimeFormat::Absolute, 0.1, &playlist),
+            "2025-03-04 11:01:01."
+        );
+        assert_eq!(
+            format_chart_axis_context(3_661.0, TimeFormat::Absolute, 60.0, &[]),
+            "相对 0:01:"
         );
     }
 
