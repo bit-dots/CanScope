@@ -1,7 +1,7 @@
 use egui::{CornerRadius, Rect, Sense, Stroke, Ui, Vec2};
 use egui_lucide::Lucide;
 
-use canscope_app_core::{Event, TimeFormat, format_time};
+use canscope_app_core::{Event, PlaylistEntrySnapshot, TimeFormat, format_chart_time};
 
 use crate::data::client::ChartDataClient;
 use crate::theme::{self, SUCCESS};
@@ -12,6 +12,7 @@ pub fn render(
     latest: f64,
     time_format: TimeFormat,
     client: &ChartDataClient,
+    playlist: &[PlaylistEntrySnapshot],
 ) -> Vec<Event> {
     let mut events = Vec::new();
     let info = client.session_info();
@@ -54,7 +55,7 @@ pub fn render(
                     ui.separator();
                     ui.label(format!("数据点 {}", info.total_samples));
                     ui.separator();
-                    ui.label(format_time(latest, time_format, None));
+                    ui.label(format_chart_time(latest, time_format, playlist));
                 });
             });
         });
@@ -75,7 +76,7 @@ mod tests {
         let mut harness = Harness::builder().allow_missing_glyphs().build_ui(|ui| {
             events
                 .borrow_mut()
-                .extend(render(ui, 0.0, TimeFormat::default(), &client));
+                .extend(render(ui, 0.0, TimeFormat::default(), &client, &[]));
         });
 
         harness.get_by_label("打开设置").click();
