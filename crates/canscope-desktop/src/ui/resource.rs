@@ -648,7 +648,7 @@ mod tests {
             },
         ];
         let resource_messages = HashMap::from([(path.clone(), messages.as_slice())]);
-        let node_names = vec!["ECU".to_owned()];
+        let node_names = vec!["ECU".to_owned(), "CPM".to_owned()];
         let resource_nodes = HashMap::from([(path, node_names.as_slice())]);
         let mut panel_state = ResourcePanelState {
             database_dialog_open: true,
@@ -683,9 +683,19 @@ mod tests {
         harness.run();
         let _ = harness.get_by_role_and_label(egui::Role::Button, "Heartbeat");
         harness
-            .get_by_role_and_label(egui::Role::Button, "Network nodes (1)")
+            .get_by_role_and_label(egui::Role::Button, "Network nodes (2)")
             .click();
         harness.run();
+        let ecu_name = harness
+            .get_by_role_and_label(egui::Role::Label, "ECU")
+            .rect();
+        let cpm_name = harness
+            .get_by_role_and_label(egui::Role::Label, "CPM")
+            .rect();
+        assert!(
+            (ecu_name.left() - cpm_name.left()).abs() < 1.0,
+            "nodes with and without messages should have aligned names: ECU={ecu_name:?}, CPM={cpm_name:?}"
+        );
         harness
             .get_by_role_and_label(egui::Role::Button, "ECU")
             .click();

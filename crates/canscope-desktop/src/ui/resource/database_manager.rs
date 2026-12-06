@@ -834,7 +834,7 @@ fn render_detail_node(
             .layout(Layout::left_to_right(Align::Center)),
     );
     if message_count == 0 {
-        row.add_space(12.0);
+        reserve_disclosure_slot(&mut row);
     } else {
         row.add(crate::ui::components::icon(
             if expanded {
@@ -883,7 +883,7 @@ fn render_detail_message(
             .layout(Layout::left_to_right(Align::Center)),
     );
     if message.signals.is_empty() {
-        row.add_space(12.0);
+        reserve_disclosure_slot(&mut row);
     } else {
         row.add(crate::ui::components::icon(
             if expanded {
@@ -958,6 +958,14 @@ fn render_detail_message(
             }
         }
     }
+}
+
+fn reserve_disclosure_slot(ui: &mut Ui) {
+    ui.add(crate::ui::components::icon_with_color(
+        Lucide::ChevronRight,
+        12.0,
+        egui::Color32::TRANSPARENT,
+    ));
 }
 
 fn tree_detail_empty(ui: &mut Ui, text: &str) {
