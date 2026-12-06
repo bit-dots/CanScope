@@ -601,48 +601,57 @@ fn render_add_signal_dialog(
                                     render_signal_search(right, &mut dialog.search);
                                     if selected_groups.is_empty() {
                                         render_signal_empty_state(right, "没有匹配的信号");
-                                        return;
-                                    }
-                                    let root_row = signal_picker_tree_row(
-                                        right,
-                                        0,
-                                        Some(if dialog.dbc_expanded || !query.is_empty() {
-                                            Lucide::ChevronDown
-                                        } else {
-                                            Lucide::ChevronRight
-                                        }),
-                                        Some(Lucide::File),
-                                        dbc_name,
-                                        None,
-                                        false,
-                                        true,
-                                        false,
-                                        28.0,
-                                    );
-                                    if root_row.clicked() && query.is_empty() {
-                                        dialog.dbc_expanded = !dialog.dbc_expanded;
-                                    }
-                                    if dialog.dbc_expanded || !query.is_empty() {
-                                        render_signal_section(
-                                            right,
-                                            groups,
-                                            &selected_groups,
-                                            &selectable_keys,
-                                            &existing,
-                                            dialog,
-                                            SignalTreeSection::Messages,
-                                            "Messages",
-                                            &query,
-                                        );
-                                        render_signal_network_nodes(
-                                            right,
-                                            groups,
-                                            &selected_groups,
-                                            &selectable_keys,
-                                            &existing,
-                                            dialog,
-                                            &query,
-                                        );
+                                    } else {
+                                        egui::ScrollArea::vertical()
+                                            .id_salt("add-signal-signal-tree")
+                                            .auto_shrink([false, false])
+                                            .show(right, |tree| {
+                                                tree.add_space(4.0);
+                                                let root_row = signal_picker_tree_row(
+                                                    tree,
+                                                    0,
+                                                    Some(
+                                                        if dialog.dbc_expanded || !query.is_empty()
+                                                        {
+                                                            Lucide::ChevronDown
+                                                        } else {
+                                                            Lucide::ChevronRight
+                                                        },
+                                                    ),
+                                                    Some(Lucide::File),
+                                                    dbc_name,
+                                                    None,
+                                                    false,
+                                                    true,
+                                                    false,
+                                                    28.0,
+                                                );
+                                                if root_row.clicked() && query.is_empty() {
+                                                    dialog.dbc_expanded = !dialog.dbc_expanded;
+                                                }
+                                                if dialog.dbc_expanded || !query.is_empty() {
+                                                    render_signal_section(
+                                                        tree,
+                                                        groups,
+                                                        &selected_groups,
+                                                        &selectable_keys,
+                                                        &existing,
+                                                        dialog,
+                                                        SignalTreeSection::Messages,
+                                                        "Messages",
+                                                        &query,
+                                                    );
+                                                    render_signal_network_nodes(
+                                                        tree,
+                                                        groups,
+                                                        &selected_groups,
+                                                        &selectable_keys,
+                                                        &existing,
+                                                        dialog,
+                                                        &query,
+                                                    );
+                                                }
+                                            });
                                     }
                                 } else {
                                     render_signal_empty_state(right, "请在左侧选择一个 DBC 文件");
@@ -1343,6 +1352,8 @@ mod tests {
 
     #[test]
     fn add_signal_dialog_uses_channel_dbc_and_two_section_tree_layout() {
+        let mut signals = vec![signal("Speed", 0, 0x100)];
+        signals.extend((0..24).map(|index| signal(&format!("Signal {index}"), 0, 0x100)));
         let groups = vec![DbcSignalGroup {
             bus_id: 0,
             dbc_name: "engine.dbc".into(),
@@ -1350,7 +1361,7 @@ mod tests {
             sender: "ECU".into(),
             can_id: 0x100,
             is_extended: false,
-            signals: vec![signal("Speed", 0, 0x100)],
+            signals,
         }];
         let state = AppState::default();
         let mut dialog = SidebarState::default();
@@ -1401,6 +1412,7 @@ mod tests {
             window_center.distance(screen_center) <= 1.0,
             "signal chooser should open centered: window={window_center:?}, screen={screen_center:?}"
         );
+        let initial_height = rects.last().unwrap().height();
         drop(rects);
         harness
             .get_by_role_and_label(egui::Role::Button, "CAN 1")
@@ -1418,6 +1430,11 @@ mod tests {
             .get_by_role_and_label(egui::Role::Button, "Engine")
             .click();
         harness.run();
+        let expanded_height = dialog_rects.borrow().last().unwrap().height();
+        assert!(
+            (expanded_height - initial_height).abs() <= 1.0,
+            "expanding the signal tree should not resize the dialog: initial={initial_height}, expanded={expanded_height}"
+        );
         harness.get_by_role_and_label(egui::Role::CheckBox, "Speed");
         harness.get_by_role_and_label(egui::Role::Button, "Network nodes");
         harness
