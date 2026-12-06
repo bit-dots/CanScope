@@ -418,6 +418,7 @@ fn render_add_signal_dialog(
             let window_response = egui::Window::new("添加信号")
                 .id(window_id)
                 .order(egui::Order::Foreground)
+                .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
                 .title_bar(false)
                 .collapsible(false)
                 .open(&mut is_open)
@@ -1346,8 +1347,8 @@ mod tests {
         let dialog_for_ui = Rc::clone(&dialog);
         let events_for_ui = Rc::clone(&events);
         let groups_for_ui = groups.clone();
-        let dialog_widths = Rc::new(RefCell::new(Vec::new()));
-        let dialog_widths_for_ui = Rc::clone(&dialog_widths);
+        let dialog_rects = Rc::new(RefCell::new(Vec::new()));
+        let dialog_rects_for_ui = Rc::clone(&dialog_rects);
         let mut harness = Harness::builder()
             .with_size([1000.0, 800.0])
             .allow_missing_glyphs()
@@ -1362,13 +1363,14 @@ mod tests {
                     &mut events_for_ui.borrow_mut(),
                 );
                 if let Some(rect) = ui.ctx().memory(|memory| memory.area_rect(window_id)) {
-                    dialog_widths_for_ui.borrow_mut().push(rect.width());
+                    dialog_rects_for_ui.borrow_mut().push(rect);
                 }
             });
 
         harness.run();
-        let widths = dialog_widths.borrow();
-        assert!(widths.len() >= 2);
+        let rects = dialog_rects.borrow();
+        assert!(rects.len() >= 2);
+        let widths: Vec<_> = rects.iter().map(|rect| rect.width()).collect();
         assert!(
             widths.last().unwrap() <= &(widths[0] + 1.0),
             "signal chooser width should remain stable across frames: {widths:?}"
@@ -1377,7 +1379,13 @@ mod tests {
             widths[0] <= 800.0,
             "signal chooser should not fill the parent width"
         );
-        drop(widths);
+        let screen_center = harness.ctx.content_rect().center();
+        let window_center = rects.last().unwrap().center();
+        assert!(
+            window_center.distance(screen_center) <= 1.0,
+            "signal chooser should open centered: window={window_center:?}, screen={screen_center:?}"
+        );
+        drop(rects);
         harness
             .get_by_role_and_label(egui::Role::Button, "CAN 1")
             .click();
