@@ -6,7 +6,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
 pub use time::{
-    TimeFormat, format_axis_tick, format_chart_axis_tick, format_chart_time, format_time,
+    TimeFormat, format_axis_tick, format_chart_axis_context, format_chart_axis_tick,
+    format_chart_time, format_time,
 };
 pub use view::{
     ChartViewState, LaneMode, MAX_SPAN_SECS, MIN_SPAN_SECS, XView, YOverride, clamp_range,
