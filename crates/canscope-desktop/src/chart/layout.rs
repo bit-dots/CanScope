@@ -188,9 +188,9 @@ pub fn draw_x_grid(
             .size()
             .x
     });
+    let labels = visible_x_axis_labels(&ticks, range_secs, plot);
     let grid = egui::Stroke::new(1.0, BORDER.gamma_multiply(0.55));
-    let mut previous_label_right = plot.left();
-    for tick in ticks {
+    for tick in &ticks {
         let x = map_x(tick.seconds, range_secs, plot.left(), plot.width());
         if grid_enabled {
             painter.line_segment(
@@ -198,18 +198,15 @@ pub fn draw_x_grid(
                 grid,
             );
         }
-        let label_left = x - tick.label_width / 2.0;
-        let label_right = x + tick.label_width / 2.0;
-        if label_left >= previous_label_right + 12.0 && label_right <= plot.right() {
-            painter.text(
-                egui::pos2(x, plot.bottom() + 4.0),
-                Align2::CENTER_TOP,
-                tick.label,
-                font.clone(),
-                TEXT_MUTED,
-            );
-            previous_label_right = label_right;
-        }
+    }
+    for (x, label) in labels {
+        painter.text(
+            egui::pos2(x, plot.bottom() + 4.0),
+            Align2::CENTER_TOP,
+            label,
+            font.clone(),
+            TEXT_MUTED,
+        );
     }
 }
 
@@ -218,6 +215,33 @@ struct XAxisTick {
     seconds: f64,
     label: String,
     label_width: f32,
+}
+
+fn visible_x_axis_labels<'a>(
+    ticks: &'a [XAxisTick],
+    range: (f64, f64),
+    plot: Rect,
+) -> Vec<(f32, &'a str)> {
+    const EDGE_GAP: f32 = 12.0;
+    const LABEL_GAP: f32 = 12.0;
+
+    let mut previous_label_right = plot.left();
+    ticks
+        .iter()
+        .filter_map(|tick| {
+            let x = map_x(tick.seconds, range, plot.left(), plot.width());
+            let label_left = x - tick.label_width / 2.0;
+            let label_right = x + tick.label_width / 2.0;
+            if label_left >= previous_label_right + LABEL_GAP
+                && label_right <= plot.right() - EDGE_GAP
+            {
+                previous_label_right = label_right;
+                Some((x, tick.label.as_str()))
+            } else {
+                None
+            }
+        })
+        .collect()
 }
 
 fn x_axis_ticks(
@@ -503,6 +527,43 @@ mod tests {
                 "0.001s", "0.002s", "0.003s", "0.004s", "0.005s", "0.006s", "0.007s", "0.008s",
                 "0.009s", "0.010s"
             ]
+        );
+    }
+
+    #[test]
+    fn x_axis_labels_skip_collisions_and_both_axis_edges() {
+        let plot = Rect::from_min_size(egui::pos2(100.0, 20.0), egui::vec2(100.0, 40.0));
+        let ticks = [
+            XAxisTick {
+                seconds: 0.0,
+                label: "left edge".to_owned(),
+                label_width: 20.0,
+            },
+            XAxisTick {
+                seconds: 3.0,
+                label: "first".to_owned(),
+                label_width: 20.0,
+            },
+            XAxisTick {
+                seconds: 4.5,
+                label: "overlap".to_owned(),
+                label_width: 30.0,
+            },
+            XAxisTick {
+                seconds: 7.0,
+                label: "second".to_owned(),
+                label_width: 20.0,
+            },
+            XAxisTick {
+                seconds: 10.0,
+                label: "right edge".to_owned(),
+                label_width: 20.0,
+            },
+        ];
+
+        assert_eq!(
+            visible_x_axis_labels(&ticks, (0.0, 10.0), plot),
+            vec![(130.0, "first"), (170.0, "second")]
         );
     }
 
