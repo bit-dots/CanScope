@@ -507,7 +507,16 @@ pub fn render(
                             }
                         }
 
-                        render_resize_handle(ui, state, panel_id, rect, workspace_rect, min_size);
+                        if panel.snap != SnapState::Maximized {
+                            render_resize_handle(
+                                ui,
+                                state,
+                                panel_id,
+                                rect,
+                                workspace_rect,
+                                min_size,
+                            );
+                        }
                     });
                 });
             });
@@ -568,56 +577,96 @@ fn render_resize_handle(
     workspace: PanelRect,
     min_size: canscope_app_core::PanelSize,
 ) {
-    let handle_rect = egui::Rect::from_center_size(rect.right_bottom(), egui::vec2(14.0, 14.0));
+    let corner_hit_size = 12.0;
+    let edge_hit_size = 10.0;
+    let handle_rect = egui::Rect::from_center_size(
+        rect.right_bottom(),
+        egui::vec2(corner_hit_size, corner_hit_size),
+    );
     let handles = [
         (
             ResizeDirection::North,
-            egui::Rect::from_min_size(
-                Pos2::new(rect.center().x - 4.0, rect.min.y - 5.0),
-                egui::vec2(8.0, 10.0),
+            egui::Rect::from_min_max(
+                Pos2::new(
+                    rect.min.x + corner_hit_size / 2.0,
+                    rect.min.y - edge_hit_size / 2.0,
+                ),
+                Pos2::new(
+                    rect.max.x - corner_hit_size / 2.0,
+                    rect.min.y + edge_hit_size / 2.0,
+                ),
             ),
         ),
         (
             ResizeDirection::South,
-            egui::Rect::from_min_size(
-                Pos2::new(rect.center().x - 4.0, rect.max.y - 5.0),
-                egui::vec2(8.0, 10.0),
+            egui::Rect::from_min_max(
+                Pos2::new(
+                    rect.min.x + corner_hit_size / 2.0,
+                    rect.max.y - edge_hit_size / 2.0,
+                ),
+                Pos2::new(
+                    rect.max.x - corner_hit_size / 2.0,
+                    rect.max.y + edge_hit_size / 2.0,
+                ),
             ),
         ),
         (
             ResizeDirection::West,
-            egui::Rect::from_min_size(
-                Pos2::new(rect.min.x - 5.0, rect.center().y - 4.0),
-                egui::vec2(10.0, 8.0),
+            egui::Rect::from_min_max(
+                Pos2::new(
+                    rect.min.x - edge_hit_size / 2.0,
+                    rect.min.y + corner_hit_size / 2.0,
+                ),
+                Pos2::new(
+                    rect.min.x + edge_hit_size / 2.0,
+                    rect.max.y - corner_hit_size / 2.0,
+                ),
             ),
         ),
         (
             ResizeDirection::East,
-            egui::Rect::from_min_size(
-                Pos2::new(rect.max.x - 5.0, rect.center().y - 4.0),
-                egui::vec2(10.0, 8.0),
+            egui::Rect::from_min_max(
+                Pos2::new(
+                    rect.max.x - edge_hit_size / 2.0,
+                    rect.min.y + corner_hit_size / 2.0,
+                ),
+                Pos2::new(
+                    rect.max.x + edge_hit_size / 2.0,
+                    rect.max.y - corner_hit_size / 2.0,
+                ),
             ),
         ),
         (
             ResizeDirection::NorthWest,
-            egui::Rect::from_center_size(rect.left_top(), egui::vec2(12.0, 12.0)),
+            egui::Rect::from_center_size(
+                rect.left_top(),
+                egui::vec2(corner_hit_size, corner_hit_size),
+            ),
         ),
         (
             ResizeDirection::NorthEast,
-            egui::Rect::from_center_size(rect.right_top(), egui::vec2(12.0, 12.0)),
+            egui::Rect::from_center_size(
+                rect.right_top(),
+                egui::vec2(corner_hit_size, corner_hit_size),
+            ),
         ),
         (
             ResizeDirection::SouthWest,
-            egui::Rect::from_center_size(rect.left_bottom(), egui::vec2(12.0, 12.0)),
+            egui::Rect::from_center_size(
+                rect.left_bottom(),
+                egui::vec2(corner_hit_size, corner_hit_size),
+            ),
         ),
         (ResizeDirection::SouthEast, handle_rect),
     ];
     for (direction, handle) in handles {
-        let response = ui.interact(
-            handle,
-            Id::unique(("resize", id.0, direction as u8)),
-            Sense::drag(),
-        );
+        let response = ui
+            .interact(
+                handle,
+                Id::unique(("resize", id.0, direction as u8)),
+                Sense::drag(),
+            )
+            .on_hover_cursor(resize_cursor(direction));
         if response.dragged() {
             if let Some(panel) = state.panel_mut(id) {
                 let resized_rect = resize(
@@ -636,6 +685,15 @@ fn render_resize_handle(
                 });
             }
         }
+    }
+}
+
+fn resize_cursor(direction: ResizeDirection) -> egui::CursorIcon {
+    match direction {
+        ResizeDirection::North | ResizeDirection::South => egui::CursorIcon::ResizeVertical,
+        ResizeDirection::West | ResizeDirection::East => egui::CursorIcon::ResizeHorizontal,
+        ResizeDirection::NorthWest | ResizeDirection::SouthEast => egui::CursorIcon::ResizeNwSe,
+        ResizeDirection::NorthEast | ResizeDirection::SouthWest => egui::CursorIcon::ResizeNeSw,
     }
 }
 
@@ -694,5 +752,70 @@ mod tests {
         toggle_maximized(&mut state, panel_id, workspace);
         assert_eq!(state.panels[0].snap, SnapState::Floating);
         assert_eq!(state.panels[0].rect, original_rect);
+    }
+
+    #[test]
+    fn resizing_each_panel_edge_and_corner_uses_the_matching_cursor() {
+        let mut state = AppState::default();
+        state.apply(canscope_app_core::Command::OpenPanel(PanelKind::Chart));
+        let panel_id = state.panels[0].id;
+        let panel_rect = PanelRect::new(20.0, 20.0, 280.0, 200.0);
+        let workspace = PanelRect::new(0.0, 0.0, 320.0, 240.0);
+        let min_size = state.panels[0].min_size;
+        let mut harness = Harness::builder().with_size([320.0, 240.0]).build_ui(|ui| {
+            render_resize_handle(
+                ui,
+                &mut state,
+                panel_id,
+                app_rect_to_egui(panel_rect),
+                workspace,
+                min_size,
+            );
+        });
+        harness.run();
+
+        let panel = app_rect_to_egui(panel_rect);
+        let cases = [
+            (
+                egui::pos2(panel.left() + 40.0, panel.top() + 1.0),
+                egui::CursorIcon::ResizeVertical,
+            ),
+            (
+                egui::pos2(panel.right() - 40.0, panel.bottom() - 1.0),
+                egui::CursorIcon::ResizeVertical,
+            ),
+            (
+                egui::pos2(panel.left() + 1.0, panel.top() + 40.0),
+                egui::CursorIcon::ResizeHorizontal,
+            ),
+            (
+                egui::pos2(panel.right() - 1.0, panel.bottom() - 40.0),
+                egui::CursorIcon::ResizeHorizontal,
+            ),
+            (
+                panel.left_top() + egui::vec2(1.0, 1.0),
+                egui::CursorIcon::ResizeNwSe,
+            ),
+            (
+                panel.right_top() + egui::vec2(-1.0, 1.0),
+                egui::CursorIcon::ResizeNeSw,
+            ),
+            (
+                panel.left_bottom() + egui::vec2(1.0, -1.0),
+                egui::CursorIcon::ResizeNeSw,
+            ),
+            (
+                panel.right_bottom() + egui::vec2(-1.0, -1.0),
+                egui::CursorIcon::ResizeNwSe,
+            ),
+        ];
+        for (position, expected_cursor) in cases {
+            harness.hover_at(position);
+            harness.run();
+            assert_eq!(
+                harness.output().platform_output.cursor_icon,
+                expected_cursor
+            );
+        }
     }
 }
