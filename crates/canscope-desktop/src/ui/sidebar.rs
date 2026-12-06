@@ -26,6 +26,7 @@ pub struct SidebarState {
     expanded_messages: BTreeSet<(SignalTreeSection, u32, bool)>,
     expanded_nodes: BTreeSet<String>,
     summary_cache: Option<SignalSummaryCache>,
+    signal_picker_left_width: Option<f32>,
 }
 
 impl SidebarState {
@@ -489,15 +490,23 @@ fn render_add_signal_dialog(
 
                     let footer_height = 52.0;
                     let body_height = (height - 36.0 - footer_height).max(0.0);
-                    let (divider_rect, left_heading_rect) = ui
+                    let splitter_width = 8.0;
+                    let min_left_width = 160.0;
+                    let max_left_width =
+                        (width - 240.0 - splitter_width).clamp(min_left_width, 400.0);
+                    let left_width = dialog
+                        .signal_picker_left_width
+                        .unwrap_or(200.0)
+                        .clamp(min_left_width, max_left_width);
+                    let (divider_rect, left_heading_rect, divider_active) = ui
                         .horizontal(|ui| {
                             let left_heading_rect = ui
                                 .allocate_ui_with_layout(
-                                    egui::vec2(200.0, body_height),
+                                    egui::vec2(left_width, body_height),
                                     egui::Layout::top_down(egui::Align::Min),
                                     |left| {
-                                        left.set_min_width(200.0);
-                                        left.set_max_width(200.0);
+                                        left.set_min_width(left_width);
+                                        left.set_max_width(left_width);
                                         left.set_min_height(body_height);
                                         left.set_max_height(body_height);
                                         left.painter().rect_filled(
@@ -506,7 +515,7 @@ fn render_add_signal_dialog(
                                             BG_SECONDARY,
                                         );
                                         let (heading, _) = left.allocate_exact_size(
-                                            egui::vec2(200.0, 32.0),
+                                            egui::vec2(left_width, 32.0),
                                             egui::Sense::hover(),
                                         );
                                         left.painter().text(
@@ -598,7 +607,23 @@ fn render_add_signal_dialog(
                                 )
                                 .inner;
 
-                            let divider_rect = ui.separator().rect;
+                            let (divider_rect, divider_response) = ui.allocate_exact_size(
+                                egui::vec2(splitter_width, body_height),
+                                egui::Sense::drag(),
+                            );
+                            let divider_response = divider_response
+                                .on_hover_cursor(egui::CursorIcon::ResizeHorizontal)
+                                .on_hover_text("拖动以调整左栏宽度");
+                            if divider_response.dragged() {
+                                let current_width =
+                                    dialog.signal_picker_left_width.unwrap_or(left_width);
+                                dialog.signal_picker_left_width = Some(
+                                    (current_width + divider_response.drag_delta().x)
+                                        .clamp(min_left_width, max_left_width),
+                                );
+                            }
+                            let divider_active =
+                                divider_response.hovered() || divider_response.dragged();
                             let right_width = ui.available_width();
                             ui.allocate_ui_with_layout(
                                 egui::vec2(right_width, body_height),
@@ -676,7 +701,7 @@ fn render_add_signal_dialog(
                                     }
                                 },
                             );
-                            (divider_rect, left_heading_rect)
+                            (divider_rect, left_heading_rect, divider_active)
                         })
                         .inner;
 
@@ -761,7 +786,10 @@ fn render_add_signal_dialog(
                             egui::pos2(divider_rect.center().x, body_top),
                             egui::pos2(divider_rect.center().x, body_bottom),
                         ],
-                        egui::Stroke::new(1.0, BORDER),
+                        egui::Stroke::new(
+                            if divider_active { 2.0 } else { 1.0 },
+                            if divider_active { ACCENT } else { BORDER },
+                        ),
                     );
                     ui.painter().line_segment(
                         [
@@ -1544,7 +1572,7 @@ mod tests {
         let rects = dialog_rects.borrow();
         assert!(rects.len() >= 2);
         let footer_rects = footer_rects.borrow();
-        let footer_rect = footer_rects.last().unwrap();
+        let footer_rect = *footer_rects.last().unwrap();
         let footer_center_y = footer_rect.center().y;
         let selection_label_center_y = harness.get_by_label("已选中 0 个信号").rect().center().y;
         let selection_hint_center_y = harness
@@ -1582,9 +1610,26 @@ mod tests {
             window_center.distance(screen_center) <= 1.0,
             "signal chooser should open centered: window={window_center:?}, screen={screen_center:?}"
         );
+        let dialog_top = rects.last().unwrap().top();
         let initial_height = rects.last().unwrap().height();
         drop(footer_rects);
         drop(rects);
+        let divider_center = egui::pos2(
+            footer_rect.left() + 204.0,
+            (dialog_top + footer_rect.top()) / 2.0,
+        );
+        let dragged_divider = divider_center + egui::vec2(48.0, 0.0);
+        harness.drag_at(divider_center);
+        harness.run();
+        harness.hover_at(dragged_divider);
+        harness.run();
+        harness.drop_at(dragged_divider);
+        harness.run();
+        assert_eq!(
+            dialog.borrow().signal_picker_left_width,
+            Some(248.0),
+            "dragging the divider should update the left column width"
+        );
         harness
             .get_by_role_and_label(egui::Role::Button, "CAN 1")
             .click();
