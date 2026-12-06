@@ -327,13 +327,14 @@ pub fn render(
                                 ui.scope_builder(
                                     egui::UiBuilder::new().max_rect(toolbar_rect),
                                     |toolbar_ui| {
-                                        crate::chart::render_toolbar(
+                                        events.extend(crate::chart::render_toolbar(
                                             toolbar_ui,
                                             toolbar_rect,
                                             state,
                                             panel_id,
                                             latest,
-                                        );
+                                            sidebar_state,
+                                        ));
                                     },
                                 );
 
@@ -385,6 +386,15 @@ pub fn render(
                                                 );
                                             });
                                         } else {
+                                            events.extend(crate::ui::sidebar::render(
+                                                body_ui,
+                                                state,
+                                                sidebar_state,
+                                                signals,
+                                                available_signal_groups,
+                                                chart_client,
+                                                latest,
+                                            ));
                                             crate::chart::render_plot(
                                                 body_ui,
                                                 body_rect,
