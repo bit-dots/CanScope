@@ -19,12 +19,36 @@ pub struct DragDelta {
     pub y: f32,
 }
 
+pub const PANEL_TITLE_BAR_HEIGHT: f32 = 32.0;
+const MIN_VISIBLE_TITLE_BAR_WIDTH: f32 = 100.0;
+const MIN_VISIBLE_TITLE_BAR_HEIGHT: f32 = 20.0;
+
+pub fn constrain_title_bar_visibility(rect: PanelRect, workspace: PanelRect) -> PanelRect {
+    let visible_width = MIN_VISIBLE_TITLE_BAR_WIDTH
+        .min(rect.width.max(0.0))
+        .min(workspace.width.max(0.0));
+    let visible_height = MIN_VISIBLE_TITLE_BAR_HEIGHT
+        .min(PANEL_TITLE_BAR_HEIGHT)
+        .min(rect.height.max(0.0))
+        .min(workspace.height.max(0.0));
+    let min_x = workspace.x - rect.width + visible_width;
+    let max_x = workspace.x + workspace.width - visible_width;
+    let min_y = workspace.y - PANEL_TITLE_BAR_HEIGHT + visible_height;
+    let max_y = workspace.y + workspace.height - visible_height;
+
+    PanelRect::new(
+        rect.x.clamp(min_x, max_x),
+        rect.y.clamp(min_y, max_y),
+        rect.width,
+        rect.height,
+    )
+}
+
 pub fn drag_to(rect: PanelRect, delta: DragDelta, workspace: PanelRect) -> PanelRect {
-    let mut x = rect.x + delta.x;
-    let mut y = rect.y + delta.y;
-    x = x.clamp(workspace.x, workspace.x + workspace.width - rect.width);
-    y = y.clamp(workspace.y, workspace.y + workspace.height - rect.height);
-    PanelRect::new(x, y, rect.width, rect.height)
+    constrain_title_bar_visibility(
+        PanelRect::new(rect.x + delta.x, rect.y + delta.y, rect.width, rect.height),
+        workspace,
+    )
 }
 
 pub fn resize(
@@ -38,11 +62,16 @@ pub fn resize(
     let mut top = rect.y;
     let mut right = rect.x + rect.width;
     let mut bottom = rect.y + rect.height;
-
-    if matches!(
+    let is_west_resize = matches!(
+        direction,
+        ResizeDirection::West | ResizeDirection::NorthWest | ResizeDirection::SouthWest
+    );
+    let is_north_resize = matches!(
         direction,
         ResizeDirection::North | ResizeDirection::NorthWest | ResizeDirection::NorthEast
-    ) {
+    );
+
+    if is_north_resize {
         top += delta.y;
     }
     if matches!(
@@ -51,10 +80,7 @@ pub fn resize(
     ) {
         bottom += delta.y;
     }
-    if matches!(
-        direction,
-        ResizeDirection::West | ResizeDirection::NorthWest | ResizeDirection::SouthWest
-    ) {
+    if is_west_resize {
         left += delta.x;
     }
     if matches!(
@@ -64,29 +90,25 @@ pub fn resize(
         right += delta.x;
     }
 
-    left = left.max(workspace.x);
-    top = top.max(workspace.y);
-    right = right.min(workspace.x + workspace.width);
-    bottom = bottom.min(workspace.y + workspace.height);
-
-    if right - left < min.width {
-        match direction {
-            ResizeDirection::West | ResizeDirection::NorthWest | ResizeDirection::SouthWest => {
-                left = right - min.width;
-            }
-            _ => right = left + min.width,
-        }
+    let max_width = workspace.width.max(0.0);
+    let max_height = workspace.height.max(0.0);
+    let width = (right - left).clamp(min.width.max(0.0).min(max_width), max_width);
+    let height = (bottom - top).clamp(min.height.max(0.0).min(max_height), max_height);
+    if is_west_resize {
+        left = right - width;
+    } else {
+        right = left + width;
     }
-    if bottom - top < min.height {
-        match direction {
-            ResizeDirection::North | ResizeDirection::NorthWest | ResizeDirection::NorthEast => {
-                top = bottom - min.height;
-            }
-            _ => bottom = top + min.height,
-        }
+    if is_north_resize {
+        top = bottom - height;
+    } else {
+        bottom = top + height;
     }
 
-    PanelRect::new(left, top, right - left, bottom - top)
+    constrain_title_bar_visibility(
+        PanelRect::new(left, top, right - left, bottom - top),
+        workspace,
+    )
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -157,11 +179,44 @@ mod tests {
     }
 
     #[test]
-    fn drag_is_clamped_to_workspace() {
-        let rect = PanelRect::new(800.0, 500.0, 200.0, 200.0);
-        let dragged = drag_to(rect, DragDelta { x: 500.0, y: 500.0 }, workspace());
-        assert_eq!(dragged.x, 800.0);
-        assert_eq!(dragged.y, 500.0);
+    fn drag_keeps_title_bar_reachable_when_panel_overflows() {
+        let rect = PanelRect::new(100.0, 100.0, 400.0, 300.0);
+        let workspace_rect = workspace();
+
+        let dragged = drag_to(
+            rect,
+            DragDelta {
+                x: -900.0,
+                y: -500.0,
+            },
+            workspace_rect,
+        );
+        assert_eq!(dragged.x, -300.0);
+        assert_eq!(dragged.y, -12.0);
+        assert_eq!(dragged.x + dragged.width, 100.0);
+        assert_eq!(dragged.y + PANEL_TITLE_BAR_HEIGHT, 20.0);
+
+        let dragged = drag_to(rect, DragDelta { x: 900.0, y: 900.0 }, workspace_rect);
+        assert_eq!(dragged.x, 900.0);
+        assert_eq!(dragged.y, 680.0);
+        assert_eq!(workspace_rect.x + workspace_rect.width - dragged.x, 100.0);
+        assert_eq!(workspace_rect.y + workspace_rect.height - dragged.y, 20.0);
+    }
+
+    #[test]
+    fn resize_preserves_an_existing_overflow_position() {
+        let rect = PanelRect::new(900.0, 100.0, 400.0, 300.0);
+        let resized = resize(
+            rect,
+            ResizeDirection::West,
+            DragDelta { x: -100.0, y: 0.0 },
+            PanelSize {
+                width: 200.0,
+                height: 160.0,
+            },
+            workspace(),
+        );
+        assert_eq!(resized, PanelRect::new(800.0, 100.0, 500.0, 300.0));
     }
 
     #[test]
