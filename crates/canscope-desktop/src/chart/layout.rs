@@ -493,6 +493,7 @@ pub fn draw_lane_grid(
     axis_viewport: Rect,
     y_range: (f64, f64),
     grid_enabled: bool,
+    hide_bottom_tick_label: bool,
 ) {
     let grid = egui::Stroke::new(1.0, BORDER.gamma_multiply(0.55));
     let plot_painter = ui.painter().with_clip_rect(plot_viewport);
@@ -508,14 +509,24 @@ pub fn draw_lane_grid(
             );
         }
         let value = y_range.0 + (y_range.1 - y_range.0) * fraction as f64;
-        axis_painter.text(
-            egui::pos2(y_axis.left() + 6.0, y),
-            Align2::LEFT_CENTER,
-            format!("{value:.1}"),
-            mono_font(10.0, 400),
-            TEXT_MUTED,
-        );
+        if !(hide_bottom_tick_label && index == 0) {
+            axis_painter.text(
+                egui::pos2(y_axis.left() + 6.0, y),
+                Align2::LEFT_CENTER,
+                format!("{value:.1}"),
+                mono_font(10.0, 400),
+                TEXT_MUTED,
+            );
+        }
     }
+}
+
+pub(super) fn y_axis_boundary_labels_overlap(
+    upper: &LaneRect,
+    lower: &LaneRect,
+    label_height: f32,
+) -> bool {
+    lower.y - (upper.y + upper.h) < label_height
 }
 
 fn y_tick_divisions(lane_height: f32) -> usize {
@@ -799,5 +810,22 @@ mod tests {
     fn short_lanes_use_fewer_y_ticks() {
         assert_eq!(y_tick_divisions(MIN_LANE_HEIGHT), 2);
         assert_eq!(y_tick_divisions(72.0), 4);
+    }
+
+    #[test]
+    fn adjacent_lane_axis_labels_only_suppress_when_they_overlap() {
+        let upper = LaneRect {
+            x: 0.0,
+            y: 0.0,
+            w: 200.0,
+            h: 100.0,
+            key: keys(1).remove(0),
+        };
+        let mut lower = upper.clone();
+        lower.y = 106.0;
+        assert!(y_axis_boundary_labels_overlap(&upper, &lower, 12.0));
+
+        lower.y = 114.0;
+        assert!(!y_axis_boundary_labels_overlap(&upper, &lower, 12.0));
     }
 }

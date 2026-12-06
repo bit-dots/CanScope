@@ -13,8 +13,8 @@ use crate::chart::renderer::{ChartRenderer, LodInstance};
 use crate::chart::scene::ChartScene;
 use crate::data::client::ChartDataClient;
 use crate::theme::{
-    ACCENT, BG_PRIMARY, BG_SECONDARY, BORDER, CHART_CYAN, CHART_ORANGE, OVERLAY_BG, TEXT_PRIMARY,
-    TEXT_SECONDARY, mono_font, sans_font, signal_color,
+    ACCENT, BG_PRIMARY, BG_SECONDARY, BORDER, CHART_CYAN, CHART_ORANGE, OVERLAY_BG, TEXT_MUTED,
+    TEXT_PRIMARY, TEXT_SECONDARY, mono_font, sans_font, signal_color,
 };
 use crate::ui::components;
 use crate::ui::sidebar::SidebarState;
@@ -224,13 +224,21 @@ pub(crate) fn render_plot(
         playlist,
     );
     let plot_painter = ui.painter().with_clip_rect(plot_rect);
+    let y_axis_label_height = ui
+        .painter()
+        .layout_no_wrap("0.0".to_owned(), mono_font(10.0, 400), TEXT_MUTED)
+        .size()
+        .y;
 
     let mut lod_instances = Vec::new();
-    for lane_rect in &lane_layout.lanes {
+    for (lane_index, lane_rect) in lane_layout.lanes.iter().enumerate() {
         let Some(lane_scene) = scene_lane_for(&scene, &lane_rect.key) else {
             continue;
         };
         let lane_plot = rect_from_lane(lane_rect);
+        let hide_bottom_tick_label = lane_layout.lanes.get(lane_index + 1).is_some_and(|next| {
+            layout::y_axis_boundary_labels_overlap(lane_rect, next, y_axis_label_height)
+        });
         layout::draw_lane_grid(
             ui,
             lane_plot,
@@ -239,6 +247,7 @@ pub(crate) fn render_plot(
             lane_axis_viewport(&lane_layout),
             lane_scene.y_range,
             view.grid_enabled,
+            hide_bottom_tick_label,
         );
         let lane_painter = plot_painter.with_clip_rect(lane_plot);
         for series in &lane_scene.series {
