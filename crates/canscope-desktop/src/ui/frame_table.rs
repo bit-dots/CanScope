@@ -1533,63 +1533,6 @@ pub fn render(
                                                             );
                                                         }
                                                     }
-                                                } else if *column == FrameColumn::Signals {
-                                                    let decoded = decode_cached(
-                                                        state,
-                                                        session,
-                                                        sequence.unwrap_or(
-                                                            row.frame.timestamp.to_bits(),
-                                                        ),
-                                                        &row,
-                                                    );
-                                                    let signals = match decoded {
-                                                        Ok(signals) => signals,
-                                                        Err(_) => {
-                                                            ui.add_sized(
-                                                                egui::vec2(width, ROW_HEIGHT),
-                                                                egui::Label::new("DBC 解码失败")
-                                                                    .truncate()
-                                                                    .selectable(false),
-                                                            );
-                                                            continue;
-                                                        }
-                                                    };
-                                                    let expanded =
-                                                        state.expanded_rows.contains_key(&index);
-                                                    let label = if signals.is_empty() {
-                                                        "无".to_string()
-                                                    } else if expanded {
-                                                        format!("收起 {} 信号", signals.len())
-                                                    } else {
-                                                        let summary = signals
-                                                            .iter()
-                                                            .take(2)
-                                                            .map(|signal| {
-                                                                format!(
-                                                                    "{}={:.3}{}",
-                                                                    signal.name,
-                                                                    signal.physical_value,
-                                                                    signal.unit
-                                                                )
-                                                            })
-                                                            .collect::<Vec<_>>()
-                                                            .join(" ");
-                                                        format!("展开 {summary}")
-                                                    };
-                                                    let response = ui.add_sized(
-                                                        egui::vec2(width, ROW_HEIGHT),
-                                                        egui::Button::new(label).frame(false),
-                                                    );
-                                                    if response.clicked() && !signals.is_empty() {
-                                                        if expanded {
-                                                            state.expanded_rows.remove(&index);
-                                                        } else {
-                                                            state
-                                                                .expanded_rows
-                                                                .insert(index, signals);
-                                                        }
-                                                        expand_clicked = true;
-                                                    }
                                                 } else {
                                                     match column {
                                                         FrameColumn::Type => {
@@ -2195,12 +2138,23 @@ fn visible_frame_columns(
     if settings.visible_columns.is_empty() {
         return vec![FrameColumn::Time];
     }
-    settings
+    let columns = settings
         .visible_columns
         .iter()
         .copied()
-        .filter(|column| has_dbc || !matches!(column, FrameColumn::Name | FrameColumn::Signals))
-        .collect()
+        .filter(|column| {
+            *column != FrameColumn::Signals && (has_dbc || *column != FrameColumn::Name)
+        })
+        .collect::<Vec<_>>();
+    if columns.is_empty() {
+        canscope_app_core::FrameSettings::default()
+            .visible_columns
+            .into_iter()
+            .filter(|column| has_dbc || *column != FrameColumn::Name)
+            .collect()
+    } else {
+        columns
+    }
 }
 
 fn column_min_width(column: FrameColumn) -> f32 {
@@ -2504,35 +2458,33 @@ fn render_data_cell(
     animate: bool,
     now: f64,
 ) {
-    ui.allocate_ui_with_layout(
-        egui::vec2(width, ROW_HEIGHT),
-        egui::Layout::left_to_right(egui::Align::Center),
-        |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 0.0;
-                ui.add_space(10.0);
-                for (index, byte) in frame.payload().iter().enumerate() {
-                    let (rect, _) = ui.allocate_exact_size(
-                        egui::vec2(17.0, ROW_HEIGHT - 4.0),
-                        egui::Sense::hover(),
-                    );
-                    if changed_mask & (1 << index) != 0
-                        && highlight_active
-                        && (!animate || (now * 4.0) as u64 % 2 == 0)
-                    {
-                        ui.painter().rect_filled(rect, 0.0, CHANGE_BYTE_BG);
-                    }
-                    ui.painter().text(
-                        rect.center(),
-                        egui::Align2::CENTER_CENTER,
-                        format!("{byte:02X}"),
-                        mono_font(10.5, 400),
-                        ui.visuals().text_color(),
-                    );
-                }
-            });
-        },
-    );
+    let (cell_rect, _) = ui.allocate_exact_size(Vec2::new(width, ROW_HEIGHT), egui::Sense::hover());
+    let painter = ui.painter().with_clip_rect(cell_rect);
+    for (index, byte) in frame.payload().iter().enumerate() {
+        let rect = egui::Rect::from_min_size(
+            egui::pos2(
+                cell_rect.left() + 10.0 + index as f32 * 17.0,
+                cell_rect.top() + 2.0,
+            ),
+            Vec2::new(17.0, ROW_HEIGHT - 4.0),
+        );
+        if rect.left() >= cell_rect.right() {
+            break;
+        }
+        if changed_mask & (1 << index) != 0
+            && highlight_active
+            && (!animate || (now * 4.0) as u64 % 2 == 0)
+        {
+            painter.rect_filled(rect, 0.0, CHANGE_BYTE_BG);
+        }
+        painter.text(
+            rect.center(),
+            egui::Align2::CENTER_CENTER,
+            format!("{byte:02X}"),
+            mono_font(10.5, 400),
+            ui.visuals().text_color(),
+        );
+    }
 }
 
 fn decode_cached(
@@ -4244,6 +4196,23 @@ mod tests {
         );
         assert!(visible_frame_columns(&settings, true).contains(&FrameColumn::Name));
         assert!(!settings.visible_columns.contains(&FrameColumn::Signals));
+    }
+
+    #[test]
+    fn legacy_signal_column_setting_uses_expandable_rows_instead() {
+        let mut settings = canscope_app_core::FrameSettings::default();
+        settings.visible_columns = vec![FrameColumn::Time, FrameColumn::Signals];
+
+        assert_eq!(
+            visible_frame_columns(&settings, true),
+            vec![FrameColumn::Time]
+        );
+
+        settings.visible_columns = vec![FrameColumn::Signals];
+        assert_eq!(
+            visible_frame_columns(&settings, true),
+            canscope_app_core::FrameSettings::default().visible_columns
+        );
     }
 
     #[test]
