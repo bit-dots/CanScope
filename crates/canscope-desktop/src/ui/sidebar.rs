@@ -81,7 +81,7 @@ pub fn render(
     let mut events = Vec::new();
     if !state.ui.sidebar_visible {
         if sidebar_state.add_signal_dialog {
-            render_add_signal_dialog(
+            let _ = render_add_signal_dialog(
                 root,
                 state,
                 sidebar_state,
@@ -351,7 +351,7 @@ pub fn render(
         });
 
     if sidebar_state.add_signal_dialog {
-        render_add_signal_dialog(
+        let _ = render_add_signal_dialog(
             root,
             state,
             sidebar_state,
@@ -368,7 +368,7 @@ fn render_add_signal_dialog(
     dialog: &mut SidebarState,
     groups: &[DbcSignalGroup],
     events: &mut Vec<Event>,
-) {
+) -> Option<egui::Rect> {
     let existing: BTreeSet<_> = state
         .chart
         .as_ref()
@@ -412,6 +412,7 @@ fn render_add_signal_dialog(
         .collect();
     let mut is_open = dialog.add_signal_dialog;
     let mut close_dialog = false;
+    let mut rendered_footer_rect = None;
     let window_id = root.scope_id().with(ADD_SIGNAL_DIALOG_WINDOW_ID);
     let available_size =
         (root.ctx().content_rect().size() - egui::Vec2::splat(16.0)).max(egui::Vec2::ZERO);
@@ -680,7 +681,80 @@ fn render_add_signal_dialog(
                         .inner;
 
                     let body_top = header_rect.bottom();
-                    let body_bottom = body_top + body_height;
+                    let footer_rect = ui
+                        .allocate_ui_with_layout(
+                            egui::vec2(width, footer_height),
+                            egui::Layout::left_to_right(egui::Align::Center),
+                            |footer| {
+                                let footer_rect = footer.max_rect();
+                                let content_rect = footer_rect.shrink2(egui::vec2(0.0, 5.0));
+                                footer.scope_builder(
+                                    egui::UiBuilder::new()
+                                        .max_rect(content_rect)
+                                        .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                                    |footer| {
+                                        footer.add_space(12.0);
+                                        footer.label(
+                                            egui::RichText::new(format!(
+                                                "已选中 {} 个信号",
+                                                dialog.selected.len()
+                                            ))
+                                            .font(sans_font(11.0, 400))
+                                            .color(TEXT_SECONDARY),
+                                        );
+                                        footer.add_space(12.0);
+                                        footer.label(
+                                            egui::RichText::new(
+                                                "Ctrl/Cmd 多选，Shift 连选（同一报文内）",
+                                            )
+                                            .font(sans_font(10.0, 400))
+                                            .color(TEXT_MUTED),
+                                        );
+                                        footer.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |actions| {
+                                                actions.add_space(10.0);
+                                                if signal_picker_button(actions, "取消", false)
+                                                    .clicked()
+                                                {
+                                                    close_dialog = true;
+                                                }
+                                                actions.add_space(6.0);
+                                                if signal_picker_button(actions, "应用", false)
+                                                    .clicked()
+                                                    && !dialog.selected.is_empty()
+                                                {
+                                                    events.extend(add_staged_signals(
+                                                        state,
+                                                        &available_signals,
+                                                        &dialog.selected,
+                                                    ));
+                                                    dialog.selected.clear();
+                                                    dialog.range_anchor = None;
+                                                }
+                                                actions.add_space(6.0);
+                                                if signal_picker_button(actions, "确定", true)
+                                                    .clicked()
+                                                {
+                                                    if !dialog.selected.is_empty() {
+                                                        events.extend(add_staged_signals(
+                                                            state,
+                                                            &available_signals,
+                                                            &dialog.selected,
+                                                        ));
+                                                    }
+                                                    close_dialog = true;
+                                                }
+                                            },
+                                        );
+                                    },
+                                );
+                                footer_rect
+                            },
+                        )
+                        .inner;
+                    rendered_footer_rect = Some(footer_rect);
+                    let body_bottom = footer_rect.top();
                     ui.painter().rect_filled(divider_rect, 0.0, BG_SECONDARY);
                     ui.painter().line_segment(
                         [
@@ -707,77 +781,6 @@ fn render_add_signal_dialog(
                         ],
                         egui::Stroke::new(1.0, BORDER),
                     );
-                    ui.allocate_ui_with_layout(
-                        egui::vec2(width, footer_height),
-                        egui::Layout::left_to_right(egui::Align::Center),
-                        |footer| {
-                            let content_rect = footer.max_rect().shrink2(egui::vec2(0.0, 5.0));
-                            footer.scope_builder(
-                                egui::UiBuilder::new().max_rect(content_rect),
-                                |footer| {
-                                    footer.with_layout(
-                                        egui::Layout::left_to_right(egui::Align::Center),
-                                        |footer| {
-                                            footer.add_space(12.0);
-                                            footer.label(
-                                                egui::RichText::new(format!(
-                                                    "已选中 {} 个信号",
-                                                    dialog.selected.len()
-                                                ))
-                                                .font(sans_font(11.0, 400))
-                                                .color(TEXT_SECONDARY),
-                                            );
-                                            footer.add_space(12.0);
-                                            footer.label(
-                                                egui::RichText::new(
-                                                    "Ctrl/Cmd 多选，Shift 连选（同一报文内）",
-                                                )
-                                                .font(sans_font(10.0, 400))
-                                                .color(TEXT_MUTED),
-                                            );
-                                            footer.with_layout(
-                                                egui::Layout::right_to_left(egui::Align::Center),
-                                                |actions| {
-                                                    actions.add_space(10.0);
-                                                    if signal_picker_button(actions, "取消", false)
-                                                        .clicked()
-                                                    {
-                                                        close_dialog = true;
-                                                    }
-                                                    actions.add_space(6.0);
-                                                    if signal_picker_button(actions, "应用", false)
-                                                        .clicked()
-                                                        && !dialog.selected.is_empty()
-                                                    {
-                                                        events.extend(add_staged_signals(
-                                                            state,
-                                                            &available_signals,
-                                                            &dialog.selected,
-                                                        ));
-                                                        dialog.selected.clear();
-                                                        dialog.range_anchor = None;
-                                                    }
-                                                    actions.add_space(6.0);
-                                                    if signal_picker_button(actions, "确定", true)
-                                                        .clicked()
-                                                    {
-                                                        if !dialog.selected.is_empty() {
-                                                            events.extend(add_staged_signals(
-                                                                state,
-                                                                &available_signals,
-                                                                &dialog.selected,
-                                                            ));
-                                                        }
-                                                        close_dialog = true;
-                                                    }
-                                                },
-                                            );
-                                        },
-                                    );
-                                },
-                            );
-                        },
-                    );
                 });
             window_response
         });
@@ -786,6 +789,7 @@ fn render_add_signal_dialog(
         dialog.selected.clear();
         dialog.range_anchor = None;
     }
+    rendered_footer_rect
 }
 
 fn signal_picker_button(ui: &mut Ui, label: &str, primary: bool) -> egui::Response {
@@ -1514,19 +1518,23 @@ mod tests {
         let groups_for_ui = groups.clone();
         let dialog_rects = Rc::new(RefCell::new(Vec::new()));
         let dialog_rects_for_ui = Rc::clone(&dialog_rects);
+        let footer_rects = Rc::new(RefCell::new(Vec::new()));
+        let footer_rects_for_ui = Rc::clone(&footer_rects);
         let mut harness = Harness::builder()
             .with_size([1000.0, 800.0])
             .allow_missing_glyphs()
             .with_accessibility_check(false)
             .build_ui(|ui| {
                 let window_id = ui.scope_id().with(ADD_SIGNAL_DIALOG_WINDOW_ID);
-                render_add_signal_dialog(
+                if let Some(footer_rect) = render_add_signal_dialog(
                     ui,
                     &mut state_for_ui.borrow_mut(),
                     &mut dialog_for_ui.borrow_mut(),
                     &groups_for_ui,
                     &mut events_for_ui.borrow_mut(),
-                );
+                ) {
+                    footer_rects_for_ui.borrow_mut().push(footer_rect);
+                }
                 if let Some(rect) = ui.ctx().memory(|memory| memory.area_rect(window_id)) {
                     dialog_rects_for_ui.borrow_mut().push(rect);
                 }
@@ -1535,6 +1543,30 @@ mod tests {
         harness.run();
         let rects = dialog_rects.borrow();
         assert!(rects.len() >= 2);
+        let footer_rects = footer_rects.borrow();
+        let footer_rect = footer_rects.last().unwrap();
+        let footer_center_y = footer_rect.center().y;
+        let selection_label_center_y = harness.get_by_label("已选中 0 个信号").rect().center().y;
+        let selection_hint_center_y = harness
+            .get_by_label("Ctrl/Cmd 多选，Shift 连选（同一报文内）")
+            .rect()
+            .center()
+            .y;
+        assert!(
+            (selection_label_center_y - footer_center_y).abs() <= 1.0,
+            "selection status should be centered in the footer: label_y={selection_label_center_y}, footer_y={footer_center_y}"
+        );
+        assert!(
+            (selection_hint_center_y - footer_center_y).abs() <= 1.0,
+            "selection hint should be centered in the footer: hint_y={selection_hint_center_y}, footer_y={footer_center_y}"
+        );
+        for label in ["确定", "应用", "取消"] {
+            let button_center_y = harness.get_by_label(label).rect().center().y;
+            assert!(
+                (button_center_y - footer_center_y).abs() <= 1.0,
+                "{label} button should be centered in the footer: button_y={button_center_y}, footer_y={footer_center_y}"
+            );
+        }
         let widths: Vec<_> = rects.iter().map(|rect| rect.width()).collect();
         assert!(
             widths.last().unwrap() <= &(widths[0] + 1.0),
@@ -1551,6 +1583,7 @@ mod tests {
             "signal chooser should open centered: window={window_center:?}, screen={screen_center:?}"
         );
         let initial_height = rects.last().unwrap().height();
+        drop(footer_rects);
         drop(rects);
         harness
             .get_by_role_and_label(egui::Role::Button, "CAN 1")
