@@ -1,8 +1,9 @@
 use std::collections::BTreeSet;
 
 use canscope_app_core::{
-    AppState, Command, Event, LoopScope, PlaybackCommand, PlaybackMode, PlaybackSnapshot,
-    PlaybackStatus, PlaylistEntrySnapshot, SourceChannelMapping,
+    AppState, Command, Event, FrameTimeFormat, LoopScope, PlaybackCommand, PlaybackMode,
+    PlaybackSnapshot, PlaybackStatus, PlaylistEntrySnapshot, SourceChannelMapping,
+    format_frame_time,
 };
 use egui::{Align, Align2, Context, Layout, Pos2, Rect, Sense, Stroke, Ui, Vec2, pos2};
 use egui_lucide::Lucide;
@@ -81,6 +82,8 @@ fn file_range_timeline(
     ui: &mut Ui,
     index: usize,
     duration: f64,
+    timestamp_origin: f64,
+    start_time: Option<&str>,
     start: f64,
     end: f64,
     played_until: Option<f64>,
@@ -163,13 +166,13 @@ fn file_range_timeline(
 
     ui.horizontal(|ui| {
         ui.label(
-            egui::RichText::new(format_timeline_time(values.0))
+            egui::RichText::new(format_timeline_time(values.0, timestamp_origin, start_time))
                 .font(crate::theme::mono_font(10.0, 400))
                 .color(crate::theme::TEXT_MUTED),
         );
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.label(
-                egui::RichText::new(format_timeline_time(values.1))
+                egui::RichText::new(format_timeline_time(values.1, timestamp_origin, start_time))
                     .font(crate::theme::mono_font(10.0, 400))
                     .color(crate::theme::TEXT_MUTED),
             );
@@ -903,6 +906,8 @@ fn render_playlist_row(
                                                 timeline,
                                                 index,
                                                 duration,
+                                                entry.timestamp_origin,
+                                                entry.start_time.as_deref(),
                                                 start,
                                                 end,
                                                 played_until,
@@ -1020,8 +1025,18 @@ fn format_time(seconds: f64) -> String {
     format!("{hours:02}:{minutes:02}:{seconds:02}.{millis:03}")
 }
 
-fn format_timeline_time(seconds: f64) -> String {
-    format_time(seconds)
+fn format_timeline_time(
+    offset_seconds: f64,
+    timestamp_origin: f64,
+    start_time: Option<&str>,
+) -> String {
+    format_frame_time(
+        offset_seconds,
+        None,
+        timestamp_origin,
+        FrameTimeFormat::Absolute,
+        start_time,
+    )
 }
 
 fn render_footer(
@@ -1575,6 +1590,7 @@ mod tests {
             enabled: true,
             current: true,
             start_time: None,
+            timestamp_origin: 0.0,
             duration: Some(1.0),
             total_frames: Some(1),
             bus_count: 1,
@@ -1615,7 +1631,8 @@ mod tests {
             file_path: "/logs/engine.asc".into(),
             enabled: true,
             current: false,
-            start_time: Some("2025-01-02 03:04:05".into()),
+            start_time: Some("2025-01-02T03:04:05".into()),
+            timestamp_origin: 10.0,
             duration: Some(61.0),
             total_frames: Some(1200),
             bus_count: 1,
@@ -1652,6 +1669,8 @@ mod tests {
             "文件名",
             "时间轴",
             "engine.asc",
+            "2025-01-02 03:04:15.000",
+            "2025-01-02 03:05:16.000",
             "1/1 个文件 · 1:01",
         ] {
             harness.get_by_label(label);
@@ -1776,6 +1795,7 @@ mod tests {
                 enabled: true,
                 current: false,
                 start_time: None,
+                timestamp_origin: 0.0,
                 duration: Some(1.0),
                 total_frames: Some(1),
                 bus_count: 1,
@@ -1845,6 +1865,7 @@ mod tests {
                 enabled: true,
                 current: false,
                 start_time: None,
+                timestamp_origin: 0.0,
                 duration: Some(1.0),
                 total_frames: Some(1),
                 bus_count: 1,
