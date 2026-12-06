@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 use crate::theme::{ERROR, WARNING};
@@ -5,6 +6,7 @@ use canscope_app_core::{
     AppState, ChannelBinding, Command, DbcCommand, DbcConflictPolicy, DbcResource, Event,
     PlaybackStatus,
 };
+use canscope_dbc::DbcMessage;
 use egui::{Context, Ui};
 use egui_lucide::Lucide;
 
@@ -115,7 +117,7 @@ pub fn render_dialogs(
     resources: &[DbcResource],
     bindings: &[ChannelBinding],
     conflict: DbcConflictPolicy,
-    signal_groups: &[canscope_app_core::DbcSignalGroup],
+    resource_messages: &HashMap<PathBuf, &[DbcMessage]>,
     error: Option<&str>,
 ) -> Vec<Event> {
     let mut events = Vec::new();
@@ -188,7 +190,7 @@ pub fn render_dialogs(
                 resources,
                 bindings,
                 conflict,
-                signal_groups,
+                resource_messages,
                 error,
                 size,
                 &mut close_dialog,
@@ -305,6 +307,7 @@ fn append_channel_changes(
 mod tests {
     use super::*;
     use canscope_app_core::FrameFilter;
+    use canscope_dbc::{ByteOrder, DbcMessage, DbcSignal, Multiplexer, SigValueType};
     use egui_kittest::{Harness, kittest::Queryable};
 
     #[test]
@@ -498,7 +501,7 @@ mod tests {
                     &resources,
                     &bindings,
                     DbcConflictPolicy::LastWins,
-                    &[],
+                    &HashMap::new(),
                     None,
                 );
             });
@@ -567,7 +570,7 @@ mod tests {
                     &resources,
                     &bindings,
                     DbcConflictPolicy::LastWins,
-                    &[],
+                    &HashMap::new(),
                     None,
                 );
             });
@@ -588,6 +591,88 @@ mod tests {
         let _ = harness.get_by_label("类型");
         let _ = harness.get_by_label("通道");
         let _ = harness.get_by_label("通道: engine.dbc");
+    }
+
+    #[test]
+    fn database_manager_shows_raw_messages_without_channel_binding() {
+        let mut app_state = AppState::default();
+        let path = PathBuf::from("engine.dbc");
+        let resources = vec![DbcResource {
+            path: path.clone(),
+            name: "engine.dbc".into(),
+            loaded: true,
+            error: None,
+        }];
+        let messages = vec![
+            DbcMessage {
+                can_id: 0x100,
+                is_extended: false,
+                name: "Engine".into(),
+                dlc: 8,
+                sender: "ECU".into(),
+                signals: vec![DbcSignal {
+                    name: "Speed".into(),
+                    start_bit: 0,
+                    bit_length: 8,
+                    byte_order: ByteOrder::Intel,
+                    value_type: SigValueType::Unsigned,
+                    factor: 1.0,
+                    offset: 0.0,
+                    min: Some(0.0),
+                    max: Some(255.0),
+                    unit: "km/h".into(),
+                    receivers: vec!["ECU".into()],
+                    multiplexer: Multiplexer::None,
+                    comment: None,
+                    value_descriptions: Default::default(),
+                    val_type: None,
+                }],
+                comment: None,
+            },
+            DbcMessage {
+                can_id: 0x101,
+                is_extended: false,
+                name: "Heartbeat".into(),
+                dlc: 1,
+                sender: "ECU".into(),
+                signals: Vec::new(),
+                comment: None,
+            },
+        ];
+        let resource_messages = HashMap::from([(path, messages.as_slice())]);
+        let mut panel_state = ResourcePanelState {
+            database_dialog_open: true,
+            ..ResourcePanelState::default()
+        };
+        let mut harness = Harness::builder()
+            .with_size([1000.0, 800.0])
+            .allow_missing_glyphs()
+            .build_ui(|ui| {
+                render_dialogs(
+                    ui.ctx(),
+                    &mut app_state,
+                    &mut panel_state,
+                    &resources,
+                    &[],
+                    DbcConflictPolicy::LastWins,
+                    &resource_messages,
+                    None,
+                );
+            });
+
+        harness.get_by_label("展开 engine.dbc").click();
+        harness.run();
+        harness
+            .get_by_role_and_label(egui::Role::Button, "Engine")
+            .click();
+        harness.run();
+        let _ = harness.get_by_role_and_label(egui::Role::Button, "Heartbeat");
+        drop(harness);
+        assert!(
+            panel_state
+                .database_expanded_messages
+                .contains("engine.dbc:256:false:Engine")
+        );
     }
 
     #[test]
@@ -617,7 +702,7 @@ mod tests {
                     &resources,
                     &bindings,
                     DbcConflictPolicy::LastWins,
-                    &[],
+                    &HashMap::new(),
                     None,
                 ));
             });
@@ -662,7 +747,7 @@ mod tests {
                     &[],
                     &[],
                     DbcConflictPolicy::LastWins,
-                    &[],
+                    &HashMap::new(),
                     None,
                 );
             });

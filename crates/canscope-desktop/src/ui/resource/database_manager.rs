@@ -1,7 +1,8 @@
 use super::*;
+use canscope_dbc::DbcMessage;
 use egui::{Align, Align2, Layout, RichText, Sense, Ui, UiBuilder, Vec2};
 use egui_lucide::Lucide;
-use std::path::PathBuf;
+use std::{collections::HashMap, path::PathBuf};
 
 pub(super) fn render(
     ui: &mut Ui,
@@ -10,7 +11,7 @@ pub(super) fn render(
     resources: &[DbcResource],
     bindings: &[ChannelBinding],
     conflict: DbcConflictPolicy,
-    signal_groups: &[canscope_app_core::DbcSignalGroup],
+    resource_messages: &HashMap<PathBuf, &[DbcMessage]>,
     error: Option<&str>,
     dialog_size: Vec2,
     close_dialog: &mut bool,
@@ -60,7 +61,7 @@ pub(super) fn render(
                 state,
                 panel_state,
                 resources,
-                signal_groups,
+                resource_messages,
                 can_edit,
                 &mut events,
             );
@@ -263,7 +264,7 @@ fn render_content(
     state: &mut AppState,
     panel_state: &mut ResourcePanelState,
     resources: &[DbcResource],
-    signal_groups: &[canscope_app_core::DbcSignalGroup],
+    resource_messages: &HashMap<PathBuf, &[DbcMessage]>,
     can_edit: bool,
     events: &mut Vec<Event>,
 ) {
@@ -347,7 +348,7 @@ fn render_content(
         state,
         panel_state,
         resources,
-        signal_groups,
+        resource_messages,
         can_edit,
         events,
     );
@@ -381,7 +382,7 @@ fn render_table(
     state: &mut AppState,
     panel_state: &mut ResourcePanelState,
     resources: &[DbcResource],
-    signal_groups: &[canscope_app_core::DbcSignalGroup],
+    resource_messages: &HashMap<PathBuf, &[DbcMessage]>,
     can_edit: bool,
     events: &mut Vec<Event>,
 ) {
@@ -421,7 +422,7 @@ fn render_table(
                     panel_state,
                     resource,
                     resources,
-                    signal_groups,
+                    resource_messages,
                     can_edit,
                     events,
                 );
@@ -465,7 +466,7 @@ fn render_resource_row(
     panel_state: &mut ResourcePanelState,
     resource: &DbcResource,
     resources: &[DbcResource],
-    signal_groups: &[canscope_app_core::DbcSignalGroup],
+    resource_messages: &HashMap<PathBuf, &[DbcMessage]>,
     can_edit: bool,
     events: &mut Vec<Event>,
 ) {
@@ -657,27 +658,27 @@ fn render_resource_row(
     }
 
     if panel_state.database_expanded_paths.contains(&resource.path) {
-        render_resource_details(ui, resource, signal_groups, panel_state);
+        render_resource_details(ui, resource, resource_messages, panel_state);
     }
 }
 
 fn render_resource_details(
     ui: &mut Ui,
     resource: &DbcResource,
-    signal_groups: &[canscope_app_core::DbcSignalGroup],
+    resource_messages: &HashMap<PathBuf, &[DbcMessage]>,
     panel_state: &mut ResourcePanelState,
 ) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 30.0), Sense::hover());
     ui.painter()
         .rect_filled(rect, 0.0, crate::theme::BG_TERTIARY);
-    let groups: Vec<_> = signal_groups
-        .iter()
-        .filter(|group| group.dbc_name == resource.name)
-        .collect();
+    let messages = resource_messages
+        .get(&resource.path)
+        .copied()
+        .unwrap_or(&[]);
     ui.painter().text(
         egui::pos2(rect.left() + 20.0, rect.center().y),
         Align2::LEFT_CENTER,
-        format!("Messages  ·  {}", groups.len()),
+        format!("Messages  ·  {}", messages.len()),
         crate::theme::sans_font(11.0, 600),
         crate::theme::TEXT_SECONDARY,
     );
@@ -685,26 +686,26 @@ fn render_resource_details(
         ui.label(RichText::new(error).color(crate::theme::ERROR));
         return;
     }
-    if groups.is_empty() {
+    if messages.is_empty() {
         let (detail_rect, _) =
             ui.allocate_exact_size(Vec2::new(ui.available_width(), 28.0), Sense::hover());
         ui.painter().text(
             egui::pos2(detail_rect.left() + 44.0, detail_rect.center().y),
             Align2::LEFT_CENTER,
-            "未绑定通道或暂无可显示报文",
+            "此 DBC 中没有报文",
             crate::theme::sans_font(11.0, 400),
             crate::theme::TEXT_MUTED,
         );
         return;
     }
 
-    for group in groups {
+    for message in messages {
         let key = format!(
             "{}:{}:{}:{}",
             resource.path.display(),
-            group.bus_id,
-            group.can_id,
-            group.is_extended
+            message.can_id,
+            message.is_extended,
+            message.name
         );
         let expanded = panel_state.database_expanded_messages.contains(&key);
         let (row_rect, response) =
@@ -718,46 +719,60 @@ fn render_resource_details(
                 .max_rect(row_rect.shrink2(Vec2::new(30.0, 0.0)))
                 .layout(Layout::left_to_right(Align::Center)),
         );
-        let icon = if expanded {
-            Lucide::ChevronDown
+        if message.signals.is_empty() {
+            row.add_space(12.0);
         } else {
-            Lucide::ChevronRight
-        };
-        row.add(crate::ui::components::icon(icon, 12.0));
+            let icon = if expanded {
+                Lucide::ChevronDown
+            } else {
+                Lucide::ChevronRight
+            };
+            row.add(crate::ui::components::icon(icon, 12.0));
+        }
         row.add(crate::ui::components::icon(Lucide::Mail, 12.0));
         row.label(
-            RichText::new(&group.message_name)
+            RichText::new(&message.name)
                 .font(crate::theme::sans_font(12.0, 600))
                 .color(crate::theme::TEXT_PRIMARY),
         );
         row.label(
             RichText::new(format!(
-                "(0x{:X} {} · CAN {})",
-                group.can_id,
-                if group.is_extended { "EXT" } else { "STD" },
-                group.bus_id + 1
+                "(0x{:X} {} · {}B · {})",
+                message.can_id,
+                if message.is_extended { "EXT" } else { "STD" },
+                message.dlc,
+                message.sender
             ))
             .font(crate::theme::mono_font(11.0, 400))
             .color(crate::theme::ACCENT),
         );
         response.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::Role::Button, true, group.message_name.clone())
+            egui::WidgetInfo::labeled(egui::Role::Button, true, message.name.clone())
         });
         if response.clicked() {
-            if expanded {
-                panel_state.database_expanded_messages.remove(&key);
-            } else {
-                panel_state.database_expanded_messages.insert(key);
+            if !message.signals.is_empty() {
+                if expanded {
+                    panel_state.database_expanded_messages.remove(&key);
+                } else {
+                    panel_state.database_expanded_messages.insert(key);
+                }
             }
         }
         if expanded {
-            for signal in &group.signals {
+            for signal in &message.signals {
                 let (signal_rect, _) =
                     ui.allocate_exact_size(Vec2::new(ui.available_width(), 24.0), Sense::hover());
+                let range = match (signal.min, signal.max) {
+                    (Some(min), Some(max)) => format!(" {min}..{max}"),
+                    _ => String::new(),
+                };
                 ui.painter().text(
                     egui::pos2(signal_rect.left() + 58.0, signal_rect.center().y),
                     Align2::LEFT_CENTER,
-                    &signal.name,
+                    format!(
+                        "{}  [{}|{}]{}",
+                        signal.name, signal.start_bit, signal.bit_length, range
+                    ),
                     crate::theme::sans_font(11.0, 500),
                     crate::theme::TEXT_PRIMARY,
                 );
