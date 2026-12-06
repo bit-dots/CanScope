@@ -488,109 +488,114 @@ fn render_add_signal_dialog(
 
                     let footer_height = 36.0;
                     let body_height = (height - 36.0 - footer_height).max(0.0);
-                    let divider_rect = ui
+                    let (divider_rect, left_heading_rect) = ui
                         .horizontal(|ui| {
-                            ui.allocate_ui_with_layout(
-                                egui::vec2(200.0, body_height),
-                                egui::Layout::top_down(egui::Align::Min),
-                                |left| {
-                                    left.set_min_width(200.0);
-                                    left.set_max_width(200.0);
-                                    left.set_min_height(body_height);
-                                    left.set_max_height(body_height);
-                                    left.painter()
-                                        .rect_filled(left.max_rect(), 0.0, BG_SECONDARY);
-                                    let (heading, _) = left.allocate_exact_size(
-                                        egui::vec2(200.0, 32.0),
-                                        egui::Sense::hover(),
-                                    );
-                                    left.painter().line_segment(
-                                        [heading.left_bottom(), heading.right_bottom()],
-                                        egui::Stroke::new(1.0, BORDER),
-                                    );
-                                    left.painter().text(
-                                        heading.left_center() + egui::vec2(10.0, 3.0),
-                                        egui::Align2::LEFT_CENTER,
-                                        "通道 / DBC",
-                                        sans_font(11.0, 600),
-                                        TEXT_SECONDARY,
-                                    );
-                                    egui::ScrollArea::vertical()
-                                        .id_salt("add-signal-dbc-list")
-                                        .auto_shrink([false, false])
-                                        .show(left, |list| {
-                                            if channels.is_empty() {
-                                                list.add_space(20.0);
-                                                list.label(
+                            let left_heading_rect = ui
+                                .allocate_ui_with_layout(
+                                    egui::vec2(200.0, body_height),
+                                    egui::Layout::top_down(egui::Align::Min),
+                                    |left| {
+                                        left.set_min_width(200.0);
+                                        left.set_max_width(200.0);
+                                        left.set_min_height(body_height);
+                                        left.set_max_height(body_height);
+                                        left.painter().rect_filled(
+                                            left.max_rect(),
+                                            0.0,
+                                            BG_SECONDARY,
+                                        );
+                                        let (heading, _) = left.allocate_exact_size(
+                                            egui::vec2(200.0, 32.0),
+                                            egui::Sense::hover(),
+                                        );
+                                        left.painter().text(
+                                            heading.left_center() + egui::vec2(10.0, 3.0),
+                                            egui::Align2::LEFT_CENTER,
+                                            "通道 / DBC",
+                                            sans_font(11.0, 600),
+                                            TEXT_SECONDARY,
+                                        );
+                                        egui::ScrollArea::vertical()
+                                            .id_salt("add-signal-dbc-list")
+                                            .auto_shrink([false, false])
+                                            .show(left, |list| {
+                                                if channels.is_empty() {
+                                                    list.add_space(20.0);
+                                                    list.label(
                                                 egui::RichText::new(
                                                     "暂无绑定的 DBC 文件\n请先在数据库管理器中导入",
                                                 )
                                                 .font(sans_font(11.0, 400))
                                                 .color(TEXT_SECONDARY),
                                             );
-                                            }
-                                            for (bus_id, dbcs) in &channels {
-                                                let expanded =
-                                                    dialog.expanded_channels.contains(bus_id);
-                                                let response = signal_picker_tree_row(
-                                                    list,
-                                                    0,
-                                                    Some(if expanded {
-                                                        Lucide::ChevronDown
-                                                    } else {
-                                                        Lucide::ChevronRight
-                                                    }),
-                                                    Some(Lucide::Radio),
-                                                    format!("CAN {}", bus_id + 1),
-                                                    Some(format!("{} DBC", dbcs.len())),
-                                                    false,
-                                                    false,
-                                                    false,
-                                                    28.0,
-                                                );
-                                                if response.clicked() {
-                                                    if !dialog.expanded_channels.insert(*bus_id) {
-                                                        dialog.expanded_channels.remove(bus_id);
-                                                    }
                                                 }
-                                                if dialog.expanded_channels.contains(bus_id) {
-                                                    for dbc_name in dbcs {
-                                                        let selected = dialog.selected_dbc.as_ref()
-                                                            == Some(&(
-                                                                *bus_id,
-                                                                (*dbc_name).to_owned(),
-                                                            ));
-                                                        let dbc_response = signal_picker_tree_row(
-                                                            list,
-                                                            1,
-                                                            None,
-                                                            Some(Lucide::File),
-                                                            (*dbc_name).to_owned(),
-                                                            None,
-                                                            selected,
-                                                            false,
-                                                            false,
-                                                            26.0,
-                                                        );
-                                                        if dbc_response.clicked() && !selected {
-                                                            dialog.selected_dbc = Some((
-                                                                *bus_id,
-                                                                (*dbc_name).to_owned(),
-                                                            ));
-                                                            dialog.search.clear();
-                                                            dialog.selected.clear();
-                                                            dialog.range_anchor = None;
-                                                            dialog.dbc_expanded = true;
-                                                            dialog.expanded_sections.clear();
-                                                            dialog.expanded_messages.clear();
-                                                            dialog.expanded_nodes.clear();
+                                                for (bus_id, dbcs) in &channels {
+                                                    let expanded =
+                                                        dialog.expanded_channels.contains(bus_id);
+                                                    let response = signal_picker_tree_row(
+                                                        list,
+                                                        0,
+                                                        Some(if expanded {
+                                                            Lucide::ChevronDown
+                                                        } else {
+                                                            Lucide::ChevronRight
+                                                        }),
+                                                        Some(Lucide::Radio),
+                                                        format!("CAN {}", bus_id + 1),
+                                                        Some(format!("{} DBC", dbcs.len())),
+                                                        false,
+                                                        false,
+                                                        false,
+                                                        28.0,
+                                                    );
+                                                    if response.clicked() {
+                                                        if !dialog.expanded_channels.insert(*bus_id)
+                                                        {
+                                                            dialog.expanded_channels.remove(bus_id);
+                                                        }
+                                                    }
+                                                    if dialog.expanded_channels.contains(bus_id) {
+                                                        for dbc_name in dbcs {
+                                                            let selected =
+                                                                dialog.selected_dbc.as_ref()
+                                                                    == Some(&(
+                                                                        *bus_id,
+                                                                        (*dbc_name).to_owned(),
+                                                                    ));
+                                                            let dbc_response =
+                                                                signal_picker_tree_row(
+                                                                    list,
+                                                                    1,
+                                                                    None,
+                                                                    Some(Lucide::File),
+                                                                    (*dbc_name).to_owned(),
+                                                                    None,
+                                                                    selected,
+                                                                    false,
+                                                                    false,
+                                                                    26.0,
+                                                                );
+                                                            if dbc_response.clicked() && !selected {
+                                                                dialog.selected_dbc = Some((
+                                                                    *bus_id,
+                                                                    (*dbc_name).to_owned(),
+                                                                ));
+                                                                dialog.search.clear();
+                                                                dialog.selected.clear();
+                                                                dialog.range_anchor = None;
+                                                                dialog.dbc_expanded = true;
+                                                                dialog.expanded_sections.clear();
+                                                                dialog.expanded_messages.clear();
+                                                                dialog.expanded_nodes.clear();
+                                                            }
                                                         }
                                                     }
                                                 }
-                                            }
-                                        });
-                                },
-                            );
+                                            });
+                                        heading
+                                    },
+                                )
+                                .inner;
 
                             let divider_rect = ui.separator().rect;
                             let right_width = ui.available_width();
@@ -670,7 +675,7 @@ fn render_add_signal_dialog(
                                     }
                                 },
                             );
-                            divider_rect
+                            (divider_rect, left_heading_rect)
                         })
                         .inner;
 
@@ -681,6 +686,13 @@ fn render_add_signal_dialog(
                         [
                             egui::pos2(divider_rect.center().x, body_top),
                             egui::pos2(divider_rect.center().x, body_bottom),
+                        ],
+                        egui::Stroke::new(1.0, BORDER),
+                    );
+                    ui.painter().line_segment(
+                        [
+                            egui::pos2(header_rect.left(), left_heading_rect.bottom()),
+                            egui::pos2(divider_rect.center().x, left_heading_rect.bottom()),
                         ],
                         egui::Stroke::new(1.0, BORDER),
                     );
