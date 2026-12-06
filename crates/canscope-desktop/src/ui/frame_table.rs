@@ -13,9 +13,7 @@ use egui::{Align, Layout, Sense, Ui, UiBuilder, Vec2};
 use egui_lucide::Lucide;
 
 use crate::data::session_runtime::{FrameLog, SessionRuntime};
-use crate::theme::{
-    ACCENT, ACCENT_HOVER, CHANGE_BYTE_BG, ERROR, SUCCESS, TEXT_SECONDARY, mono_font, sans_font,
-};
+use crate::theme::{ACCENT, CHANGE_BYTE_BG, ERROR, SUCCESS, TEXT_SECONDARY, mono_font, sans_font};
 use crate::ui::frame_table_settings::FrameTableSettingsWindow;
 
 const ROW_HEIGHT: f32 = 28.0;
@@ -2373,11 +2371,7 @@ fn frame_type_name(frame: &canscope_core::CanFrame) -> String {
     if frame.is_error {
         "Error".into()
     } else if frame.is_fd {
-        if frame.is_brs {
-            "CAN FD+BRS".into()
-        } else {
-            "CAN FD".into()
-        }
+        "CAN FD".into()
     } else {
         "CAN".into()
     }
@@ -2390,8 +2384,6 @@ fn color_with_alpha(color: egui::Color32, alpha: f32) -> egui::Color32 {
 fn frame_type_badge_colors(frame: &canscope_core::CanFrame) -> (egui::Color32, egui::Color32) {
     let (foreground, alpha) = if frame.is_error {
         (ERROR, 0.18)
-    } else if frame.is_fd && frame.is_brs {
-        (ACCENT_HOVER, 0.18)
     } else if frame.is_fd {
         (ACCENT, 0.18)
     } else {
@@ -2842,8 +2834,6 @@ fn render_properties(
                     );
                     let frame_type = if row.frame.is_error {
                         "ErrorFrame"
-                    } else if row.frame.is_fd && row.frame.is_brs {
-                        "CAN FD BRS"
                     } else if row.frame.is_fd {
                         "CAN FD"
                     } else {
@@ -2851,6 +2841,17 @@ fn render_properties(
                     };
                     let (foreground, background) = frame_type_badge_colors(&row.frame);
                     render_property_badge(ui, "帧类型", frame_type, foreground, background);
+                    if row.frame.is_fd {
+                        render_property_value(
+                            ui,
+                            "BRS",
+                            if row.frame.is_brs {
+                                "启用"
+                            } else {
+                                "未启用"
+                            },
+                        );
+                    }
                     render_property_value(ui, "方向", if row.frame.is_tx { "TX" } else { "RX" });
                     render_property_value(ui, "DLC", &row.frame.dlc.to_string());
                     render_property_value(
@@ -4029,9 +4030,12 @@ mod tests {
     #[test]
     fn properties_panel_renders_legacy_sections_and_selectable_bytes() {
         let mut row = frame(1.0, 0x123);
+        row.frame.is_fd = true;
+        row.frame.is_brs = true;
         row.frame.dlc = 3;
         row.frame.data[..3].copy_from_slice(&[0x41, 0x20, 0xff]);
         row.message_name = Some("ExampleMessage".into());
+        assert_eq!(frame_type_name(&row.frame), "CAN FD");
         let mut log = FrameLog::default();
         log.append_test_row(row.clone());
         let session = SessionRuntime::default();
@@ -4061,6 +4065,9 @@ mod tests {
         harness.get_by_label("基本信息");
         harness.get_by_label("时间戳");
         harness.get_by_label("帧格式");
+        harness.get_by_label("CAN FD");
+        harness.get_by_label("BRS");
+        harness.get_by_label("启用");
         harness.get_by_label("数据长度");
         harness.get_by_label("DBC 信息");
         harness.get_by_label("ExampleMessage");
