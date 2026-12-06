@@ -90,6 +90,24 @@ pub(crate) fn render_plot(
     ui.ctx()
         .data_mut(|data| data.insert_temp(scroll_id, lane_layout.scroll_offset));
     let plot_rect = rect_from_geometry(lane_layout.plot);
+    let x_axis_rect = Rect::from_min_size(
+        plot_rect.left_bottom(),
+        egui::vec2(
+            plot_rect.width(),
+            (rect.bottom() - plot_rect.bottom()).max(0.0),
+        ),
+    );
+    let x_axis_response = ui.interact(
+        x_axis_rect,
+        ui.scope_id().with(("chart-x-axis", panel_id.0)),
+        Sense::click_and_drag(),
+    );
+    let x_axis_cursor = if x_axis_response.dragged_by(egui::PointerButton::Primary) {
+        egui::CursorIcon::Grabbing
+    } else {
+        egui::CursorIcon::Grab
+    };
+    let x_axis_response = x_axis_response.on_hover_cursor(x_axis_cursor);
 
     let mut query_keys = match view.lanes {
         LaneMode::Overlay => visible.clone(),
@@ -142,6 +160,7 @@ pub(crate) fn render_plot(
         latest,
         plot: plot_rect,
         plot_response: &plot_response,
+        x_axis_response: &x_axis_response,
         y_axes: &y_axes,
         scene: &scene,
         measurement_dragging,
@@ -1234,6 +1253,7 @@ struct ViewInputContext<'a> {
     latest: f64,
     plot: Rect,
     plot_response: &'a egui::Response,
+    x_axis_response: &'a egui::Response,
     y_axes: &'a [YAxisInteraction],
     scene: &'a ChartScene,
     measurement_dragging: bool,
@@ -1247,6 +1267,7 @@ fn handle_view_input(context: ViewInputContext<'_>) {
         latest,
         plot,
         plot_response,
+        x_axis_response,
         y_axes,
         scene,
         measurement_dragging,
@@ -1294,10 +1315,19 @@ fn handle_view_input(context: ViewInputContext<'_>) {
             }
         }
     }
-    if plot_response.dragged_by(egui::PointerButton::Primary) && !measurement_dragging {
+    let pan_response = if plot_response.dragged_by(egui::PointerButton::Primary) {
+        Some(plot_response)
+    } else if x_axis_response.dragged_by(egui::PointerButton::Primary) {
+        Some(x_axis_response)
+    } else {
+        None
+    };
+    if let Some(response) = pan_response
+        && !measurement_dragging
+    {
         state.apply(Command::PanX {
             panel: panel_id,
-            delta_frac: f64::from(-plot_response.drag_delta().x / plot.width()),
+            delta_frac: f64::from(-response.drag_delta().x / plot.width()),
             latest_secs: latest,
         });
     }
@@ -1758,6 +1788,12 @@ mod tests {
             ui.scope_id().with("test-plot"),
             Sense::click_and_drag(),
         );
+        let x_axis = Rect::from_min_size(Pos2::new(0.0, 100.0), egui::vec2(200.0, 22.0));
+        let x_axis_response = ui.interact(
+            x_axis,
+            ui.scope_id().with("test-x-axis"),
+            Sense::click_and_drag(),
+        );
         let y_response = ui.interact(y_axis, ui.scope_id().with("test-y-axis"), Sense::drag());
         let y_axes = y_key
             .map(|key| {
@@ -1777,6 +1813,7 @@ mod tests {
             latest: 120.0,
             plot,
             plot_response: &plot_response,
+            x_axis_response: &x_axis_response,
             y_axes: &y_axes,
             scene: &input_scene(),
             measurement_dragging: false,
@@ -1820,6 +1857,12 @@ mod tests {
             ui.scope_id().with("test-measurement-plot"),
             Sense::click_and_drag(),
         );
+        let x_axis = Rect::from_min_size(Pos2::new(0.0, 100.0), egui::vec2(200.0, 22.0));
+        let x_axis_response = ui.interact(
+            x_axis,
+            ui.scope_id().with("test-measurement-x-axis"),
+            Sense::click_and_drag(),
+        );
         let scene = input_scene();
         let measurement_dragging = handle_measurement_input(MeasurementInputContext {
             ui,
@@ -1838,6 +1881,7 @@ mod tests {
             latest: 120.0,
             plot,
             plot_response: &response,
+            x_axis_response: &x_axis_response,
             y_axes: &[],
             scene: &scene,
             measurement_dragging,
@@ -1905,6 +1949,30 @@ mod tests {
             .build_ui(|ui| show_view_input(ui, &mut state, panel_id, None));
         let start = Pos2::new(100.0, 50.0);
         let end = Pos2::new(80.0, 50.0);
+
+        harness.hover_at(start);
+        harness.run();
+        harness.drag_at(start);
+        harness.run();
+        harness.hover_at(end);
+        harness.run();
+        harness.drop_at(end);
+        harness.run();
+        drop(harness);
+
+        let view = &state.chart.as_ref().unwrap().view;
+        assert!(matches!(view.x, XView::Manual { .. }));
+        assert!(view.x_range(120.0).0 > 60.0);
+    }
+
+    #[test]
+    fn x_axis_drag_pans_the_manual_range() {
+        let (mut state, panel_id) = chart_state();
+        let mut harness = Harness::builder()
+            .allow_missing_glyphs()
+            .build_ui(|ui| show_view_input(ui, &mut state, panel_id, None));
+        let start = Pos2::new(100.0, 110.0);
+        let end = Pos2::new(80.0, 110.0);
 
         harness.hover_at(start);
         harness.run();
