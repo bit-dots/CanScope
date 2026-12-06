@@ -565,14 +565,42 @@ pub(crate) fn render_toolbar(
                         });
                     }
 
+                    let mut selected_time_format = view.time_format;
+                    let time_format_button =
+                        egui::Button::image(components::icon(Lucide::ListClock, 14.0).image())
+                            .min_size(egui::vec2(28.0, 28.0))
+                            .corner_radius(egui::CornerRadius::same(4));
+                    let (time_format_response, _) =
+                        egui::containers::menu::MenuButton::from_button(time_format_button).ui(
+                            ui,
+                            |ui| {
+                                ui.selectable_value(
+                                    &mut selected_time_format,
+                                    TimeFormat::RelativeSecs,
+                                    "相对时间（秒）",
+                                );
+                                ui.selectable_value(
+                                    &mut selected_time_format,
+                                    TimeFormat::RelativeMmSs,
+                                    "相对时间（mm:ss）",
+                                );
+                                ui.selectable_value(
+                                    &mut selected_time_format,
+                                    TimeFormat::Clock,
+                                    "相对时间（HH:mm:ss.mmm）",
+                                );
+                            },
+                        );
                     let time_format_tooltip =
                         format!("X 轴时间格式：{}", time_format_label(view.time_format));
-                    if components::icon_button(ui, Lucide::Clock3, 14.0, &time_format_tooltip, true)
-                        .clicked()
-                    {
+                    time_format_response.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::Role::Button, true, &time_format_tooltip)
+                    });
+                    time_format_response.on_hover_text(&time_format_tooltip);
+                    if selected_time_format != view.time_format {
                         state.apply(Command::SetTimeFormat {
                             panel: panel_id,
-                            format: next_time_format(view.time_format),
+                            format: selected_time_format,
                         });
                     }
 
@@ -732,15 +760,7 @@ fn time_format_label(format: TimeFormat) -> &'static str {
     match format {
         TimeFormat::RelativeSecs => "秒",
         TimeFormat::RelativeMmSs => "mm:ss",
-        TimeFormat::Clock => "时钟",
-    }
-}
-
-fn next_time_format(format: TimeFormat) -> TimeFormat {
-    match format {
-        TimeFormat::RelativeSecs => TimeFormat::RelativeMmSs,
-        TimeFormat::RelativeMmSs => TimeFormat::Clock,
-        TimeFormat::Clock => TimeFormat::RelativeSecs,
+        TimeFormat::Clock => "相对时间（HH:mm:ss.mmm）",
     }
 }
 
@@ -2116,7 +2136,7 @@ mod tests {
     }
 
     #[test]
-    fn time_format_button_cycles_view_format() {
+    fn time_format_menu_selects_relative_clock_format() {
         let (mut state, panel_id) = chart_state();
         let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(1000.0, 40.0));
         let mut harness = Harness::builder()
@@ -2125,11 +2145,13 @@ mod tests {
 
         harness.get_by_label("X 轴时间格式：秒").click();
         harness.run();
+        harness.get_by_label("相对时间（HH:mm:ss.mmm）").click();
+        harness.run();
         drop(harness);
 
         assert_eq!(
             state.chart.as_ref().unwrap().view.time_format,
-            TimeFormat::RelativeMmSs
+            TimeFormat::Clock
         );
     }
 
