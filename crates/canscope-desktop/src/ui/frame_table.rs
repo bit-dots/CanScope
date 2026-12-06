@@ -1258,6 +1258,7 @@ pub fn render(
                                     total_width,
                                 );
                             }
+                            ui.set_width(total_width);
                             let time_format = app_state.settings.frame.time_format;
                             let can_id_prefix = app_state.settings.frame.can_id_format == "0x";
                             let now = ui.input(|input| input.time);
@@ -1959,6 +1960,7 @@ fn render_disclosure_cell(
                 .truncate()
                 .selectable(false),
             );
+            cell_ui.add_space(10.0);
         },
     );
     clicked
@@ -2416,6 +2418,7 @@ fn render_text_cell(
                     .truncate()
                     .selectable(false),
             );
+            cell_ui.add_space(10.0);
         },
     );
 }
@@ -4282,6 +4285,132 @@ mod tests {
             data_payload_content_width(65),
             data_payload_content_width(64)
         );
+    }
+
+    fn assert_header_and_virtual_rows_share_width(has_dbc: bool) {
+        let data_positions = Rc::new(RefCell::new(None));
+        let data_positions_for_ui = Rc::clone(&data_positions);
+        let body_width = Rc::new(RefCell::new(None));
+        let body_width_for_ui = Rc::clone(&body_width);
+        let mut harness = Harness::builder()
+            .with_size([600.0, 120.0])
+            .allow_missing_glyphs()
+            .build_ui(|ui| {
+                egui::ScrollArea::horizontal()
+                    .id_salt("frame-table-alignment-test")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        let mut settings = canscope_app_core::FrameSettings::default();
+                        let columns = visible_frame_columns(&settings, has_dbc);
+                        let widths =
+                            effective_column_widths(&settings, &columns, ui.available_width(), 64);
+                        let header_origin = ui.cursor().min.x;
+                        let data_header_start = header_origin
+                            + UTILITY_COLUMN_WIDTH
+                            + columns
+                                .iter()
+                                .take_while(|column| **column != FrameColumn::Data)
+                                .map(|column| widths[column_index(*column)])
+                                .sum::<f32>();
+                        let total_width = render_column_header(
+                            ui,
+                            &mut FrameTableState::default(),
+                            &mut settings,
+                            &columns,
+                            &widths,
+                        );
+                        ui.set_width(total_width);
+
+                        let frame = CanFrame {
+                            timestamp: 0.0,
+                            bus_id: 0,
+                            can_id: 0x100,
+                            is_extended: false,
+                            is_remote: false,
+                            is_fd: true,
+                            is_brs: false,
+                            is_error: false,
+                            is_tx: false,
+                            dlc: 64,
+                            data: [0xAA; 64],
+                        };
+                        let body = egui::ScrollArea::vertical()
+                            .id_salt("frame-table-alignment-rows-test")
+                            .auto_shrink([false, false])
+                            .show_rows(ui, ROW_HEIGHT, 1, |ui, _| {
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 0.0;
+                                    ui.allocate_exact_size(
+                                        Vec2::new(UTILITY_COLUMN_WIDTH, ROW_HEIGHT),
+                                        Sense::hover(),
+                                    );
+                                    for column in &columns {
+                                        let width = widths[column_index(*column)];
+                                        if *column == FrameColumn::Data {
+                                            let data_row_start = ui.cursor().min.x;
+                                            render_data_cell(
+                                                ui, &frame, width, 0, false, false, 0.0,
+                                            );
+                                            *data_positions_for_ui.borrow_mut() = Some((
+                                                data_header_start,
+                                                data_row_start,
+                                                total_width,
+                                            ));
+                                        } else if *column == FrameColumn::Time {
+                                            render_disclosure_cell(
+                                                ui,
+                                                width,
+                                                "2.88".into(),
+                                                true,
+                                                false,
+                                            );
+                                        } else if *column == FrameColumn::Type {
+                                            let (foreground, background) =
+                                                frame_type_badge_colors(&frame);
+                                            render_badge_cell(
+                                                ui,
+                                                width,
+                                                &frame_type_name(&frame),
+                                                foreground,
+                                                background,
+                                            );
+                                        } else if *column == FrameColumn::Direction {
+                                            render_badge_cell(
+                                                ui,
+                                                width,
+                                                "RX",
+                                                TEXT_SECONDARY,
+                                                color_with_alpha(TEXT_SECONDARY, 0.10),
+                                            );
+                                        } else {
+                                            render_text_cell(
+                                                ui,
+                                                width,
+                                                "value".into(),
+                                                mono_font(11.0, 400),
+                                                crate::theme::TEXT_PRIMARY,
+                                            );
+                                        }
+                                    }
+                                });
+                            });
+                        *body_width_for_ui.borrow_mut() = Some(body.inner_rect.width());
+                    });
+            });
+        harness.run();
+
+        let (header_start, row_start, total_width) =
+            data_positions.borrow().expect("table cells were rendered");
+        let body_width = body_width.borrow().expect("virtual body was rendered");
+        assert_eq!(header_start, row_start);
+        assert_eq!(total_width, body_width);
+    }
+
+    #[test]
+    fn header_and_virtual_rows_share_width_with_and_without_dbc() {
+        for has_dbc in [false, true] {
+            assert_header_and_virtual_rows_share_width(has_dbc);
+        }
     }
 
     #[test]
