@@ -4,8 +4,10 @@ use serde::{Deserialize, Serialize};
 pub enum TimeFormat {
     #[default]
     RelativeSecs,
-    RelativeMmSs,
-    Clock,
+    #[serde(alias = "RelativeMmSs")]
+    RelativeDays,
+    #[serde(alias = "Clock")]
+    Absolute,
 }
 
 pub fn format_time(seconds: f64, format: TimeFormat, session_start_secs: Option<f64>) -> String {
@@ -14,22 +16,8 @@ pub fn format_time(seconds: f64, format: TimeFormat, session_start_secs: Option<
     };
     match format {
         TimeFormat::RelativeSecs => format!("{relative:.2}s"),
-        TimeFormat::RelativeMmSs => {
-            let total_centiseconds = (relative * 100.0).round() as u64;
-            let minutes = total_centiseconds / 6000;
-            let seconds = (total_centiseconds % 6000) as f64 / 100.0;
-            format!("{minutes:02}:{seconds:05.2}")
-        }
-        TimeFormat::Clock => {
-            let Some(total_millis) = rounded_millis(relative) else {
-                return "—".to_string();
-            };
-            let hours = total_millis / 3_600_000;
-            let minutes = total_millis / 60_000 % 60;
-            let seconds = total_millis / 1_000 % 60;
-            let millis = total_millis % 1_000;
-            format!("{hours:02}:{minutes:02}:{seconds:02}.{millis:03}")
-        }
+        TimeFormat::RelativeDays => format_relative_days(relative),
+        TimeFormat::Absolute => format!("相对 {}", format_relative_days(relative)),
     }
 }
 
@@ -39,6 +27,129 @@ pub fn format_axis_tick(
     session_start_secs: Option<f64>,
 ) -> String {
     format_time(seconds, format, session_start_secs)
+}
+
+pub fn format_chart_time(
+    seconds: f64,
+    format: TimeFormat,
+    playlist: &[crate::PlaylistEntrySnapshot],
+) -> String {
+    if format != TimeFormat::Absolute {
+        return format_time(seconds, format, None);
+    }
+
+    source_datetime(seconds, playlist).unwrap_or_else(|| {
+        format!(
+            "相对 {}",
+            format_time(seconds, TimeFormat::RelativeDays, None)
+        )
+    })
+}
+
+pub fn format_chart_axis_tick(
+    seconds: f64,
+    format: TimeFormat,
+    step: f64,
+    playlist: &[crate::PlaylistEntrySnapshot],
+) -> String {
+    match format {
+        TimeFormat::Absolute => source_datetime(seconds, playlist)
+            .and_then(|datetime| format_datetime_tick(&datetime, step))
+            .unwrap_or_else(|| format_relative_axis_tick(seconds, step)),
+        TimeFormat::RelativeDays => format_relative_axis_tick(seconds, step),
+        TimeFormat::RelativeSecs => {
+            if step < 0.01 {
+                format!("{seconds:.3}s")
+            } else {
+                format_time(seconds, format, None)
+            }
+        }
+    }
+}
+
+fn source_datetime(seconds: f64, playlist: &[crate::PlaylistEntrySnapshot]) -> Option<String> {
+    if !seconds.is_finite() {
+        return None;
+    }
+
+    let mut enabled = playlist.iter().filter(|entry| entry.enabled).peekable();
+    let first = enabled.peek().copied()?;
+    let mut last = first;
+    let mut matching_entry = None;
+    while let Some(entry) = enabled.next() {
+        last = entry;
+        let end_offset = entry
+            .play_end_offset
+            .or(entry.duration)
+            .map(|end| entry.global_start_offset + (end - entry.play_start_offset).max(0.0))
+            .or_else(|| enabled.peek().map(|next| next.global_start_offset));
+        if seconds >= entry.global_start_offset && end_offset.is_none_or(|end| seconds < end) {
+            matching_entry = Some(entry);
+            break;
+        }
+    }
+    let entry = matching_entry.unwrap_or_else(|| {
+        if seconds < first.global_start_offset {
+            first
+        } else {
+            last
+        }
+    });
+    let start_time = entry.start_time.as_deref()?;
+    let source_offset =
+        entry.timestamp_origin + entry.play_start_offset - entry.global_start_offset;
+    crate::frames::format_absolute_datetime(start_time, seconds + source_offset)
+}
+
+fn format_datetime_tick(datetime: &str, step: f64) -> Option<String> {
+    let (date, time) = datetime.split_once(' ')?;
+    if step >= 86_400.0 {
+        Some(date.to_owned())
+    } else if step >= 3_600.0 {
+        time.get(..5).map(str::to_owned)
+    } else if step >= 60.0 {
+        time.get(3..8).map(str::to_owned)
+    } else if step >= 1.0 {
+        time.get(6..).map(str::to_owned)
+    } else {
+        time.split_once('.').map(|(_, millis)| millis.to_owned())
+    }
+}
+
+fn format_relative_axis_tick(seconds: f64, step: f64) -> String {
+    if !seconds.is_finite() || !step.is_finite() {
+        return "—".to_owned();
+    }
+    let absolute = seconds.abs();
+    let sign = if seconds < 0.0 { "-" } else { "" };
+    if step >= 86_400.0 {
+        format!("{sign}{}", (absolute / 86_400.0).floor() as u64)
+    } else if step >= 3_600.0 {
+        let hours = (absolute / 3_600.0).floor() as u64 % 24;
+        let minutes = (absolute / 60.0).floor() as u64 % 60;
+        format!("{hours:02}:{minutes:02}")
+    } else if step >= 60.0 {
+        let minutes = (absolute / 60.0).floor() as u64 % 60;
+        let seconds = absolute.floor() as u64 % 60;
+        format!("{minutes:02}:{seconds:02}")
+    } else if step >= 1.0 {
+        format!("{:06.3}", absolute % 60.0)
+    } else {
+        let millis = (absolute.fract() * 1_000.0).round();
+        format!("{millis:07.3}")
+    }
+}
+
+fn format_relative_days(seconds: f64) -> String {
+    let Some(total_millis) = rounded_millis(seconds) else {
+        return "—".to_owned();
+    };
+    let days = total_millis / 86_400_000;
+    let hours = total_millis / 3_600_000 % 24;
+    let minutes = total_millis / 60_000 % 60;
+    let seconds = total_millis / 1_000 % 60;
+    let millis = total_millis % 1_000;
+    format!("{days}:{hours:02}:{minutes:02}:{seconds:02}.{millis:03}")
 }
 
 fn relative_seconds(seconds: f64, session_start_secs: Option<f64>) -> Option<f64> {
@@ -65,43 +176,142 @@ fn rounded_millis(seconds: f64) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::PlaylistEntrySnapshot;
 
     #[test]
-    fn formats_relative_time_and_clock_from_session_start() {
+    fn formats_relative_time_and_elapsed_days_from_session_start() {
         assert_eq!(
             format_time(12.345, TimeFormat::RelativeSecs, None),
             "12.35s"
         );
         assert_eq!(
-            format_time(62.3, TimeFormat::RelativeMmSs, None),
-            "01:02.30"
+            format_time(90_062.345, TimeFormat::RelativeDays, None),
+            "1:01:01:02.345"
         );
         assert_eq!(
-            format_time(3_723.456, TimeFormat::Clock, Some(0.0)),
-            "01:02:03.456"
+            format_time(90_062.345, TimeFormat::RelativeDays, Some(2.0)),
+            "1:01:01:00.345"
         );
         assert_eq!(
-            format_time(12.5, TimeFormat::Clock, Some(10.0)),
-            "00:00:02.500"
+            format_time(12.5, TimeFormat::Absolute, Some(10.0)),
+            "相对 0:00:00:02.500"
         );
     }
 
     #[test]
     fn time_format_handles_rounding_negative_and_invalid_values() {
         assert_eq!(
-            format_time(59.999, TimeFormat::RelativeMmSs, None),
-            "01:00.00"
+            format_time(59.999, TimeFormat::RelativeDays, None),
+            "0:00:00:59.999"
         );
         assert_eq!(format_time(-2.0, TimeFormat::RelativeSecs, None), "0.00s");
-        assert_eq!(format_time(f64::NAN, TimeFormat::Clock, None), "—");
-        assert_eq!(format_time(f64::INFINITY, TimeFormat::Clock, None), "—");
+        assert_eq!(format_time(f64::NAN, TimeFormat::Absolute, None), "—");
+        assert_eq!(format_time(f64::INFINITY, TimeFormat::Absolute, None), "—");
     }
 
     #[test]
     fn axis_tick_uses_the_selected_time_format() {
         assert_eq!(
-            format_axis_tick(90.0, TimeFormat::RelativeMmSs, None),
-            "01:30.00"
+            format_axis_tick(90.0, TimeFormat::RelativeDays, None),
+            "0:00:01:30.000"
         );
+    }
+
+    #[test]
+    fn absolute_axis_time_uses_the_matching_playback_file_and_clip_offset() {
+        let playlist = [
+            playlist_entry(Some("2025-03-04T10:00:00"), 0.0, 7.0, 2.0, 5.0, Some(7.0)),
+            playlist_entry(Some("2025-03-04T11:00:00"), 2.0, 7.0, 2.0, 0.0, Some(8.0)),
+        ];
+
+        assert_eq!(
+            format_chart_time(1.0, TimeFormat::Absolute, &playlist),
+            "2025-03-04 10:00:08.000"
+        );
+        assert_eq!(
+            format_chart_time(2.0, TimeFormat::Absolute, &playlist),
+            "2025-03-04 11:00:02.000"
+        );
+    }
+
+    #[test]
+    fn absolute_format_falls_back_to_relative_days_without_source_time() {
+        assert_eq!(
+            format_chart_time(90_062.345, TimeFormat::Absolute, &[]),
+            "相对 1:01:01:02.345"
+        );
+        assert_eq!(
+            format_chart_axis_tick(3_661.0, TimeFormat::Absolute, 3_600.0, &[]),
+            "01:01"
+        );
+        let invalid_source = [playlist_entry(
+            Some("not a datetime"),
+            0.0,
+            100.0,
+            0.0,
+            0.0,
+            None,
+        )];
+        assert_eq!(
+            format_chart_time(3.0, TimeFormat::Absolute, &invalid_source),
+            "相对 0:00:00:03.000"
+        );
+    }
+
+    #[test]
+    fn absolute_axis_labels_follow_tick_scale() {
+        let playlist = [playlist_entry(
+            Some("2025-03-04T10:00:00"),
+            0.0,
+            86_400.0,
+            0.0,
+            0.0,
+            None,
+        )];
+        assert_eq!(
+            format_chart_axis_tick(3_600.0, TimeFormat::Absolute, 3_600.0, &playlist),
+            "11:00"
+        );
+        assert_eq!(
+            format_chart_axis_tick(86_400.0, TimeFormat::Absolute, 86_400.0, &playlist),
+            "2025-03-05"
+        );
+    }
+
+    #[test]
+    fn old_serialized_time_formats_remain_loadable() {
+        assert_eq!(
+            serde_json::from_str::<TimeFormat>(r#""RelativeMmSs""#).unwrap(),
+            TimeFormat::RelativeDays
+        );
+        assert_eq!(
+            serde_json::from_str::<TimeFormat>(r#""Clock""#).unwrap(),
+            TimeFormat::Absolute
+        );
+    }
+
+    fn playlist_entry(
+        start_time: Option<&str>,
+        global_start_offset: f64,
+        duration: f64,
+        timestamp_origin: f64,
+        play_start_offset: f64,
+        play_end_offset: Option<f64>,
+    ) -> PlaylistEntrySnapshot {
+        PlaylistEntrySnapshot {
+            file_name: "test.asc".to_owned(),
+            file_path: "test.asc".to_owned(),
+            enabled: true,
+            current: false,
+            start_time: start_time.map(str::to_owned),
+            timestamp_origin,
+            duration: Some(duration),
+            total_frames: None,
+            bus_count: 1,
+            global_start_offset,
+            play_start_offset,
+            play_end_offset,
+            channel_mappings: Vec::new(),
+        }
     }
 }

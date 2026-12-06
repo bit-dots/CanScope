@@ -212,7 +212,7 @@ pub fn format_frame_time(
     }
 }
 
-fn format_absolute_datetime(start_time: &str, relative_secs: f64) -> Option<String> {
+pub(crate) fn format_absolute_datetime(start_time: &str, relative_secs: f64) -> Option<String> {
     let (date, time) = start_time.split_once('T')?;
     let mut date_parts = date.split('-');
     let year = date_parts.next()?.parse::<i64>().ok()?;
