@@ -17,7 +17,8 @@ pub use canscope_playback::{LoopScope, PlaybackFrame, PlaybackMode};
 pub use chart::{
     ChartSignalRef, ChartViewState, ChartWindowState, LaneMode, MAX_SPAN_SECS, MIN_SPAN_SECS,
     TimeFormat, XView, YOverride, clamp_range, clamp_span, follow_range, format_axis_tick,
-    format_chart_axis_tick, format_chart_time, format_time, pan_range, pan_y, zoom_range, zoom_y,
+    format_chart_axis_context, format_chart_axis_tick, format_chart_time, format_time, pan_range,
+    pan_y, zoom_range, zoom_y,
 };
 pub use command::{Command, DbcCommand, Event, PlaybackCommand};
 pub use dbc::{
