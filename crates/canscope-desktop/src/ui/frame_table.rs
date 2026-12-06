@@ -832,8 +832,9 @@ fn render_filter_cell(
                         .font(sans_font(10.0, 400)),
                 )
                 .width(input_width)
-                .height(18.0)
+                .height(144.0)
                 .show_ui(ui, |ui| {
+                    configure_filter_menu(ui);
                     for frame_type in [
                         FrameType::Any,
                         FrameType::Can,
@@ -860,8 +861,9 @@ fn render_filter_cell(
                         .font(sans_font(10.0, 400)),
                 )
                 .width(input_width)
-                .height(18.0)
+                .height(144.0)
                 .show_ui(ui, |ui| {
+                    configure_filter_menu(ui);
                     for direction in [FrameDirection::Any, FrameDirection::Rx, FrameDirection::Tx] {
                         ui.selectable_value(
                             &mut filter.direction,
@@ -938,6 +940,13 @@ fn configure_filter_select(ui: &mut Ui) {
     visuals.widgets.active.bg_fill = crate::theme::BG_PRIMARY;
     visuals.widgets.active.bg_stroke =
         egui::Stroke::new(1.0, crate::theme::ACCENT.gamma_multiply(0.68));
+}
+
+fn configure_filter_menu(ui: &mut Ui) {
+    let spacing = ui.spacing_mut();
+    spacing.item_spacing.y = 2.0;
+    spacing.interact_size.y = 24.0;
+    spacing.button_padding.y = 2.0;
 }
 
 fn short_frame_type_label(frame_type: FrameType) -> &'static str {
@@ -4248,6 +4257,45 @@ mod tests {
         assert!(
             (data.left() - dlc.left() - 40.0).abs() < 1.0,
             "DLC {dlc:?}, data {data:?}"
+        );
+    }
+
+    #[test]
+    fn frame_type_filter_menu_shows_every_option_compactly() {
+        let log = FrameLog::default();
+        let session = SessionRuntime::default();
+        let state = Rc::new(RefCell::new(FrameTableState::default()));
+        state.borrow_mut().filter_bar_open = true;
+        let app_state = Rc::new(RefCell::new(AppState::default()));
+        let state_for_ui = Rc::clone(&state);
+        let app_state_for_ui = Rc::clone(&app_state);
+        let mut harness = Harness::builder()
+            .with_size([900.0, 500.0])
+            .allow_missing_glyphs()
+            .with_accessibility_check(false)
+            .build_ui(|ui| {
+                render(
+                    ui,
+                    &mut state_for_ui.borrow_mut(),
+                    &mut app_state_for_ui.borrow_mut(),
+                    &log,
+                    &session,
+                    0,
+                    None,
+                );
+            });
+
+        let filter_button = harness.get_by_label("报文类型筛选").rect();
+        harness.get_by_label("报文类型筛选").click();
+        harness.run();
+
+        for option in ["所有类型", "CAN", "CAN FD", "错误帧"] {
+            let _ = harness.get_by_label(option);
+        }
+        let last_option = harness.get_by_label("错误帧").rect();
+        assert!(
+            last_option.bottom() - filter_button.bottom() < 144.0,
+            "all frame types should fit in the compact menu: button={filter_button:?}, last_option={last_option:?}"
         );
     }
 
