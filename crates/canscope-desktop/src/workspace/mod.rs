@@ -13,8 +13,8 @@ use egui::{Align2, Area, Id, Pos2, Sense, Ui};
 use egui_lucide::Lucide;
 
 use geometry::{
-    DragDelta, ResizeDirection, SnapTarget, apply_snap, drag_to, resize, restore_from_max,
-    snap_zone,
+    DragDelta, PANEL_TITLE_BAR_HEIGHT, ResizeDirection, SnapTarget, apply_snap,
+    constrain_title_bar_visibility, drag_to, resize, restore_from_max, snap_zone,
 };
 use wgpu::TextureFormat;
 
@@ -80,15 +80,10 @@ pub fn render(
             .height
             .max(panel.min_size.height)
             .min(workspace_rect.height);
-        let x = panel.rect.x.clamp(
-            workspace_rect.x,
-            (workspace_rect.x + workspace_rect.width - width).max(workspace_rect.x),
+        let clamped = constrain_title_bar_visibility(
+            PanelRect::new(panel.rect.x, panel.rect.y, width, height),
+            workspace_rect,
         );
-        let y = panel.rect.y.clamp(
-            workspace_rect.y,
-            (workspace_rect.y + workspace_rect.height - height).max(workspace_rect.y),
-        );
-        let clamped = PanelRect::new(x, y, width, height);
         if panel.rect != clamped {
             changed_rects.push((panel.id, clamped));
         }
@@ -145,8 +140,9 @@ pub fn render(
 
         Area::new(Id::unique(("panel", panel_id.0)))
             .fixed_pos(rect.min)
-            .constrain_to(app_rect_to_egui(workspace_rect))
+            .constrain(false)
             .show(root, |ui| {
+                ui.set_clip_rect(app_rect_to_egui(workspace_rect));
                 ui.allocate_ui(rect.size(), |ui| {
                     let frame = egui::Frame::new()
                         .fill(BG_SECONDARY)
@@ -160,7 +156,7 @@ pub fn render(
                         let title_bar = ui.allocate_rect(
                             egui::Rect::from_min_size(
                                 ui.cursor().min,
-                                egui::vec2(ui.available_width(), 32.0),
+                                egui::vec2(ui.available_width(), PANEL_TITLE_BAR_HEIGHT),
                             ),
                             Sense::click_and_drag(),
                         );
