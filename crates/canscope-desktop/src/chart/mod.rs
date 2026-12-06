@@ -358,6 +358,11 @@ pub(crate) fn render_toolbar(
         view.y_axis_viewport_width,
     );
     let mut display_options_changed = false;
+    let settings_window_id = ui.scope_id().with(("chart-settings-window", panel_id.0));
+    let mut settings_window = ui
+        .ctx()
+        .data(|data| data.get_temp::<ChartSettingsWindow>(settings_window_id))
+        .unwrap_or_default();
     let signals = state
         .chart
         .as_ref()
@@ -604,28 +609,11 @@ pub(crate) fn render_toolbar(
                         });
                     }
 
-                    let settings_button =
-                        egui::Button::image(components::icon(Lucide::Settings, 14.0).image())
-                            .min_size(egui::vec2(28.0, 28.0))
-                            .corner_radius(egui::CornerRadius::same(4));
-                    let (settings_response, _) = egui::containers::menu::MenuButton::from_button(
-                        settings_button,
-                    )
-                    .ui(ui, |ui| {
-                        display_options_changed |= ui
-                            .checkbox(&mut display_options.2, "吸附到采样点")
-                            .changed();
-                        display_options_changed |= ui
-                            .add(
-                                egui::Slider::new(&mut display_options.4, 40.0..=160.0)
-                                    .text("Y 轴宽度"),
-                            )
-                            .changed();
-                    });
-                    settings_response.widget_info(|| {
-                        egui::WidgetInfo::labeled(egui::Role::Button, true, "信号图设置")
-                    });
-                    settings_response.on_hover_text("信号图设置");
+                    if components::icon_button(ui, Lucide::Settings, 14.0, "信号图设置", true)
+                        .clicked()
+                    {
+                        settings_window.open_for(&view);
+                    }
                 });
             });
     });
@@ -639,7 +627,192 @@ pub(crate) fn render_toolbar(
             y_axis_viewport_width: display_options.4,
         });
     }
+    if let Some(settings) = settings_window.render(ui.ctx(), settings_window_id) {
+        let view = state
+            .chart
+            .as_ref()
+            .map(|chart| chart.view.clone())
+            .unwrap_or_default();
+        state.apply(Command::SetChartDisplayOptions {
+            panel: panel_id,
+            grid_enabled: view.grid_enabled,
+            sample_markers: view.sample_markers,
+            snap_to_samples: settings.snap_to_samples,
+            y_auto_fit: view.y_auto_fit,
+            y_axis_viewport_width: settings.y_axis_viewport_width,
+        });
+    }
+    ui.ctx()
+        .data_mut(|data| data.insert_temp(settings_window_id, settings_window));
     next_signals.map(|signals| state.apply(Command::SetChartSignals(signals)))
+}
+
+#[derive(Clone, Copy)]
+struct ChartSettingsDraft {
+    snap_to_samples: bool,
+    y_axis_viewport_width: f32,
+}
+
+#[derive(Clone, Default)]
+struct ChartSettingsWindow {
+    open: bool,
+    draft: Option<ChartSettingsDraft>,
+}
+
+impl ChartSettingsWindow {
+    fn open_for(&mut self, view: &ChartViewState) {
+        self.open = true;
+        self.draft = Some(ChartSettingsDraft {
+            snap_to_samples: view.snap_to_samples,
+            y_axis_viewport_width: view.y_axis_viewport_width,
+        });
+    }
+
+    fn render(&mut self, ctx: &egui::Context, id: Id) -> Option<ChartSettingsDraft> {
+        if !self.open {
+            return None;
+        }
+        let Some(draft) = self.draft.as_mut() else {
+            self.open = false;
+            return None;
+        };
+
+        let mut apply = false;
+        let mut cancel = false;
+        let mut close_button = false;
+        let available = (ctx.content_rect().size() - egui::Vec2::splat(24.0)).max(egui::Vec2::ZERO);
+        let size = egui::Vec2::new(640.0, 420.0).min(available);
+        let modal_response = egui::Modal::new(id.with("modal"))
+            .backdrop_color(OVERLAY_BG)
+            .frame(
+                egui::Frame::new()
+                    .fill(BG_SECONDARY)
+                    .stroke(egui::Stroke::new(1.0, BORDER))
+                    .corner_radius(egui::CornerRadius::same(8))
+                    .inner_margin(egui::Margin::same(0)),
+            )
+            .show(ctx, |ui| {
+                ui.set_min_size(size);
+                ui.set_max_size(size);
+                ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+
+                ui.horizontal(|header| {
+                    header.add_space(14.0);
+                    header.heading("信号图设置");
+                    header.add_space((header.available_width() - 50.0).max(0.0));
+                    if components::icon_button_ghost_with_color(
+                        header,
+                        Lucide::X,
+                        15.0,
+                        TEXT_SECONDARY,
+                        "关闭",
+                        crate::theme::BG_TERTIARY,
+                        egui::Stroke::new(1.0, BORDER),
+                    )
+                    .clicked()
+                    {
+                        close_button = true;
+                    }
+                    header.add_space(8.0);
+                });
+                ui.separator();
+
+                let body_height = (ui.available_height() - 52.0).max(0.0);
+                ui.horizontal(|ui| {
+                    ui.allocate_ui_with_layout(
+                        egui::Vec2::new(168.0, body_height),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |nav| {
+                            nav.set_min_width(168.0);
+                            nav.set_max_width(168.0);
+                            nav.set_min_height(body_height);
+                            nav.set_max_height(body_height);
+                            nav.painter().rect_filled(nav.max_rect(), 0.0, BG_PRIMARY);
+                            nav.spacing_mut().item_spacing.y = 3.0;
+                            nav.add_space(16.0);
+                            nav.add_sized(
+                                egui::Vec2::new(148.0, 30.0),
+                                egui::Button::new("游标").selected(true),
+                            );
+                        },
+                    );
+                    ui.separator();
+                    ui.add_space(26.0);
+                    ui.allocate_ui_with_layout(
+                        egui::Vec2::new(ui.available_width().max(0.0), body_height),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |content| {
+                            content.add_space(22.0);
+                            render_chart_settings_content(content, draft);
+                        },
+                    );
+                });
+
+                ui.separator();
+                ui.horizontal(|ui| {
+                    ui.add_space(16.0);
+                    if ui.button("恢复默认").clicked() {
+                        let defaults = ChartViewState::default();
+                        draft.snap_to_samples = defaults.snap_to_samples;
+                        draft.y_axis_viewport_width = defaults.y_axis_viewport_width;
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button("确定").clicked() {
+                            apply = true;
+                        }
+                        if ui.button("取消").clicked() {
+                            cancel = true;
+                        }
+                        ui.add_space(8.0);
+                    });
+                });
+            });
+
+        let result = apply.then_some(*draft);
+        if apply || cancel || close_button || modal_response.should_close() {
+            self.open = false;
+            self.draft = None;
+        }
+        result
+    }
+}
+
+fn render_chart_settings_content(ui: &mut Ui, draft: &mut ChartSettingsDraft) {
+    ui.label(
+        egui::RichText::new("游标")
+            .size(15.0)
+            .strong()
+            .color(TEXT_PRIMARY),
+    );
+    ui.add_space(18.0);
+
+    ui.checkbox(&mut draft.snap_to_samples, "吸附到采样点");
+    ui.add_space(8.0);
+    ui.label(
+        egui::RichText::new(
+            "游标放置或拖动时吸附到开始测量时选中信号在可视范围内最近的采样点；未选中时使用主信号。",
+        )
+        .font(sans_font(11.0, 400))
+        .color(TEXT_SECONDARY),
+    );
+    ui.add_space(4.0);
+    ui.label(
+        egui::RichText::new("可视范围内没有采样点时，游标保留在用户放置的位置。")
+            .font(sans_font(11.0, 400))
+            .color(crate::theme::TEXT_MUTED),
+    );
+
+    ui.add_space(28.0);
+    ui.separator();
+    ui.add_space(18.0);
+    ui.label(
+        egui::RichText::new("坐标轴")
+            .size(15.0)
+            .strong()
+            .color(TEXT_PRIMARY),
+    );
+    ui.add_space(12.0);
+    ui.add(egui::Slider::new(&mut draft.y_axis_viewport_width, 40.0..=160.0).text("Y 轴宽度"));
 }
 
 fn toolbar_separator(ui: &mut Ui) {
@@ -2109,6 +2282,69 @@ mod tests {
 
         assert!(!state.chart.as_ref().unwrap().view.grid_enabled);
         assert!(state.session.project.dirty);
+    }
+
+    #[test]
+    fn chart_settings_dialog_applies_on_confirm_and_discards_on_cancel() {
+        let (mut state, panel_id) = chart_state();
+        let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(1000.0, 40.0));
+        let mut harness = Harness::builder()
+            .allow_missing_glyphs()
+            .with_accessibility_check(false)
+            .build_ui(|ui| show_toolbar(ui, rect, &mut state, panel_id));
+
+        harness.get_by_label("信号图设置").click();
+        harness.run();
+        let _ = harness.get_by_role_and_label(egui::Role::Button, "游标");
+        let _ = harness.get_by_role_and_label(egui::Role::Label, "坐标轴");
+        harness.get_by_label("吸附到采样点").click();
+        harness.run();
+        harness.get_by_label("取消").click();
+        harness.run();
+        drop(harness);
+        assert!(state.chart.as_ref().unwrap().view.snap_to_samples);
+
+        let mut harness = Harness::builder()
+            .allow_missing_glyphs()
+            .with_accessibility_check(false)
+            .build_ui(|ui| show_toolbar(ui, rect, &mut state, panel_id));
+        harness.get_by_label("信号图设置").click();
+        harness.run();
+        harness.get_by_label("吸附到采样点").click();
+        harness.run();
+        harness.get_by_label("确定").click();
+        harness.run();
+        drop(harness);
+
+        assert!(!state.chart.as_ref().unwrap().view.snap_to_samples);
+        assert!(state.session.project.dirty);
+    }
+
+    #[test]
+    fn chart_settings_dialog_restores_default_values() {
+        let (mut state, panel_id) = chart_state();
+        let view = &mut state.chart.as_mut().unwrap().view;
+        view.snap_to_samples = false;
+        view.y_axis_viewport_width = 120.0;
+        let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(1000.0, 40.0));
+        let mut harness = Harness::builder()
+            .allow_missing_glyphs()
+            .with_accessibility_check(false)
+            .build_ui(|ui| show_toolbar(ui, rect, &mut state, panel_id));
+
+        harness.get_by_label("信号图设置").click();
+        harness.run();
+        let _ = harness.get_by_role_and_label(egui::Role::Slider, "Y 轴宽度");
+        harness.get_by_label("恢复默认").click();
+        harness.run();
+        harness.get_by_label("确定").click();
+        harness.run();
+        drop(harness);
+
+        let defaults = ChartViewState::default();
+        let view = &state.chart.as_ref().unwrap().view;
+        assert!(view.snap_to_samples);
+        assert_eq!(view.y_axis_viewport_width, defaults.y_axis_viewport_width);
     }
 
     #[test]
