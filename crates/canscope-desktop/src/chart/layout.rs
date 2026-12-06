@@ -1,4 +1,4 @@
-use canscope_app_core::{LaneMode, TimeFormat, format_axis_tick};
+use canscope_app_core::{LaneMode, PlaylistEntrySnapshot, TimeFormat, format_chart_axis_tick};
 use canscope_chartdata::SeriesKey;
 use egui::{Align2, Rect, Ui};
 
@@ -178,11 +178,12 @@ pub fn draw_x_grid(
     x_range: (f64, f64),
     time_format: TimeFormat,
     grid_enabled: bool,
+    playlist: &[PlaylistEntrySnapshot],
 ) {
     let range_secs = (x_range.0 / 1000.0, x_range.1 / 1000.0);
     let painter = ui.painter();
     let font = mono_font(10.0, 400);
-    let ticks = x_axis_ticks(range_secs, plot.width(), time_format, &|label| {
+    let ticks = x_axis_ticks(range_secs, plot.width(), time_format, playlist, &|label| {
         painter
             .layout_no_wrap(label.to_owned(), font.clone(), TEXT_MUTED)
             .size()
@@ -248,6 +249,7 @@ fn x_axis_ticks(
     range: (f64, f64),
     axis_width: f32,
     time_format: TimeFormat,
+    playlist: &[PlaylistEntrySnapshot],
     measure_label: &impl Fn(&str) -> f32,
 ) -> Vec<XAxisTick> {
     let span = range.1 - range.0;
@@ -275,7 +277,7 @@ fn x_axis_ticks(
         .min(max_step_index);
 
     for step in &X_AXIS_TICK_INCREMENTS[preferred_step_index..=max_step_index] {
-        let ticks = make_x_axis_ticks(range, *step, time_format, measure_label);
+        let ticks = make_x_axis_ticks(range, *step, time_format, playlist, measure_label);
         if ticks.is_empty() {
             continue;
         }
@@ -290,13 +292,14 @@ fn x_axis_ticks(
     }
 
     let step = X_AXIS_TICK_INCREMENTS[max_step_index];
-    make_x_axis_ticks(range, step, time_format, measure_label)
+    make_x_axis_ticks(range, step, time_format, playlist, measure_label)
 }
 
 fn make_x_axis_ticks(
     range: (f64, f64),
     step: f64,
     time_format: TimeFormat,
+    playlist: &[PlaylistEntrySnapshot],
     measure_label: &impl Fn(&str) -> f32,
 ) -> Vec<XAxisTick> {
     let first_index = (range.0 / step - 1e-10).ceil();
@@ -310,7 +313,7 @@ fn make_x_axis_ticks(
     (0..tick_count)
         .map(|index| {
             let seconds = ((first_index + index as f64) * step * scale).round() / scale;
-            let label = format_x_axis_tick(seconds, time_format, step);
+            let label = format_chart_axis_tick(seconds, time_format, step, playlist);
             let label_width = measure_label(&label);
             XAxisTick {
                 seconds,
@@ -325,24 +328,6 @@ fn x_axis_tick_precision(step: f64) -> usize {
     step.to_string()
         .split_once('.')
         .map_or(0, |(_, fractional)| fractional.trim_end_matches('0').len())
-}
-
-fn format_x_axis_tick(seconds: f64, time_format: TimeFormat, step: f64) -> String {
-    if step >= 0.01 {
-        return format_axis_tick(seconds, time_format, None);
-    }
-
-    match time_format {
-        TimeFormat::RelativeSecs => format!("{seconds:.3}s"),
-        TimeFormat::RelativeMmSs => {
-            let total_millis = (seconds * 1000.0).round() as u64;
-            let minutes = total_millis / 60_000;
-            let whole_seconds = total_millis / 1000 % 60;
-            let millis = total_millis % 1000;
-            format!("{minutes:02}:{whole_seconds:02}.{millis:03}")
-        }
-        TimeFormat::Clock => format_axis_tick(seconds, time_format, None),
-    }
 }
 
 pub fn draw_lane_grid(
@@ -475,8 +460,8 @@ mod tests {
     #[test]
     fn x_axis_ticks_adapt_to_range_and_width_and_stay_aligned() {
         let measure = |label: &str| label.len() as f32 * 6.0;
-        let narrow = x_axis_ticks((1.0, 11.0), 250.0, TimeFormat::RelativeSecs, &measure);
-        let wide = x_axis_ticks((1.0, 11.0), 1000.0, TimeFormat::RelativeSecs, &measure);
+        let narrow = x_axis_ticks((1.0, 11.0), 250.0, TimeFormat::RelativeSecs, &[], &measure);
+        let wide = x_axis_ticks((1.0, 11.0), 1000.0, TimeFormat::RelativeSecs, &[], &measure);
 
         assert_eq!(
             narrow.iter().map(|tick| tick.seconds).collect::<Vec<_>>(),
@@ -491,14 +476,25 @@ mod tests {
     #[test]
     fn x_axis_ticks_adjust_interval_for_long_labels_and_subsecond_precision() {
         let measure = |label: &str| label.len() as f32 * 6.0;
-        let clock = x_axis_ticks((0.0, 60.0), 300.0, TimeFormat::Clock, &measure);
-        let milliseconds = x_axis_ticks((0.001, 0.01), 700.0, TimeFormat::RelativeMmSs, &measure);
-        let relative_seconds =
-            x_axis_ticks((0.001, 0.01), 700.0, TimeFormat::RelativeSecs, &measure);
+        let clock = x_axis_ticks((0.0, 60.0), 300.0, TimeFormat::Absolute, &[], &measure);
+        let milliseconds = x_axis_ticks(
+            (0.001, 0.01),
+            700.0,
+            TimeFormat::RelativeDays,
+            &[],
+            &measure,
+        );
+        let relative_seconds = x_axis_ticks(
+            (0.001, 0.01),
+            700.0,
+            TimeFormat::RelativeSecs,
+            &[],
+            &measure,
+        );
 
         assert_eq!(
             clock.iter().map(|tick| tick.seconds).collect::<Vec<_>>(),
-            vec![0.0, 30.0, 60.0]
+            vec![0.0, 15.0, 30.0, 45.0, 60.0]
         );
         assert_eq!(
             milliseconds
@@ -506,16 +502,8 @@ mod tests {
                 .map(|tick| tick.label.as_str())
                 .collect::<Vec<_>>(),
             vec![
-                "00:00.001",
-                "00:00.002",
-                "00:00.003",
-                "00:00.004",
-                "00:00.005",
-                "00:00.006",
-                "00:00.007",
-                "00:00.008",
-                "00:00.009",
-                "00:00.010",
+                "001.000", "002.000", "003.000", "004.000", "005.000", "006.000", "007.000",
+                "008.000", "009.000", "010.000",
             ]
         );
         assert_eq!(
