@@ -17,7 +17,7 @@ use canscope_chartdata::{
     AppendError, ChartDataStore, MemoryBudget, Precision, SeriesKey, SeriesMeta,
 };
 use canscope_core::CanFrame;
-use canscope_dbc::Dbc;
+use canscope_dbc::{Dbc, DbcMessage};
 use parking_lot::RwLock;
 use thiserror::Error;
 
@@ -692,6 +692,22 @@ impl SessionRuntime {
 
     pub fn dbc_network_messages(&self) -> Vec<canscope_app_core::DbcNetworkMessage> {
         self.driver.session.dbc.network_messages()
+    }
+
+    pub fn dbc_resource_messages(&self) -> HashMap<PathBuf, &[DbcMessage]> {
+        self.driver
+            .session
+            .dbc
+            .resources
+            .iter()
+            .filter_map(|resource| {
+                self.driver
+                    .session
+                    .dbc
+                    .resource_messages(&resource.path)
+                    .map(|messages| (resource.path.clone(), messages))
+            })
+            .collect()
     }
 
     pub fn dbc_signals(&self, bus_id: u8) -> Vec<ChartSignalRef> {
