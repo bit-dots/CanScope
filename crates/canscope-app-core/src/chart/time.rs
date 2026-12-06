@@ -56,14 +56,23 @@ pub fn format_chart_axis_tick(
         TimeFormat::Absolute => source_datetime(seconds, playlist)
             .and_then(|datetime| format_datetime_tick(&datetime, step))
             .unwrap_or_else(|| format_relative_axis_tick(seconds, step)),
-        TimeFormat::RelativeDays => format_relative_axis_tick(seconds, step),
-        TimeFormat::RelativeSecs => {
-            if step < 0.01 {
-                format!("{seconds:.3}s")
-            } else {
-                format_time(seconds, format, None)
-            }
+        TimeFormat::RelativeDays | TimeFormat::RelativeSecs => {
+            format_relative_axis_tick(seconds, step)
         }
+    }
+}
+
+pub fn format_chart_axis_unit(step: f64) -> String {
+    if step < 1.0 {
+        "[ms]".to_owned()
+    } else if step < 60.0 {
+        "[s]".to_owned()
+    } else if step < 3_600.0 {
+        "[min:s]".to_owned()
+    } else if step < 86_400.0 {
+        "[h:min]".to_owned()
+    } else {
+        "[d]".to_owned()
     }
 }
 
@@ -74,7 +83,7 @@ pub fn format_chart_axis_context(
     playlist: &[crate::PlaylistEntrySnapshot],
 ) -> String {
     match format {
-        TimeFormat::RelativeSecs => String::new(),
+        TimeFormat::RelativeSecs => format_relative_seconds_context(seconds, step),
         TimeFormat::RelativeDays => format_relative_days_context(seconds, step),
         TimeFormat::Absolute => source_datetime(seconds, playlist)
             .and_then(|datetime| format_absolute_context(&datetime, step))
@@ -86,6 +95,47 @@ pub fn format_chart_axis_context(
                     format!("相对 {context}")
                 }
             }),
+    }
+}
+
+pub fn format_chart_axis_boundary(
+    seconds: f64,
+    previous_seconds: f64,
+    format: TimeFormat,
+    step: f64,
+    playlist: &[crate::PlaylistEntrySnapshot],
+) -> Option<String> {
+    let context = format_chart_axis_context(seconds, format, step, playlist);
+    let previous_context = format_chart_axis_context(previous_seconds, format, step, playlist);
+    if context.is_empty() || previous_context.is_empty() || context == previous_context {
+        return None;
+    }
+
+    match format {
+        TimeFormat::RelativeSecs => Some(format!(
+            "{}{}",
+            context,
+            format_relative_axis_tick(seconds, step)
+        )),
+        TimeFormat::RelativeDays => Some(format_relative_days(seconds)),
+        TimeFormat::Absolute => {
+            let current = source_datetime(seconds, playlist);
+            let previous = source_datetime(previous_seconds, playlist);
+            Some(
+                current
+                    .as_deref()
+                    .zip(previous.as_deref())
+                    .and_then(|(current, previous)| {
+                        format_absolute_boundary(current, previous, step)
+                    })
+                    .unwrap_or_else(|| {
+                        format!(
+                            "相对 {}",
+                            format_time(seconds, TimeFormat::RelativeDays, None)
+                        )
+                    }),
+            )
+        }
     }
 }
 
@@ -134,7 +184,51 @@ fn format_datetime_tick(datetime: &str, step: f64) -> Option<String> {
     } else if step >= 1.0 {
         time.get(6..).map(str::to_owned)
     } else {
-        time.split_once('.').map(|(_, millis)| millis.to_owned())
+        time.split_once('.')
+            .map(|(_, millis)| format!("{millis}.000"))
+    }
+}
+
+fn format_absolute_boundary(datetime: &str, previous_datetime: &str, step: f64) -> Option<String> {
+    let (date, time) = datetime.split_once(' ')?;
+    let (previous_date, _) = previous_datetime.split_once(' ')?;
+    let time = if step < 60.0 {
+        time.to_owned()
+    } else if step < 3_600.0 {
+        time.get(..8)?.to_owned()
+    } else {
+        time.get(..5)?.to_owned()
+    };
+    if step >= 86_400.0 {
+        return Some(format!("{date} {}", time.get(..5)?));
+    }
+    if date == previous_date {
+        return Some(time);
+    }
+
+    let date_label = if date.get(..4)? == previous_date.get(..4)? {
+        date.get(5..)?.replace('-', "/")
+    } else {
+        date.to_owned()
+    };
+    Some(format!("{date_label} {time}"))
+}
+
+fn format_relative_seconds_context(seconds: f64, step: f64) -> String {
+    if !seconds.is_finite() || !step.is_finite() || step >= 86_400.0 {
+        return String::new();
+    }
+    let absolute = seconds.abs();
+    let sign = if seconds < 0.0 { "-" } else { "" };
+    let days = (absolute / 86_400.0).floor() as u64;
+    if step >= 3_600.0 {
+        format!("{sign}{days}d:")
+    } else if step >= 60.0 {
+        format!("{sign}{}h:", (absolute / 3_600.0).floor() as u64)
+    } else if step >= 1.0 {
+        format!("{sign}{}m:", (absolute / 60.0).floor() as u64)
+    } else {
+        format!("{sign}{}.", absolute.floor() as u64)
     }
 }
 
@@ -336,6 +430,10 @@ mod tests {
             format_chart_axis_tick(86_400.0, TimeFormat::Absolute, 86_400.0, &playlist),
             "2025-03-05"
         );
+        assert_eq!(
+            format_chart_axis_tick(0.001, TimeFormat::Absolute, 0.001, &playlist),
+            "001.000"
+        );
     }
 
     #[test]
@@ -368,6 +466,53 @@ mod tests {
         assert_eq!(
             format_chart_axis_context(3_661.0, TimeFormat::Absolute, 60.0, &[]),
             "相对 0:01:"
+        );
+    }
+
+    #[test]
+    fn axis_units_and_relative_seconds_context_follow_tick_scale() {
+        assert_eq!(format_chart_axis_unit(0.001), "[ms]");
+        assert_eq!(format_chart_axis_unit(1.0), "[s]");
+        assert_eq!(format_chart_axis_unit(60.0), "[min:s]");
+        assert_eq!(format_chart_axis_unit(3_600.0), "[h:min]");
+        assert_eq!(format_chart_axis_unit(86_400.0), "[d]");
+
+        assert_eq!(
+            format_chart_axis_context(3_661.0, TimeFormat::RelativeSecs, 3_600.0, &[]),
+            "0d:"
+        );
+        assert_eq!(
+            format_chart_axis_context(3_661.0, TimeFormat::RelativeSecs, 60.0, &[]),
+            "1h:"
+        );
+        assert_eq!(
+            format_chart_axis_tick(3_661.0, TimeFormat::RelativeSecs, 60.0, &[]),
+            "01:01"
+        );
+        assert_eq!(
+            format_chart_axis_tick(3.125, TimeFormat::RelativeSecs, 0.001, &[]),
+            "125.000"
+        );
+    }
+
+    #[test]
+    fn axis_boundary_labels_mark_relative_and_absolute_context_changes() {
+        assert_eq!(
+            format_chart_axis_boundary(86_400.0, 82_800.0, TimeFormat::RelativeDays, 3_600.0, &[]),
+            Some("1:00:00:00.000".to_owned())
+        );
+
+        let playlist = [playlist_entry(
+            Some("2025-03-04T23:00:00"),
+            0.0,
+            7_200.0,
+            0.0,
+            0.0,
+            None,
+        )];
+        assert_eq!(
+            format_chart_axis_boundary(3_600.0, 0.0, TimeFormat::Absolute, 3_600.0, &playlist),
+            Some("03/05 00:00".to_owned())
         );
     }
 
