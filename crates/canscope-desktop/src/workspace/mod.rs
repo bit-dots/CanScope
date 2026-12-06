@@ -428,6 +428,7 @@ pub fn render(
                                                     latest,
                                                     target_format,
                                                     panel_id,
+                                                    &playlist_entries,
                                                 );
                                             });
                                         } else {
@@ -448,6 +449,7 @@ pub fn render(
                                                 latest,
                                                 target_format,
                                                 panel_id,
+                                                &playlist_entries,
                                             );
                                         }
                                     },
@@ -466,6 +468,7 @@ pub fn render(
                                             state,
                                             chart_client,
                                             latest,
+                                            &playlist_entries,
                                         );
                                     },
                                 );
