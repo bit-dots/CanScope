@@ -933,12 +933,19 @@ fn render_filter_text_input(
 fn configure_filter_select(ui: &mut Ui) {
     let visuals = ui.visuals_mut();
     visuals.widgets.inactive.bg_fill = egui::Color32::TRANSPARENT;
+    visuals.widgets.inactive.weak_bg_fill = egui::Color32::TRANSPARENT;
     visuals.widgets.inactive.bg_stroke = egui::Stroke::NONE;
     visuals.widgets.hovered.bg_fill = crate::theme::BG_TERTIARY.gamma_multiply(0.32);
+    visuals.widgets.hovered.weak_bg_fill = crate::theme::BG_TERTIARY.gamma_multiply(0.32);
     visuals.widgets.hovered.bg_stroke =
         egui::Stroke::new(1.0, crate::theme::BORDER.gamma_multiply(0.75));
     visuals.widgets.active.bg_fill = crate::theme::BG_PRIMARY;
+    visuals.widgets.active.weak_bg_fill = crate::theme::BG_PRIMARY;
     visuals.widgets.active.bg_stroke =
+        egui::Stroke::new(1.0, crate::theme::ACCENT.gamma_multiply(0.68));
+    visuals.widgets.open.bg_fill = crate::theme::BG_PRIMARY;
+    visuals.widgets.open.weak_bg_fill = crate::theme::BG_PRIMARY;
+    visuals.widgets.open.bg_stroke =
         egui::Stroke::new(1.0, crate::theme::ACCENT.gamma_multiply(0.68));
 }
 
@@ -4257,6 +4264,35 @@ mod tests {
         assert!(
             (data.left() - dlc.left() - 40.0).abs() < 1.0,
             "DLC {dlc:?}, data {data:?}"
+        );
+    }
+
+    #[test]
+    fn filter_select_background_matches_legacy_states() {
+        let fills = Rc::new(RefCell::new(None));
+        let fills_for_ui = Rc::clone(&fills);
+        let mut harness = Harness::builder()
+            .with_accessibility_check(false)
+            .build_ui(|ui| {
+                configure_filter_select(ui);
+                let visuals = ui.visuals();
+                *fills_for_ui.borrow_mut() = Some((
+                    visuals.widgets.inactive.weak_bg_fill,
+                    visuals.widgets.hovered.weak_bg_fill,
+                    visuals.widgets.active.weak_bg_fill,
+                    visuals.widgets.open.weak_bg_fill,
+                ));
+            });
+        harness.run();
+
+        assert_eq!(
+            *fills.borrow(),
+            Some((
+                egui::Color32::TRANSPARENT,
+                crate::theme::BG_TERTIARY.gamma_multiply(0.32),
+                crate::theme::BG_PRIMARY,
+                crate::theme::BG_PRIMARY,
+            ))
         );
     }
 
