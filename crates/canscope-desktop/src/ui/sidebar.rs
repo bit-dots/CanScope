@@ -455,10 +455,6 @@ fn render_add_signal_dialog(
                         },
                         BG_SECONDARY,
                     );
-                    ui.painter().line_segment(
-                        [header_rect.left_bottom(), header_rect.right_bottom()],
-                        egui::Stroke::new(1.0, BORDER),
-                    );
                     ui.painter().text(
                         header_rect.left_center() + egui::vec2(12.0, 0.0),
                         egui::Align2::LEFT_CENTER,
@@ -655,6 +651,10 @@ fn render_add_signal_dialog(
                         );
                     });
 
+                    ui.painter().line_segment(
+                        [header_rect.left_bottom(), header_rect.right_bottom()],
+                        egui::Stroke::new(1.0, BORDER),
+                    );
                     ui.separator();
                     ui.allocate_ui_with_layout(
                         egui::vec2(width, footer_height),
