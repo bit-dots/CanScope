@@ -1011,6 +1011,17 @@ fn truncate_signal_picker_label(
     }
 }
 
+fn signal_search_input(search: &mut String) -> egui::TextEdit<'_> {
+    egui::TextEdit::singleline(search)
+        .id_salt("add-signal-search")
+        .hint_text("搜索当前 DBC 中的信号")
+        .font(sans_font(11.0, 400))
+        .margin(egui::Margin::ZERO)
+        .background_color(egui::Color32::TRANSPARENT)
+        .frame(egui::Frame::NONE)
+        .align(egui::Align2::LEFT_CENTER)
+}
+
 fn render_signal_search(ui: &mut Ui, search: &mut String) {
     ui.add_space(10.0);
     let (row_rect, _) =
@@ -1037,16 +1048,7 @@ fn render_signal_search(ui: &mut Ui, search: &mut String) {
             let input_width =
                 (search_ui.available_width() - clear_width - search_ui.spacing().item_spacing.x)
                     .max(0.0);
-            search_ui.add_sized(
-                egui::vec2(input_width, 28.0),
-                egui::TextEdit::singleline(search)
-                    .id_salt("add-signal-search")
-                    .hint_text("搜索当前 DBC 中的信号")
-                    .font(sans_font(11.0, 400))
-                    .margin(egui::Margin::ZERO)
-                    .background_color(egui::Color32::TRANSPARENT)
-                    .frame(egui::Frame::NONE),
-            );
+            search_ui.add_sized(egui::vec2(input_width, 28.0), signal_search_input(search));
             if !search.is_empty() {
                 let clear_rect = egui::Rect::from_min_size(
                     egui::pos2(
@@ -1495,6 +1497,24 @@ mod tests {
         assert!(signal_group_matches_query(&groups[0], "engine"));
         assert_eq!(visible_signal_indices(&groups[0], "engine"), [0, 1]);
         assert_eq!(visible_signal_indices(&groups[0], "speed"), [0]);
+    }
+
+    #[test]
+    fn signal_search_text_is_vertically_centered_in_its_input() {
+        let mut search = "Speed".to_owned();
+        let mut harness = Harness::builder()
+            .with_size([320.0, 80.0])
+            .allow_missing_glyphs()
+            .build_ui(|ui| {
+                let output = signal_search_input(&mut search).desired_width(220.0).show(ui);
+                let input_center_y = output.response.rect.center().y;
+                let text_center_y = output.galley_pos.y + output.galley.size().y / 2.0;
+                assert!(
+                    (text_center_y - input_center_y).abs() <= 0.5,
+                    "search text should be centered in the input: text_y={text_center_y}, input_y={input_center_y}"
+                );
+            });
+        harness.run();
     }
 
     #[test]
