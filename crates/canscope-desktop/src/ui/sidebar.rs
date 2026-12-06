@@ -844,12 +844,30 @@ fn signal_picker_tree_row(
         );
     }
     x += 17.0;
-    ui.painter().text(
-        egui::pos2(x, rect.center().y),
-        egui::Align2::LEFT_CENTER,
-        &label,
-        sans_font(11.0, if selected || accent_label { 600 } else { 400 }),
-        text_color,
+    let font = sans_font(11.0, if selected || accent_label { 600 } else { 400 });
+    let detail_width = detail
+        .as_ref()
+        .map(|detail| {
+            ui.painter()
+                .layout_no_wrap(detail.clone(), mono_font(10.0, 400), TEXT_SECONDARY)
+                .size()
+                .x
+                + 8.0
+        })
+        .unwrap_or_default();
+    let text_rect = egui::Rect::from_min_max(
+        egui::pos2(x, rect.top()),
+        egui::pos2((rect.right() - 8.0 - detail_width).max(x), rect.bottom()),
+    );
+    let text_response = ui.put(
+        text_rect,
+        egui::Label::new(
+            egui::RichText::new(label.clone())
+                .font(font)
+                .color(text_color),
+        )
+        .truncate()
+        .halign(egui::Align::Min),
     );
     if let Some(detail) = detail {
         ui.painter().text(
@@ -860,6 +878,7 @@ fn signal_picker_tree_row(
             TEXT_SECONDARY,
         );
     }
+    let response = response.union(text_response);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, !disabled, &label));
     response
 }
