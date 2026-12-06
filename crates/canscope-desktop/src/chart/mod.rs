@@ -3,7 +3,8 @@ pub mod renderer;
 pub mod scene;
 
 use canscope_app_core::{
-    AppState, ChartViewState, Command, Event, LaneMode, PanelId, TimeFormat, format_time,
+    AppState, ChartViewState, Command, Event, LaneMode, PanelId, PlaylistEntrySnapshot, TimeFormat,
+    format_chart_time,
 };
 use egui::{Align2, Id, Pos2, Rect, Sense, Ui};
 use egui_lucide::Lucide;
@@ -28,6 +29,7 @@ pub(crate) fn render_plot(
     latest: f64,
     target_format: TextureFormat,
     panel_id: PanelId,
+    playlist: &[PlaylistEntrySnapshot],
 ) {
     let axis_width = state
         .chart
@@ -200,6 +202,7 @@ pub(crate) fn render_plot(
         scene.x_range,
         view.time_format,
         view.grid_enabled,
+        playlist,
     );
     let plot_painter = ui.painter().with_clip_rect(plot_rect);
 
@@ -311,8 +314,8 @@ pub(crate) fn render_plot(
         );
     }
 
-    paint_measurements(ui, &view, plot_rect, &scene);
-    paint_cursor(ui, state, client, &signals, plot_rect, &scene);
+    paint_measurements(ui, &view, plot_rect, &scene, playlist);
+    paint_cursor(ui, state, client, &signals, plot_rect, &scene, playlist);
     ui.advance_cursor_after_rect(rect);
 }
 
@@ -602,13 +605,13 @@ pub(crate) fn render_toolbar(
                         );
                         ui.selectable_value(
                             &mut selected_time_format,
-                            TimeFormat::RelativeMmSs,
-                            "相对时间（mm:ss）",
+                            TimeFormat::RelativeDays,
+                            "相对时间（日:时:分:秒）",
                         );
                         ui.selectable_value(
                             &mut selected_time_format,
-                            TimeFormat::Clock,
-                            "相对时间（HH:mm:ss.mmm）",
+                            TimeFormat::Absolute,
+                            "绝对时间",
                         );
                     });
                     let time_format_tooltip =
@@ -869,6 +872,7 @@ pub(crate) fn render_statusbar(
     state: &AppState,
     client: &ChartDataClient,
     latest: f64,
+    playlist: &[PlaylistEntrySnapshot],
 ) {
     ui.painter().rect_filled(rect, 0.0, BG_SECONDARY);
     ui.painter().line_segment(
@@ -894,10 +898,10 @@ pub(crate) fn render_statusbar(
         });
     let time = chart.view.cursor.unwrap_or(latest);
     let sample = selected.and_then(|signal| client.read_at(&signal.key, time));
-    let x_label = format_time(
+    let x_label = format_chart_time(
         sample.map_or(time, |sample| sample.timestamp),
         chart.view.time_format,
-        None,
+        playlist,
     );
     let (signal_label, value_label) = selected.map_or_else(
         || ("未选择信号".to_owned(), "无".to_owned()),
@@ -947,8 +951,8 @@ pub(crate) fn render_statusbar(
 fn time_format_label(format: TimeFormat) -> &'static str {
     match format {
         TimeFormat::RelativeSecs => "秒",
-        TimeFormat::RelativeMmSs => "mm:ss",
-        TimeFormat::Clock => "相对时间（HH:mm:ss.mmm）",
+        TimeFormat::RelativeDays => "日:时:分:秒",
+        TimeFormat::Absolute => "绝对时间",
     }
 }
 
@@ -1477,6 +1481,7 @@ fn paint_measurements(
     view: &ChartViewState,
     plot: Rect,
     scene: &crate::chart::scene::ChartScene,
+    playlist: &[PlaylistEntrySnapshot],
 ) {
     if view.measurements.is_empty() {
         return;
@@ -1501,7 +1506,7 @@ fn paint_measurements(
             format!(
                 "T{} {}",
                 index + 1,
-                format_time(*time, view.time_format, None)
+                format_chart_time(*time, view.time_format, playlist)
             ),
             mono_font(10.0, 400),
             colors[index],
@@ -1536,6 +1541,7 @@ fn paint_cursor(
     signals: &[canscope_app_core::ChartSignalRef],
     plot: Rect,
     scene: &crate::chart::scene::ChartScene,
+    playlist: &[PlaylistEntrySnapshot],
 ) {
     let Some(view) = state.chart.as_ref().map(|chart| &chart.view) else {
         return;
@@ -1550,7 +1556,7 @@ fn paint_cursor(
         egui::Stroke::new(1.0, TEXT_PRIMARY),
     );
 
-    let mut lines = vec![format_time(time, view.time_format, None)];
+    let mut lines = vec![format_chart_time(time, view.time_format, playlist)];
     let mut rendered = 0usize;
     for signal in signals
         .iter()
@@ -2387,7 +2393,7 @@ mod tests {
     }
 
     #[test]
-    fn time_format_menu_selects_relative_clock_format() {
+    fn time_format_menu_selects_absolute_format() {
         let (mut state, panel_id) = chart_state();
         let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(1000.0, 40.0));
         let mut harness = Harness::builder()
@@ -2396,13 +2402,13 @@ mod tests {
 
         harness.get_by_label("X 轴时间格式：秒").click();
         harness.run();
-        harness.get_by_label("相对时间（HH:mm:ss.mmm）").click();
+        harness.get_by_label("绝对时间").click();
         harness.run();
         drop(harness);
 
         assert_eq!(
             state.chart.as_ref().unwrap().view.time_format,
-            TimeFormat::Clock
+            TimeFormat::Absolute
         );
     }
 
