@@ -52,8 +52,9 @@ pub fn compute_lanes_with_axis_width(
     } else {
         Y_AXIS_WIDTH
     };
-    let plot = (x + axis_width, y, (width - axis_width).max(0.0), height);
-    let y_axis = (x, y, width.min(axis_width), height);
+    let plot_width = (width - axis_width).max(0.0);
+    let plot = (x, y, plot_width, height);
+    let y_axis = (x + plot_width, y, width.min(axis_width), height);
 
     if mode == LaneMode::Overlay {
         return LaneLayout {
@@ -185,8 +186,8 @@ pub fn draw_lane_grid(
         }
         let value = y_range.0 + (y_range.1 - y_range.0) * fraction as f64;
         axis_painter.text(
-            egui::pos2(y_axis.right() - 6.0, y),
-            Align2::RIGHT_CENTER,
+            egui::pos2(y_axis.left() + 6.0, y),
+            Align2::LEFT_CENTER,
             format!("{value:.1}"),
             mono_font(10.0, 400),
             TEXT_MUTED,
@@ -224,8 +225,8 @@ mod tests {
             50.0,
         );
 
-        assert_eq!(layout.plot, (66.0, 20.0, 344.0, 180.0));
-        assert_eq!(layout.y_axis, (10.0, 20.0, Y_AXIS_WIDTH, 180.0));
+        assert_eq!(layout.plot, (10.0, 20.0, 344.0, 180.0));
+        assert_eq!(layout.y_axis, (354.0, 20.0, Y_AXIS_WIDTH, 180.0));
         assert_eq!(layout.lanes.len(), 1);
         assert_eq!(layout.lanes[0].key, visible[0]);
         assert_eq!(layout.scroll_offset, 0.0);
@@ -242,8 +243,8 @@ mod tests {
             120.0,
         );
 
-        assert_eq!(layout.plot, (130.0, 20.0, 280.0, 180.0));
-        assert_eq!(layout.y_axis, (10.0, 20.0, 120.0, 180.0));
+        assert_eq!(layout.plot, (10.0, 20.0, 280.0, 180.0));
+        assert_eq!(layout.y_axis, (290.0, 20.0, 120.0, 180.0));
     }
 
     #[test]
