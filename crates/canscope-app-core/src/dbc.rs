@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use crate::ChartSignalRef;
 use canscope_core::CanFrame;
-use canscope_dbc::{Dbc, DbcError, DecodedSignal, parse_dbc};
+use canscope_dbc::{Dbc, DbcError, DbcMessage, DecodedSignal, parse_dbc};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -255,6 +255,12 @@ impl DbcRegistry {
 
     pub fn merged_dbcs(&self) -> HashMap<u8, Dbc> {
         self.merged.clone()
+    }
+
+    pub fn resource_messages(&self, path: impl AsRef<Path>) -> Option<&[DbcMessage]> {
+        self.resources_by_path
+            .get(&canonical_or_original(path.as_ref()))
+            .map(|dbc| dbc.messages.as_slice())
     }
 
     pub fn chart_signals(&self, bus_id: u8) -> Vec<ChartSignalRef> {
@@ -637,6 +643,24 @@ mod tests {
         assert!(registry.bound_signal_groups(0).is_empty());
         fs::remove_file(bound_path).ok();
         fs::remove_file(unbound_path).ok();
+    }
+
+    #[test]
+    fn resource_messages_are_available_without_channel_binding() {
+        let path = temp_dbc(
+            "resource_messages",
+            "BO_ 256 Engine: 1 ECU\n SG_ Speed : 0|8@1+ (1,0) [0|255] \"km/h\" ECU\n",
+        );
+        let mut registry = DbcRegistry::default();
+        registry.import(&path).unwrap();
+
+        let messages = registry.resource_messages(&path).unwrap();
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].name, "Engine");
+        assert_eq!(messages[0].signals[0].name, "Speed");
+        assert!(registry.bound_signal_groups(0).is_empty());
+
+        fs::remove_file(path).ok();
     }
 
     #[test]
