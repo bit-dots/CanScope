@@ -261,7 +261,7 @@ impl AppState {
                 Event::SidebarChanged
             }
             Command::SetSidebarWidth(width) => {
-                self.ui.sidebar_width = width.clamp(180.0, 400.0);
+                self.ui.sidebar_width = width.clamp(240.0, 400.0);
                 self.revision = self.revision.saturating_add(1);
                 Event::SidebarChanged
             }
@@ -776,7 +776,7 @@ mod tests {
     fn sidebar_width_is_clamped() {
         let mut state = AppState::default();
         state.apply(Command::SetSidebarWidth(100.0));
-        assert_eq!(state.ui.sidebar_width, 180.0);
+        assert_eq!(state.ui.sidebar_width, 240.0);
         state.apply(Command::SetSidebarWidth(500.0));
         assert_eq!(state.ui.sidebar_width, 400.0);
     }
