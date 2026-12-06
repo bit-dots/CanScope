@@ -11,6 +11,7 @@ use egui::Ui;
 use egui_lucide::Lucide;
 
 const SIGNAL_SUMMARY_REFRESH_SECONDS: f64 = 0.1;
+const ADD_SIGNAL_DIALOG_WINDOW_ID: &str = "add-signal-dialog-v2";
 
 #[derive(Default)]
 pub struct SidebarState {
@@ -411,7 +412,11 @@ fn render_add_signal_dialog(
         .collect();
     let mut is_open = dialog.add_signal_dialog;
     let mut close_dialog = false;
-    let window_id = root.scope_id().with("add-signal-dialog");
+    let window_id = root.scope_id().with(ADD_SIGNAL_DIALOG_WINDOW_ID);
+    let available_size =
+        (root.ctx().content_rect().size() - egui::Vec2::splat(16.0)).max(egui::Vec2::ZERO);
+    let min_size = egui::vec2(560.0, 360.0).min(available_size);
+    let default_size = egui::vec2(720.0, 520.0).min(available_size);
     let modal_response = egui::Modal::new(window_id.with("modal"))
         .backdrop_color(crate::theme::OVERLAY_BG)
         .show(root.ctx(), |_modal_ui| {
@@ -423,8 +428,9 @@ fn render_add_signal_dialog(
                 .collapsible(false)
                 .open(&mut is_open)
                 .resizable(true)
-                .default_size([720.0, 520.0])
-                .min_size([560.0, 360.0])
+                .default_size(default_size)
+                .min_size(min_size)
+                .max_size(available_size)
                 .frame(
                     egui::Frame::new()
                         .fill(BG_SECONDARY)
@@ -842,8 +848,9 @@ fn signal_picker_tree_row(
 
 fn render_signal_search(ui: &mut Ui, search: &mut String) {
     ui.add_space(10.0);
-    let width = ui.available_width();
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 30.0), egui::Sense::hover());
+    let (row_rect, _) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 30.0), egui::Sense::hover());
+    let rect = row_rect.shrink2(egui::vec2(12.0, 0.0));
     ui.painter()
         .rect_filled(rect, egui::CornerRadius::same(4), crate::theme::BG_PRIMARY);
     ui.painter().rect_stroke(
@@ -1354,7 +1361,7 @@ mod tests {
             .allow_missing_glyphs()
             .with_accessibility_check(false)
             .build_ui(|ui| {
-                let window_id = ui.scope_id().with("add-signal-dialog");
+                let window_id = ui.scope_id().with(ADD_SIGNAL_DIALOG_WINDOW_ID);
                 render_add_signal_dialog(
                     ui,
                     &mut state_for_ui.borrow_mut(),
