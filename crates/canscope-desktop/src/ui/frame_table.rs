@@ -1214,6 +1214,12 @@ pub fn render(
                                 settings,
                                 !session.dbc_resources().is_empty(),
                             );
+                            let disclosure_column = columns
+                                .iter()
+                                .copied()
+                                .find(|column| *column == FrameColumn::Time)
+                                .or_else(|| columns.first().copied())
+                                .unwrap_or(FrameColumn::Time);
                             let widths =
                                 effective_column_widths(settings, &columns, ui.available_width());
                             let total_width =
@@ -1263,8 +1269,6 @@ pub fn render(
                                                 {
                                                     render_signal_subrow(
                                                         ui,
-                                                        columns.as_slice(),
-                                                        widths.as_slice(),
                                                         total_width,
                                                         signal,
                                                     );
@@ -1403,6 +1407,7 @@ pub fn render(
                                             state.scroll_to_index = None;
                                         }
                                         let mut mark_clicked = false;
+                                        let mut expand_clicked = false;
                                         ui.horizontal(|ui| {
                                             ui.spacing_mut().item_spacing.x = 0.0;
                                             let marked = state.marked_indices.contains(&index);
@@ -1498,6 +1503,36 @@ pub fn render(
                                                         animate_highlight,
                                                         now,
                                                     );
+                                                } else if *column == disclosure_column {
+                                                    let expanded =
+                                                        state.expanded_rows.contains_key(&index);
+                                                    expand_clicked = render_disclosure_cell(
+                                                        ui,
+                                                        width,
+                                                        text,
+                                                        row.message_name.is_some(),
+                                                        expanded,
+                                                    );
+                                                    if expand_clicked {
+                                                        if expanded {
+                                                            state.expanded_rows.remove(&index);
+                                                        } else if let Err(error) =
+                                                            toggle_expanded_signals(
+                                                                state,
+                                                                session,
+                                                                index,
+                                                                sequence.unwrap_or(
+                                                                    row.frame.timestamp.to_bits(),
+                                                                ),
+                                                                &row,
+                                                            )
+                                                        {
+                                                            tracing::warn!(
+                                                                error = %error,
+                                                                "failed to expand decoded frame signals"
+                                                            );
+                                                        }
+                                                    }
                                                 } else if *column == FrameColumn::Signals {
                                                     let decoded = decode_cached(
                                                         state,
@@ -1553,6 +1588,7 @@ pub fn render(
                                                                 .expanded_rows
                                                                 .insert(index, signals);
                                                         }
+                                                        expand_clicked = true;
                                                     }
                                                 } else {
                                                     match column {
@@ -1614,7 +1650,7 @@ pub fn render(
                                                 }
                                             }
                                         });
-                                        if response.clicked() && !mark_clicked {
+                                        if response.clicked() && !mark_clicked && !expand_clicked {
                                             select_row(
                                                 state,
                                                 index,
@@ -1859,41 +1895,105 @@ fn flattened_row(
     flat_index.checked_sub(inserted).map(FlattenedRow::Frame)
 }
 
-fn render_signal_subrow(
-    ui: &mut Ui,
-    columns: &[FrameColumn],
-    widths: &[f32],
-    total_width: f32,
-    signal: &canscope_app_core::DecodedSignal,
-) {
+fn render_signal_subrow(ui: &mut Ui, total_width: f32, signal: &canscope_app_core::DecodedSignal) {
     let row_rect = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(total_width, ROW_HEIGHT));
     ui.painter()
         .rect_filled(row_rect, 0.0, ui.visuals().widgets.noninteractive.bg_fill);
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 0.0;
-        ui.allocate_exact_size(Vec2::new(UTILITY_COLUMN_WIDTH, ROW_HEIGHT), Sense::hover());
-        for column in columns {
-            let width = widths[column_index(*column)];
-            let text = if *column == FrameColumn::Signals {
-                format!(
-                    "  ↳ {} = {:.6} {}",
-                    signal.name, signal.physical_value, signal.unit
-                )
-            } else {
-                String::new()
-            };
-            ui.allocate_ui_with_layout(
-                egui::vec2(width, ROW_HEIGHT),
-                egui::Layout::left_to_right(egui::Align::Center),
-                |ui| {
-                    ui.add_sized(
-                        egui::vec2(width, ROW_HEIGHT),
-                        egui::Label::new(text).truncate(),
-                    );
-                },
+    ui.allocate_ui_with_layout(
+        Vec2::new(total_width, ROW_HEIGHT),
+        Layout::left_to_right(Align::Center),
+        |row_ui| {
+            row_ui.add_space(UTILITY_COLUMN_WIDTH + 22.0);
+            row_ui.label(
+                egui::RichText::new(&signal.name)
+                    .font(sans_font(11.0, 400))
+                    .color(crate::theme::TEXT_PRIMARY),
             );
-        }
-    });
+            row_ui.label(
+                egui::RichText::new("=")
+                    .font(mono_font(10.5, 400))
+                    .color(crate::theme::TEXT_MUTED),
+            );
+            row_ui.label(
+                egui::RichText::new(format!("{:.6}", signal.physical_value))
+                    .font(mono_font(10.5, 400))
+                    .color(ACCENT),
+            );
+            if !signal.unit.is_empty() {
+                row_ui.label(
+                    egui::RichText::new(&signal.unit)
+                        .font(sans_font(11.0, 400))
+                        .color(TEXT_SECONDARY),
+                );
+            }
+            if let Some(label) = signal.label.as_deref() {
+                row_ui.label(
+                    egui::RichText::new(format!("({label})"))
+                        .font(sans_font(11.0, 400))
+                        .color(TEXT_SECONDARY),
+                );
+            }
+            if let Some(comment) = signal.comment.as_deref() {
+                row_ui.label(
+                    egui::RichText::new(format!("· {comment}"))
+                        .font(sans_font(11.0, 400))
+                        .color(crate::theme::TEXT_MUTED),
+                );
+            }
+        },
+    );
+}
+
+fn render_disclosure_cell(
+    ui: &mut Ui,
+    width: f32,
+    text: String,
+    can_expand: bool,
+    expanded: bool,
+) -> bool {
+    let mut clicked = false;
+    ui.allocate_ui_with_layout(
+        Vec2::new(width, ROW_HEIGHT),
+        Layout::left_to_right(Align::Center),
+        |cell_ui| {
+            if can_expand {
+                let icon = if expanded {
+                    Lucide::ChevronDown
+                } else {
+                    Lucide::ChevronRight
+                };
+                let button = egui::Button::image(
+                    crate::ui::components::icon_with_color(icon, 12.0, TEXT_SECONDARY).image(),
+                )
+                .frame(false)
+                .min_size(Vec2::ZERO);
+                let label = if expanded {
+                    "收起信号"
+                } else {
+                    "展开信号"
+                };
+                let response = cell_ui
+                    .add_sized(Vec2::new(16.0, ROW_HEIGHT), button)
+                    .on_hover_text(label);
+                response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+                clicked = response.clicked();
+            } else {
+                cell_ui.allocate_exact_size(Vec2::new(16.0, ROW_HEIGHT), Sense::hover());
+            }
+            cell_ui.add_space(2.0);
+            cell_ui.add_sized(
+                Vec2::new((width - 28.0).max(0.0), ROW_HEIGHT),
+                egui::Label::new(
+                    egui::RichText::new(text)
+                        .font(mono_font(11.0, 400))
+                        .color(crate::theme::TEXT_PRIMARY),
+                )
+                .truncate()
+                .selectable(false),
+            );
+        },
+    );
+    clicked
 }
 
 fn column_index(column: FrameColumn) -> usize {
@@ -2466,6 +2566,25 @@ fn decode_cached(
             Err(message)
         }
     }
+}
+
+fn toggle_expanded_signals(
+    state: &mut FrameTableState,
+    session: &SessionRuntime,
+    index: usize,
+    sequence: u64,
+    row: &FrameRow,
+) -> Result<(), String> {
+    if state.expanded_rows.contains_key(&index) {
+        state.expanded_rows.remove(&index);
+        return Ok(());
+    }
+
+    let signals = decode_cached(state, session, sequence, row)?;
+    if !signals.is_empty() {
+        state.expanded_rows.insert(index, signals);
+    }
+    Ok(())
 }
 
 fn select_row(state: &mut FrameTableState, index: usize, modifiers: egui::Modifiers, total: u64) {
@@ -3544,6 +3663,60 @@ mod tests {
             Some(FlattenedRow::Frame(4))
         ));
         assert_eq!(flattened_index(4, &expanded), 7);
+    }
+
+    #[test]
+    fn time_cell_disclosure_expands_decoded_dbc_signals() {
+        let dbc_path = std::env::temp_dir().join(format!(
+            "canscope_frame_table_expand_ui_{}.dbc",
+            std::process::id()
+        ));
+        std::fs::write(
+            &dbc_path,
+            "BO_ 291 ExampleMessage: 1 ECU\n SG_ Speed : 0|8@1+ (0.5,1) [0|127.5] \"km/h\" ECU\n",
+        )
+        .unwrap();
+
+        let mut session = SessionRuntime::default();
+        session.import_dbc(&dbc_path).unwrap();
+        session.bind_dbc(0, true, vec![dbc_path.clone()]).unwrap();
+        let mut row = frame(1.0, 291);
+        row.frame.dlc = 1;
+        row.frame.data[0] = 42;
+        row.message_name = Some("ExampleMessage".into());
+        let mut log = FrameLog::default();
+        log.append_test_row(row);
+        let state = Rc::new(RefCell::new(FrameTableState::default()));
+        let app_state = Rc::new(RefCell::new(AppState::default()));
+        let state_for_ui = Rc::clone(&state);
+        let app_state_for_ui = Rc::clone(&app_state);
+        let mut harness = Harness::builder()
+            .with_size([900.0, 300.0])
+            .allow_missing_glyphs()
+            .with_accessibility_check(false)
+            .build_ui(|ui| {
+                render(
+                    ui,
+                    &mut state_for_ui.borrow_mut(),
+                    &mut app_state_for_ui.borrow_mut(),
+                    &log,
+                    &session,
+                    0,
+                    None,
+                );
+            });
+
+        harness.get_by_label("展开信号").click();
+        harness.run();
+        assert_eq!(state.borrow().expanded_rows[&0][0].physical_value, 22.0);
+        assert!(state.borrow().selected_indices.is_empty());
+        harness.get_by_label("Speed");
+        harness.get_by_label("22.000000");
+        harness.get_by_label("km/h");
+        harness.get_by_label("收起信号").click();
+        harness.run();
+        assert!(!state.borrow().expanded_rows.contains_key(&0));
+        std::fs::remove_file(dbc_path).unwrap();
     }
 
     #[test]
