@@ -91,6 +91,15 @@ impl Default for LogSettings {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ThemePreference {
+    #[default]
+    Dark,
+    Light,
+    System,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct AppSettings {
@@ -98,6 +107,7 @@ pub struct AppSettings {
     pub chart: crate::ChartViewJson,
     pub cache: CacheSettings,
     pub log: LogSettings,
+    pub theme_preference: ThemePreference,
     pub restore_last_project_on_startup: bool,
 }
 
@@ -206,8 +216,23 @@ mod tests {
             settings.frame.time_format,
             crate::FrameTimeFormat::RelativeToStart
         );
+        assert_eq!(settings.theme_preference, ThemePreference::Dark);
         assert!(!settings.restore_last_project_on_startup);
         assert!(settings.chart.grid_enabled);
+    }
+
+    #[test]
+    fn theme_preference_round_trips_and_defaults_for_legacy_settings() {
+        let legacy = AppSettings::from_json(r#"{"restoreLastProjectOnStartup":true}"#).unwrap();
+        assert_eq!(legacy.theme_preference, ThemePreference::Dark);
+
+        let settings = AppSettings {
+            theme_preference: ThemePreference::System,
+            ..AppSettings::default()
+        };
+        let json = settings.to_json().unwrap();
+        let restored = AppSettings::from_json(&json).unwrap();
+        assert_eq!(restored.theme_preference, ThemePreference::System);
     }
 
     #[test]

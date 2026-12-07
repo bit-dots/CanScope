@@ -47,7 +47,7 @@ pub use session::{
 };
 pub use settings::{
     AppSettings, CacheSettings, FRAME_DATA_COLUMN_MAX_WIDTH, FrameColumn, FrameSettings,
-    LogSettings,
+    LogSettings, ThemePreference,
 };
 pub use source::{AscSource, FrameSource};
 pub use state::{AppState, ProjectInfo, UiState};
