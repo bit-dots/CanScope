@@ -2,7 +2,7 @@ pub mod geometry;
 
 use crate::data::client::ChartDataClient;
 use crate::data::session_runtime::SessionRuntime;
-use crate::theme::{BG_SECONDARY, BG_TERTIARY, BORDER, TEXT_PRIMARY, sans_font};
+use crate::theme::sans_font;
 use crate::ui::components;
 use crate::ui::frame_table::FrameTableState;
 use crate::ui::playback::PlaybackPanelState;
@@ -36,6 +36,7 @@ pub fn render(
     latest: f64,
     target_format: TextureFormat,
 ) -> Vec<Event> {
+    let palette = crate::theme::palette(root.ctx());
     let mut events = Vec::new();
     if !state
         .panels
@@ -166,8 +167,8 @@ pub fn render(
                 ui.set_clip_rect(app_rect_to_egui(workspace_rect));
                 ui.allocate_ui(rect.size(), |ui| {
                     let frame = egui::Frame::new()
-                        .fill(BG_SECONDARY)
-                        .stroke(egui::Stroke::new(1.0, BORDER))
+                        .fill(palette.bg_secondary)
+                        .stroke(egui::Stroke::new(1.0, palette.border))
                         .corner_radius(0.0)
                         .inner_margin(0.0);
                     frame.show(ui, |ui| {
@@ -182,10 +183,11 @@ pub fn render(
                             Sense::click_and_drag(),
                         );
                         ui.spacing_mut().item_spacing.y = item_spacing_y;
-                        ui.painter().rect_filled(title_bar.rect, 0.0, BG_SECONDARY);
+                        ui.painter()
+                            .rect_filled(title_bar.rect, 0.0, palette.bg_secondary);
                         ui.painter().line_segment(
                             [title_bar.rect.left_bottom(), title_bar.rect.right_bottom()],
-                            egui::Stroke::new(1.0, BORDER),
+                            egui::Stroke::new(1.0, palette.border),
                         );
                         let panel_icon = match panel.kind {
                             PanelKind::Chart => Lucide::ChartNoAxesCombined,
@@ -199,14 +201,14 @@ pub fn render(
                                 title_bar.rect.left_center() + egui::vec2(18.0, 0.0),
                                 egui::vec2(16.0, 16.0),
                             ),
-                            components::icon_with_color(panel_icon, 16.0, TEXT_PRIMARY),
+                            components::icon_with_color(panel_icon, 16.0, palette.text_primary),
                         );
                         ui.painter().text(
                             title_bar.rect.left_center() + egui::vec2(34.0, 0.0),
                             Align2::LEFT_CENTER,
                             &title,
                             sans_font(12.0, 600),
-                            TEXT_PRIMARY,
+                            palette.text_primary,
                         );
 
                         let close_id = Id::unique(("close", panel_id.0));
@@ -216,17 +218,18 @@ pub fn render(
                         );
                         let close_response = ui.interact(close_rect, close_id, Sense::click());
                         if close_response.hovered() {
-                            ui.painter().rect_filled(close_rect, 3.0, BG_TERTIARY);
+                            ui.painter()
+                                .rect_filled(close_rect, 3.0, palette.bg_tertiary);
                         }
                         if close_response.has_focus() {
                             ui.painter().rect_stroke(
                                 close_rect.expand(1.0),
                                 3.0,
-                                egui::Stroke::new(2.0, crate::theme::FOCUS_RING),
+                                egui::Stroke::new(2.0, palette.focus_ring),
                                 egui::StrokeKind::Inside,
                             );
                         }
-                        ui.put(close_rect, components::icon(Lucide::X, 16.0));
+                        ui.put(close_rect, components::icon(ui, Lucide::X, 16.0));
                         close_response.widget_info(|| {
                             egui::WidgetInfo::labeled(egui::Role::Button, true, "关闭面板")
                         });
@@ -244,19 +247,21 @@ pub fn render(
                         let maximize_response =
                             ui.interact(maximize_rect, maximize_id, Sense::click());
                         if maximize_response.hovered() {
-                            ui.painter().rect_filled(maximize_rect, 3.0, BG_TERTIARY);
+                            ui.painter()
+                                .rect_filled(maximize_rect, 3.0, palette.bg_tertiary);
                         }
                         if maximize_response.has_focus() {
                             ui.painter().rect_stroke(
                                 maximize_rect.expand(1.0),
                                 3.0,
-                                egui::Stroke::new(2.0, crate::theme::FOCUS_RING),
+                                egui::Stroke::new(2.0, palette.focus_ring),
                                 egui::StrokeKind::Inside,
                             );
                         }
                         ui.put(
                             maximize_rect,
                             components::icon(
+                                ui,
                                 if maximized {
                                     Lucide::Copy
                                 } else {
@@ -286,17 +291,18 @@ pub fn render(
                         let minimize_response =
                             ui.interact(minimize_rect, minimize_id, Sense::click());
                         if minimize_response.hovered() {
-                            ui.painter().rect_filled(minimize_rect, 3.0, BG_TERTIARY);
+                            ui.painter()
+                                .rect_filled(minimize_rect, 3.0, palette.bg_tertiary);
                         }
                         if minimize_response.has_focus() {
                             ui.painter().rect_stroke(
                                 minimize_rect.expand(1.0),
                                 3.0,
-                                egui::Stroke::new(2.0, crate::theme::FOCUS_RING),
+                                egui::Stroke::new(2.0, palette.focus_ring),
                                 egui::StrokeKind::Inside,
                             );
                         }
-                        ui.put(minimize_rect, components::icon(Lucide::Minus, 16.0));
+                        ui.put(minimize_rect, components::icon(ui, Lucide::Minus, 16.0));
                         minimize_response.widget_info(|| {
                             egui::WidgetInfo::labeled(egui::Role::Button, true, "最小化面板")
                         });
