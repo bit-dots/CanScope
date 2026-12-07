@@ -165,7 +165,7 @@ pub fn render(
             .fixed_pos(rect.min)
             .constrain(false)
             .show(root, |ui| {
-                ui.set_clip_rect(app_rect_to_egui(workspace_rect));
+                set_panel_clip(ui, rect, workspace_rect);
                 ui.allocate_ui(rect.size(), |ui| {
                     let frame = egui::Frame::new()
                         .fill(palette.bg_secondary)
@@ -728,6 +728,10 @@ fn app_rect_to_egui(rect: PanelRect) -> egui::Rect {
     )
 }
 
+fn set_panel_clip(ui: &mut Ui, panel: egui::Rect, workspace: PanelRect) {
+    ui.set_clip_rect(panel.intersect(app_rect_to_egui(workspace)));
+}
+
 fn paint_workspace_background(root: &Ui, workspace: PanelRect, palette: &crate::theme::Palette) {
     root.painter()
         .rect_filled(app_rect_to_egui(workspace), 0.0, palette.bg_primary);
@@ -934,6 +938,29 @@ mod tests {
             egui::Shape::Rect(rect)
                 if rect.fill == crate::theme::palette(&context).bg_primary
         )));
+    }
+
+    #[test]
+    fn panel_drawing_is_clipped_to_its_bounds_and_workspace() {
+        let context = egui::Context::default();
+        let workspace = PanelRect::new(0.0, 0.0, 800.0, 600.0);
+        let panel = egui::Rect::from_min_size(egui::pos2(700.0, 500.0), egui::vec2(300.0, 200.0));
+        let oversized_draw = egui::Rect::from_min_size(panel.min, egui::vec2(500.0, 300.0));
+        let mut output = context.run_ui(egui::RawInput::default(), |ui| {
+            set_panel_clip(ui, panel, workspace);
+            ui.painter()
+                .rect_filled(oversized_draw, 0.0, egui::Color32::RED);
+        });
+        output.textures_delta.clear();
+
+        let draw_clip = output.shapes.iter().find_map(|shape| match &shape.shape {
+            egui::Shape::Rect(rect) if rect.fill == egui::Color32::RED => Some(shape.clip_rect),
+            _ => None,
+        });
+        assert_eq!(
+            draw_clip,
+            Some(panel.intersect(app_rect_to_egui(workspace)))
+        );
     }
 
     #[test]
