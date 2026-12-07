@@ -600,9 +600,13 @@ pub(crate) fn render_toolbar(
                     )
                     .clicked()
                     {
+                        let span_secs = match view.x {
+                            canscope_app_core::XView::FollowLatest { span_secs, .. } => span_secs,
+                            canscope_app_core::XView::Manual { lo, hi } => hi - lo,
+                        };
                         state.apply(Command::SetFollowLatest {
                             panel: panel_id,
-                            span_secs: 60.0,
+                            span_secs,
                         });
                     }
 
@@ -2686,7 +2690,7 @@ mod tests {
     }
 
     #[test]
-    fn follow_button_clears_pause_and_resets_range() {
+    fn follow_button_clears_pause_and_preserves_manual_span() {
         let (mut state, panel_id) = chart_state();
         state.chart.as_mut().unwrap().view.paused = true;
         state.chart.as_mut().unwrap().view.x = XView::Manual { lo: 30.0, hi: 60.0 };
@@ -2703,9 +2707,17 @@ mod tests {
         assert_eq!(
             state.chart.as_ref().unwrap().view.x,
             XView::FollowLatest {
-                span_secs: 60.0,
+                span_secs: 30.0,
                 padding_secs: 0.0,
             }
+        );
+        assert_eq!(
+            state.chart.as_ref().unwrap().view.x_range(120.0),
+            (90.0, 120.0)
+        );
+        assert_eq!(
+            state.chart.as_ref().unwrap().view.x_range(125.0),
+            (95.0, 125.0)
         );
     }
 
