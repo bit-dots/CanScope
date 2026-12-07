@@ -152,13 +152,13 @@ impl CanScopeApp {
         startup_files: StartupFiles,
         runtime_log_filter: RuntimeLogFilter,
     ) -> Self {
-        theme::apply_theme(&cc.egui_ctx);
         cc.egui_ctx.set_fonts(fonts::load_font_definitions());
         egui_extras::install_image_loaders(&cc.egui_ctx);
         let mut state = AppState::default();
         if let Some(settings) = config::load_settings() {
             state.settings = settings;
         }
+        theme::apply_theme(&cc.egui_ctx, state.settings.theme_preference);
         runtime_log_filter.update(&state.settings.log);
         if let Some(layout) = config::load_layout() {
             state.ui = layout.sidebar;
@@ -1034,6 +1034,7 @@ impl CanScopeApp {
             Ok(()) => {
                 self.session.configure_cache(&settings.cache);
                 self.runtime_log_filter.update(&settings.log);
+                theme::apply_theme(&self.egui_ctx, settings.theme_preference);
                 self.state.settings = settings;
                 self.settings_draft = None;
             }
@@ -1621,6 +1622,7 @@ fn show_unsaved_close_dialog(
     ctx: &egui::Context,
     project_name: &str,
 ) -> Option<ProjectSwitchDecision> {
+    let palette = crate::theme::palette(ctx);
     if ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
         return Some(ProjectSwitchDecision::Cancel);
     }
@@ -1633,8 +1635,8 @@ fn show_unsaved_close_dialog(
     .backdrop_color(egui::Color32::from_black_alpha(51))
     .frame(
         egui::Frame::new()
-            .fill(theme::BG_SECONDARY)
-            .stroke(egui::Stroke::new(1.0, theme::BORDER))
+            .fill(palette.bg_secondary)
+            .stroke(egui::Stroke::new(1.0, palette.border))
             .corner_radius(egui::CornerRadius::same(6))
             .inner_margin(egui::Margin::same(0)),
     )
@@ -1673,21 +1675,21 @@ fn show_unsaved_close_dialog(
                             decision = Some(ProjectSwitchDecision::Cancel);
                         }
                         let error_fill = egui::Color32::from_rgba_unmultiplied(
-                            theme::ERROR.r(),
-                            theme::ERROR.g(),
-                            theme::ERROR.b(),
+                            palette.error.r(),
+                            palette.error.g(),
+                            palette.error.b(),
                             51,
                         );
                         let error_hover_fill = egui::Color32::from_rgba_unmultiplied(
-                            theme::ERROR.r(),
-                            theme::ERROR.g(),
-                            theme::ERROR.b(),
+                            palette.error.r(),
+                            palette.error.g(),
+                            palette.error.b(),
                             82,
                         );
                         if unsaved_close_action_button(
                             ui,
                             "放弃",
-                            theme::ERROR,
+                            palette.error,
                             error_fill,
                             error_hover_fill,
                         )
@@ -1698,9 +1700,9 @@ fn show_unsaved_close_dialog(
                         if unsaved_close_action_button(
                             ui,
                             "保存并关闭",
-                            theme::ACCENT_FOREGROUND,
-                            theme::ACCENT,
-                            theme::ACCENT_HOVER,
+                            palette.accent_foreground,
+                            palette.accent,
+                            palette.accent_hover,
                         )
                         .clicked()
                         {
