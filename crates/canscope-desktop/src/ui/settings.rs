@@ -1,11 +1,9 @@
-use canscope_app_core::{AppSettings, FrameColumn, FrameTimeFormat};
+use canscope_app_core::{AppSettings, FrameColumn, FrameTimeFormat, ThemePreference};
 use egui::{Align, Id, Layout, Ui};
 use egui_lucide::Lucide;
 
 use crate::{
-    theme::{
-        BG_PRIMARY, BG_SECONDARY, BG_TERTIARY, BORDER, TEXT_PRIMARY, TEXT_SECONDARY, sans_font,
-    },
+    theme::sans_font,
     ui::components::{self, ButtonVariant},
 };
 
@@ -23,9 +21,11 @@ enum SettingsSection {
     Cache,
     Logs,
     Startup,
+    Appearance,
 }
 
 pub fn render(root: &mut Ui, draft: &mut Option<AppSettings>) -> Option<SettingsAction> {
+    let palette = crate::theme::palette(root.ctx());
     let settings = draft.as_mut()?;
     let mut action = None;
     let ctx = root.ctx().clone();
@@ -39,11 +39,11 @@ pub fn render(root: &mut Ui, draft: &mut Option<AppSettings>) -> Option<Settings
         .unwrap_or_default();
     let mut close = false;
     let response = egui::Modal::new(Id::unique("application-settings-modal"))
-        .backdrop_color(crate::theme::OVERLAY_BG)
+        .backdrop_color(palette.overlay_bg)
         .frame(
             egui::Frame::new()
-                .fill(BG_PRIMARY)
-                .stroke(egui::Stroke::new(1.0, BORDER))
+                .fill(palette.bg_primary)
+                .stroke(egui::Stroke::new(1.0, palette.border))
                 .corner_radius(egui::CornerRadius::same(8))
                 .inner_margin(egui::Margin::same(0)),
         )
@@ -55,24 +55,28 @@ pub fn render(root: &mut Ui, draft: &mut Option<AppSettings>) -> Option<Settings
             let height = ui.available_height();
 
             let (header, _) = ui.allocate_exact_size(egui::vec2(width, 38.0), egui::Sense::hover());
-            ui.painter().rect_filled(header, 0.0, BG_SECONDARY);
+            ui.painter().rect_filled(header, 0.0, palette.bg_secondary);
             ui.painter().line_segment(
                 [header.left_bottom(), header.right_bottom()],
-                egui::Stroke::new(1.0, BORDER),
+                egui::Stroke::new(1.0, palette.border),
             );
             ui.put(
                 egui::Rect::from_min_size(
                     header.left_center() + egui::vec2(16.0, -9.0),
                     egui::vec2(18.0, 18.0),
                 ),
-                components::icon_with_color(Lucide::SlidersHorizontal, 16.0, TEXT_SECONDARY),
+                components::icon_with_color(
+                    Lucide::SlidersHorizontal,
+                    16.0,
+                    palette.text_secondary,
+                ),
             );
             ui.painter().text(
                 header.left_center() + egui::vec2(42.0, 0.0),
                 egui::Align2::LEFT_CENTER,
                 "设置",
                 sans_font(13.0, 600),
-                TEXT_PRIMARY,
+                palette.text_primary,
             );
             let close_rect = egui::Rect::from_center_size(
                 egui::pos2(header.right() - 24.0, header.center().y),
@@ -84,12 +88,15 @@ pub fn render(root: &mut Ui, draft: &mut Option<AppSettings>) -> Option<Settings
                 egui::Sense::click(),
             );
             if close_response.hovered() {
-                ui.painter()
-                    .rect_filled(close_rect, egui::CornerRadius::same(4), BG_TERTIARY);
+                ui.painter().rect_filled(
+                    close_rect,
+                    egui::CornerRadius::same(4),
+                    palette.bg_tertiary,
+                );
             }
             ui.put(
                 close_rect.shrink(6.0),
-                components::icon_with_color(Lucide::X, 14.0, TEXT_SECONDARY),
+                components::icon_with_color(Lucide::X, 14.0, palette.text_secondary),
             );
             close_response
                 .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "关闭设置"));
@@ -108,7 +115,8 @@ pub fn render(root: &mut Ui, draft: &mut Option<AppSettings>) -> Option<Settings
                     |nav| {
                         nav.set_min_size(egui::vec2(nav_width, body_height));
                         nav.set_max_size(egui::vec2(nav_width, body_height));
-                        nav.painter().rect_filled(nav.max_rect(), 0.0, BG_SECONDARY);
+                        nav.painter()
+                            .rect_filled(nav.max_rect(), 0.0, palette.bg_secondary);
                         nav.add_space(12.0);
                         render_settings_nav_group(
                             nav,
@@ -134,6 +142,7 @@ pub fn render(root: &mut Ui, draft: &mut Option<AppSettings>) -> Option<Settings
                             &[
                                 (SettingsSection::Logs, "日志"),
                                 (SettingsSection::Startup, "启动"),
+                                (SettingsSection::Appearance, "外观"),
                             ],
                             &mut selected,
                         );
@@ -210,6 +219,7 @@ fn render_settings_nav_group(
     sections: &[(SettingsSection, &str)],
     selected: &mut SettingsSection,
 ) {
+    let palette = crate::theme::palette(ui.ctx());
     let id = Id::unique("application-settings-nav").with(id_salt);
     let expanded = ui
         .ctx()
@@ -220,7 +230,7 @@ fn render_settings_nav_group(
     let response = ui.interact(row_rect, id.with("header"), egui::Sense::click());
     if response.hovered() {
         ui.painter()
-            .rect_filled(row_rect, egui::CornerRadius::same(4), BG_TERTIARY);
+            .rect_filled(row_rect, egui::CornerRadius::same(4), palette.bg_tertiary);
     }
     ui.put(
         egui::Rect::from_center_size(
@@ -234,7 +244,7 @@ fn render_settings_nav_group(
                 Lucide::ChevronRight
             },
             12.0,
-            TEXT_SECONDARY,
+            palette.text_secondary,
         ),
     );
     ui.painter().text(
@@ -242,7 +252,7 @@ fn render_settings_nav_group(
         egui::Align2::LEFT_CENTER,
         label,
         sans_font(11.0, 600),
-        TEXT_SECONDARY,
+        palette.text_secondary,
     );
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
     ui.advance_cursor_after_rect(row_rect);
@@ -266,12 +276,12 @@ fn render_settings_nav_group(
         let response = ui.interact(item_rect, id.with(*item_label), egui::Sense::click());
         if is_selected {
             ui.painter()
-                .rect_filled(item_rect, egui::CornerRadius::same(4), BG_TERTIARY);
+                .rect_filled(item_rect, egui::CornerRadius::same(4), palette.bg_tertiary);
         } else if response.hovered() {
             ui.painter().rect_filled(
                 item_rect,
                 egui::CornerRadius::same(4),
-                BG_TERTIARY.gamma_multiply(0.55),
+                palette.bg_tertiary.gamma_multiply(0.55),
             );
         }
         ui.painter().text(
@@ -280,9 +290,9 @@ fn render_settings_nav_group(
             *item_label,
             sans_font(11.0, if is_selected { 600 } else { 400 }),
             if is_selected {
-                TEXT_PRIMARY
+                palette.text_primary
             } else {
-                TEXT_SECONDARY
+                palette.text_secondary
             },
         );
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, *item_label));
@@ -302,24 +312,27 @@ fn render_settings_section(ui: &mut Ui, settings: &mut AppSettings, section: Set
         SettingsSection::Cache => render_cache_settings(ui, settings),
         SettingsSection::Logs => render_log_settings(ui, settings),
         SettingsSection::Startup => render_startup_settings(ui, settings),
+        SettingsSection::Appearance => render_appearance_settings(ui, settings),
     }
 }
 
 fn settings_heading(ui: &mut Ui, title: &str) {
+    let palette = crate::theme::palette(ui.ctx());
     ui.label(
         egui::RichText::new(title)
             .font(sans_font(22.0, 600))
-            .color(TEXT_PRIMARY),
+            .color(palette.text_primary),
     );
     ui.add_space(10.0);
 }
 
 fn settings_subheading(ui: &mut Ui, title: &str) {
+    let palette = crate::theme::palette(ui.ctx());
     ui.add_space(12.0);
     ui.label(
         egui::RichText::new(title)
             .font(sans_font(12.0, 600))
-            .color(TEXT_PRIMARY),
+            .color(palette.text_primary),
     );
     ui.separator();
 }
@@ -398,11 +411,12 @@ fn render_frame_settings(ui: &mut Ui, settings: &mut AppSettings) {
 }
 
 fn render_chart_settings(ui: &mut Ui, settings: &mut AppSettings) {
+    let palette = crate::theme::palette(ui.ctx());
     settings_heading(ui, "图表");
     ui.label(
         egui::RichText::new("这些默认值会应用于新工程，也可在图表工具栏中单独调整。")
             .font(sans_font(11.0, 400))
-            .color(TEXT_SECONDARY),
+            .color(palette.text_secondary),
     );
     settings_subheading(ui, "显示");
     ui.horizontal(|ui| {
@@ -443,11 +457,12 @@ fn render_chart_settings(ui: &mut Ui, settings: &mut AppSettings) {
 }
 
 fn render_cache_settings(ui: &mut Ui, settings: &mut AppSettings) {
+    let palette = crate::theme::palette(ui.ctx());
     settings_heading(ui, "数据缓存");
     ui.label(
         egui::RichText::new("配置报文和曲线数据的内存缓存行为。")
             .font(sans_font(11.0, 400))
-            .color(TEXT_SECONDARY),
+            .color(palette.text_secondary),
     );
     settings_subheading(ui, "内存使用");
     let mut custom_limit = settings.cache.memory_limit_mb.is_some();
@@ -460,7 +475,7 @@ fn render_cache_settings(ui: &mut Ui, settings: &mut AppSettings) {
         ui.label(
             egui::RichText::new("自动（按系统可用内存预算）")
                 .font(sans_font(11.0, 400))
-                .color(TEXT_SECONDARY),
+                .color(palette.text_secondary),
         );
     }
     settings_subheading(ui, "达到上限时");
@@ -478,11 +493,12 @@ fn render_cache_settings(ui: &mut Ui, settings: &mut AppSettings) {
 }
 
 fn render_log_settings(ui: &mut Ui, settings: &mut AppSettings) {
+    let palette = crate::theme::palette(ui.ctx());
     settings_heading(ui, "日志");
     ui.label(
         egui::RichText::new("应用后，等级选择会即时过滤全局 tracing 输出；文件输出尚未接入。")
             .font(sans_font(11.0, 400))
-            .color(TEXT_SECONDARY),
+            .color(palette.text_secondary),
     );
     settings_subheading(ui, "日志显示");
     ui.add(
@@ -541,6 +557,32 @@ fn render_startup_settings(ui: &mut Ui, settings: &mut AppSettings) {
     ui.checkbox(
         &mut settings.restore_last_project_on_startup,
         "启动时恢复上次工程",
+    );
+}
+
+fn render_appearance_settings(ui: &mut Ui, settings: &mut AppSettings) {
+    let palette = crate::theme::palette(ui.ctx());
+    settings_heading(ui, "外观");
+    settings_subheading(ui, "主题模式");
+    ui.radio_value(
+        &mut settings.theme_preference,
+        ThemePreference::Dark,
+        "深色",
+    );
+    ui.radio_value(
+        &mut settings.theme_preference,
+        ThemePreference::Light,
+        "浅色",
+    );
+    ui.radio_value(
+        &mut settings.theme_preference,
+        ThemePreference::System,
+        "跟随系统",
+    );
+    ui.label(
+        egui::RichText::new("应用后立即生效；跟随系统时，会随系统外观变化自动切换。")
+            .font(sans_font(11.0, 400))
+            .color(palette.text_secondary),
     );
 }
 
@@ -710,6 +752,7 @@ mod tests {
         harness.get_by_label("帧表");
         harness.get_by_label("数据缓存");
         harness.get_by_label("日志");
+        harness.get_by_role_and_label(egui::Role::Button, "外观");
         harness
             .get_by_role_and_label(egui::Role::Button, "恢复默认")
             .click();
@@ -720,5 +763,37 @@ mod tests {
         drop(harness);
 
         assert_eq!(applied.borrow().as_ref(), Some(&AppSettings::default()));
+    }
+
+    #[test]
+    fn appearance_settings_apply_system_theme_preference() {
+        let mut draft = Some(AppSettings::default());
+        let applied = std::cell::RefCell::new(None);
+        let mut harness = Harness::builder()
+            .allow_missing_glyphs()
+            .with_accessibility_check(false)
+            .build_ui(|ui| {
+                if let Some(SettingsAction::Apply(settings)) = render(ui, &mut draft) {
+                    applied.replace(Some(settings));
+                }
+            });
+
+        harness
+            .get_by_role_and_label(egui::Role::Button, "外观")
+            .click();
+        harness.run();
+        harness.get_by_label("跟随系统").click();
+        harness.run();
+        harness.get_by_label("应用设置").click();
+        harness.run();
+        drop(harness);
+
+        assert_eq!(
+            applied
+                .borrow()
+                .as_ref()
+                .map(|settings| settings.theme_preference),
+            Some(ThemePreference::System)
+        );
     }
 }
