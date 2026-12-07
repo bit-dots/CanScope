@@ -9,7 +9,7 @@ use crate::theme::{BG_PRIMARY, BORDER, TEXT_MUTED, mono_font};
 
 pub const Y_AXIS_WIDTH: f32 = 56.0;
 pub const LANE_GAP: f32 = 6.0;
-pub const MIN_LANE_HEIGHT: f32 = 48.0;
+pub const MIN_LANE_HEIGHT: f32 = 80.0;
 const X_AXIS_MIN_LABEL_SPACE: f32 = 70.0;
 const X_AXIS_TICK_INCREMENTS: &[f64] = &[
     0.001,
@@ -609,12 +609,26 @@ mod tests {
     #[test]
     fn split_lanes_fill_viewport_when_minimum_height_fits() {
         let visible = keys(2);
-        let layout = compute_lanes((0.0, 10.0, 400.0, 160.0), &visible, LaneMode::Split, 0.0);
+        let layout = compute_lanes((0.0, 10.0, 400.0, 200.0), &visible, LaneMode::Split, 0.0);
 
         assert_eq!(layout.lanes.len(), 2);
         assert_eq!(layout.max_scroll, 0.0);
-        assert_eq!(layout.lanes[0].h, 77.0);
-        assert_eq!(layout.lanes[1].y, layout.lanes[0].y + 77.0 + LANE_GAP);
+        assert_eq!(layout.lanes[0].h, 97.0);
+        assert_eq!(layout.lanes[1].y, layout.lanes[0].y + 97.0 + LANE_GAP);
+    }
+
+    #[test]
+    fn split_lanes_keep_minimum_height_and_scroll_when_viewport_is_too_short() {
+        let visible = keys(2);
+        let layout = compute_lanes((0.0, 10.0, 400.0, 160.0), &visible, LaneMode::Split, 0.0);
+
+        assert_eq!(layout.lanes.len(), 2);
+        assert_eq!(layout.lanes[0].h, MIN_LANE_HEIGHT);
+        assert_eq!(
+            layout.lanes[1].y,
+            layout.lanes[0].y + MIN_LANE_HEIGHT + LANE_GAP
+        );
+        assert_eq!(layout.max_scroll, 6.0);
     }
 
     #[test]
@@ -808,7 +822,7 @@ mod tests {
 
     #[test]
     fn short_lanes_use_fewer_y_ticks() {
-        assert_eq!(y_tick_divisions(MIN_LANE_HEIGHT), 2);
+        assert_eq!(y_tick_divisions(48.0), 2);
         assert_eq!(y_tick_divisions(72.0), 4);
     }
 

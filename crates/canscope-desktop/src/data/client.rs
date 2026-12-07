@@ -828,8 +828,12 @@ mod tests {
                 .collect::<Vec<_>>(),
             query_keys
         );
-        let scrolled_layout =
-            crate::chart::layout::compute_lanes((0.0, 0.0, 456.0, 100.0), &keys, view.lanes, 55.0);
+        let scrolled_layout = crate::chart::layout::compute_lanes(
+            (0.0, 0.0, 456.0, 100.0),
+            &keys,
+            view.lanes,
+            crate::chart::layout::MIN_LANE_HEIGHT + crate::chart::layout::LANE_GAP + 1.0,
+        );
         let scrolled_keys: Vec<_> = scrolled_layout
             .lanes
             .iter()
