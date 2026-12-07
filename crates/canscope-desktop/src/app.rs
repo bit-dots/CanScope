@@ -82,6 +82,8 @@ pub struct CanScopeApp {
     new_project_dialog_receiver: Receiver<Option<PathBuf>>,
     project_save_dialog_sender: Sender<Option<PathBuf>>,
     project_save_dialog_receiver: Receiver<Option<PathBuf>>,
+    runtime_log_export_sender: Sender<Option<Result<PathBuf, String>>>,
+    runtime_log_export_receiver: Receiver<Option<Result<PathBuf, String>>>,
     project_open_dialog_sender: Sender<Result<Option<LoadedProject>, String>>,
     project_open_dialog_receiver: Receiver<Result<Option<LoadedProject>, String>>,
     dbc_import_sender: Sender<(u64, Vec<(PathBuf, Result<Dbc, String>)>)>,
@@ -283,6 +285,7 @@ impl CanScopeApp {
         let (dbc_import_sender, dbc_import_receiver) = std::sync::mpsc::channel();
         let (new_project_dialog_sender, new_project_dialog_receiver) = std::sync::mpsc::channel();
         let (project_save_dialog_sender, project_save_dialog_receiver) = std::sync::mpsc::channel();
+        let (runtime_log_export_sender, runtime_log_export_receiver) = std::sync::mpsc::channel();
         let available_signal_groups = collect_available_signal_groups(&session);
         let available_dbc_network_messages = session.dbc_network_messages();
         let available_signals_revision = session.dbc_revision();
@@ -321,6 +324,8 @@ impl CanScopeApp {
             new_project_dialog_receiver,
             project_save_dialog_sender,
             project_save_dialog_receiver,
+            runtime_log_export_sender,
+            runtime_log_export_receiver,
             project_open_dialog_sender,
             project_open_dialog_receiver,
             dbc_import_sender,
@@ -355,6 +360,7 @@ impl App for CanScopeApp {
         self.poll_dbc_import_results();
         self.poll_dbc_file_dialog_results();
         self.poll_project_save_dialog_result();
+        self.poll_runtime_log_export_result();
         self.poll_project_open_dialog_result();
         self.poll_new_project_dialog_result();
         if let Some(bench) = &self.bench
@@ -714,6 +720,58 @@ impl CanScopeApp {
             }
             ctx.request_repaint();
         });
+    }
+
+    fn open_runtime_log_export_dialog(&self) {
+        let sender = self.runtime_log_export_sender.clone();
+        let ctx = self.egui_ctx.clone();
+        let csv = self.runtime_log_filter.export_csv();
+        std::thread::spawn(move || {
+            let result = rfd::FileDialog::new()
+                .add_filter("CSV 文件", &["csv"])
+                .set_file_name("canscope-runtime-logs.csv")
+                .save_file()
+                .map(|path| {
+                    std::fs::write(&path, csv)
+                        .map(|()| path.clone())
+                        .map_err(|error| format!("{}: {error}", path.display()))
+                });
+            if sender.send(result).is_err() {
+                tracing::debug!("runtime log export result receiver closed");
+            }
+            ctx.request_repaint();
+        });
+    }
+
+    fn poll_runtime_log_export_result(&mut self) {
+        loop {
+            match self.runtime_log_export_receiver.try_recv() {
+                Ok(Some(Ok(path))) => {
+                    tracing::info!(path = %path.display(), "runtime logs exported");
+                    ui::components::toast(
+                        &self.egui_ctx,
+                        egui::Id::unique(egui::IdSalt::new("runtime-log-export-toast")),
+                        ui::components::ToastKind::Success,
+                        &format!("日志已导出：{}", path.display()),
+                    );
+                }
+                Ok(Some(Err(error))) => {
+                    tracing::error!(error, "failed to export runtime logs");
+                    ui::components::toast(
+                        &self.egui_ctx,
+                        egui::Id::unique(egui::IdSalt::new("runtime-log-export-toast")),
+                        ui::components::ToastKind::Error,
+                        &format!("日志导出失败：{error}"),
+                    );
+                }
+                Ok(None) => {}
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    tracing::error!("runtime log export result channel disconnected");
+                    break;
+                }
+            }
+        }
     }
 
     fn poll_project_open_dialog_result(&mut self) {
@@ -1517,6 +1575,7 @@ impl CanScopeApp {
                         .update_project_editor_fields(&self.state.session.project.config);
                 }
                 Event::OpenProjectRequested => self.open_project_file_dialog(),
+                Event::ExportRuntimeLogsRequested => self.open_runtime_log_export_dialog(),
                 Event::SettingsRequested => self.open_settings(),
                 Event::NewProjectRequested => self.request_new_project(),
                 Event::SaveProjectRequested => self.save_project(false),
