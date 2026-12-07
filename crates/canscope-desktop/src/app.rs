@@ -385,13 +385,16 @@ impl App for CanScopeApp {
             self.session.snapshot(),
         )));
         let close_approved = self.allow_dirty_close;
-        if close_approved && root.ctx().input(|input| input.viewport().close_requested()) {
+        let close_requested = root.ctx().input(|input| input.viewport().close_requested());
+        if close_approved && close_requested {
             self.allow_dirty_close = false;
         }
-        if cancel_close_for_dirty_project(
+        if handle_close_request(
             &root.ctx(),
+            close_requested,
             self.state.session.project.dirty,
             close_approved,
+            || persist_ui_layout(&self.state),
         ) {
             self.pending_project_switch = Some(PendingProjectSwitch::Close);
         }
@@ -641,18 +644,22 @@ impl App for CanScopeApp {
         if self.bench.is_some() {
             return;
         }
-        let layout = UiLayout {
-            version: UI_LAYOUT_VERSION,
-            panels: self.state.panels.clone(),
-            sidebar: self.state.ui.clone(),
-            chart: self.state.chart.clone(),
-        };
-        if !config::save_layout(&layout) {
-            tracing::warn!("failed to save UI layout");
-        }
+        persist_ui_layout(&self.state);
         if let Err(error) = config::save_settings(&self.state.settings) {
             tracing::warn!(error = %error, "failed to save application settings");
         }
+    }
+}
+
+fn persist_ui_layout(state: &AppState) {
+    let layout = UiLayout {
+        version: UI_LAYOUT_VERSION,
+        panels: state.panels.clone(),
+        sidebar: state.ui.clone(),
+        chart: state.chart.clone(),
+    };
+    if !config::save_layout(&layout) {
+        tracing::warn!("failed to save UI layout");
     }
 }
 
@@ -1588,6 +1595,20 @@ fn cancel_close_for_dirty_project(
     }
 }
 
+fn handle_close_request(
+    ctx: &egui::Context,
+    close_requested: bool,
+    project_dirty: bool,
+    close_approved: bool,
+    persist_layout: impl FnOnce(),
+) -> bool {
+    let close_cancelled = cancel_close_for_dirty_project(ctx, project_dirty, close_approved);
+    if close_requested && !close_cancelled {
+        persist_layout();
+    }
+    close_cancelled
+}
+
 fn apply_saved_project_snapshot(
     state: &mut AppState,
     snapshot: canscope_app_core::SessionSnapshot,
@@ -1999,9 +2020,10 @@ mod tests {
             .or_default()
             .events = vec![egui::ViewportEvent::Close];
         let mut cancelled = false;
+        let mut layout_saved = false;
 
         let mut output = context.run_ui(input, |_| {
-            cancelled = cancel_close_for_dirty_project(&context, true, false);
+            cancelled = handle_close_request(&context, true, true, false, || layout_saved = true);
         });
         let sent_cancel_close = output
             .viewport_output
@@ -2011,6 +2033,10 @@ mod tests {
             .contains(&egui::ViewportCommand::CancelClose);
         output.textures_delta.clear();
         assert!(cancelled);
+        assert!(
+            !layout_saved,
+            "cancelled close requests must not save the workspace layout"
+        );
         assert!(
             sent_cancel_close,
             "dirty close requests must be cancelled before showing confirmation"
@@ -2027,9 +2053,10 @@ mod tests {
             .or_default()
             .events = vec![egui::ViewportEvent::Close];
         let mut cancelled = true;
+        let mut layout_saved = false;
 
         let mut output = context.run_ui(input, |_| {
-            cancelled = cancel_close_for_dirty_project(&context, true, true);
+            cancelled = handle_close_request(&context, true, true, true, || layout_saved = true);
         });
         let sent_cancel_close = output
             .viewport_output
@@ -2039,10 +2066,32 @@ mod tests {
             .contains(&egui::ViewportCommand::CancelClose);
         output.textures_delta.clear();
         assert!(!cancelled);
+        assert!(layout_saved);
         assert!(
             !sent_cancel_close,
             "an explicitly approved dirty close must not be cancelled"
         );
+    }
+
+    #[test]
+    fn clean_close_persists_workspace_layout_without_confirmation() {
+        let context = egui::Context::default();
+        let mut input = egui::RawInput::default();
+        input
+            .viewports
+            .entry(egui::ViewportId::ROOT)
+            .or_default()
+            .events = vec![egui::ViewportEvent::Close];
+        let mut layout_saved = false;
+
+        let mut output = context.run_ui(input, |_| {
+            let cancelled =
+                handle_close_request(&context, true, false, false, || layout_saved = true);
+            assert!(!cancelled);
+        });
+        output.textures_delta.clear();
+
+        assert!(layout_saved);
     }
 
     #[test]
