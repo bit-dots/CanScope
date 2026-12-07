@@ -97,6 +97,10 @@ pub struct CanScopeApp {
     settings_draft: Option<canscope_app_core::AppSettings>,
     project_error: Option<String>,
     runtime_log_filter: RuntimeLogFilter,
+    statusbar_state: ui::statusbar::State,
+    system_memory: sysinfo::System,
+    system_memory_updated_at: Instant,
+    available_system_memory_bytes: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -279,6 +283,9 @@ impl CanScopeApp {
             (Some(_), error) => (error, true),
             (None, error) => (error, false),
         };
+        let mut system_memory = sysinfo::System::new();
+        system_memory.refresh_memory();
+        let available_system_memory_bytes = Some(system_memory.available_memory());
         let mut app = Self {
             screen,
             state,
@@ -321,6 +328,10 @@ impl CanScopeApp {
             settings_draft: None,
             project_error,
             runtime_log_filter,
+            statusbar_state: ui::statusbar::State::default(),
+            system_memory,
+            system_memory_updated_at: Instant::now(),
+            available_system_memory_bytes,
         };
         app.begin_dbc_import(startup_dbc_paths);
         if let Some(path) = restore_path {
@@ -348,6 +359,14 @@ impl App for CanScopeApp {
             return;
         }
         let frame_started = Instant::now();
+        if self.screen == Screen::Workspace {
+            if self.system_memory_updated_at.elapsed() >= Duration::from_secs(5) {
+                self.system_memory.refresh_memory();
+                self.available_system_memory_bytes = Some(self.system_memory.available_memory());
+                self.system_memory_updated_at = Instant::now();
+            }
+            root.ctx().request_repaint_after(Duration::from_secs(5));
+        }
         match self.session.poll_index_task() {
             Ok(true) => {
                 if let Some(path) = self.startup_traces.pop_front() {
@@ -455,18 +474,21 @@ impl App for CanScopeApp {
                 self.available_dbc_network_messages = self.session.dbc_network_messages();
                 self.available_signals_revision = self.session.dbc_revision();
             }
-            let time_format = self
-                .state
-                .chart
-                .as_ref()
-                .map(|chart| chart.view.time_format)
-                .unwrap_or_default();
+            let chart_cache = self.chart_client.session_info();
+            let cache_usage_bytes = chart_cache
+                .raw_bytes
+                .saturating_add(chart_cache.lod_bytes)
+                .saturating_add(self.session.frame_log().estimated_memory_bytes());
+            let source_loaded = !self.session.playlist_entries().is_empty();
             events.extend(ui::statusbar::render(
                 root,
-                latest,
-                time_format,
-                &self.chart_client,
-                &self.session.playlist_entries(),
+                &mut self.statusbar_state,
+                self.session.snapshot().playback.state,
+                source_loaded,
+                cache_usage_bytes,
+                self.session.cache_limit_bytes(),
+                self.available_system_memory_bytes,
+                &self.runtime_log_filter,
             ));
             events.extend(ui::workspace::render(
                 root,
@@ -766,6 +788,7 @@ impl CanScopeApp {
         self.resource_panel_state = ResourcePanelState::default();
         self.sidebar_state = SidebarState::default();
         self.ribbon_state = ui::ribbon::RibbonState::default();
+        self.statusbar_state = ui::statusbar::State::default();
         self.available_signal_groups.clear();
         self.available_dbc_network_messages.clear();
         self.available_signals_revision = self.session.dbc_revision();
