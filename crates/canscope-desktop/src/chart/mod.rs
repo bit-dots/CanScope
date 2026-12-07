@@ -27,6 +27,23 @@ const LANE_SCROLLBAR_GUTTER: f32 = LANE_SCROLLBAR_WIDTH + LANE_SCROLLBAR_GAP;
 const LANE_TITLE_WIDTH: f32 = 16.0;
 const Y_AXIS_TICK_LABEL_INSET: f32 = 6.0;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum XMeasurementMode {
+    Time,
+    DeltaTime,
+    #[default]
+    Off,
+}
+
+fn x_measurement_mode_id(panel_id: PanelId) -> Id {
+    Id::unique(("chart-x-measurement-mode", panel_id.0))
+}
+
+fn x_measurement_mode(ctx: &egui::Context, panel_id: PanelId) -> XMeasurementMode {
+    ctx.data(|data| data.get_temp(x_measurement_mode_id(panel_id)))
+        .unwrap_or_default()
+}
+
 pub(crate) fn render_plot(
     ui: &mut Ui,
     rect: Rect,
@@ -50,6 +67,7 @@ pub(crate) fn render_plot(
         ui.advance_cursor_after_rect(rect);
         return;
     };
+    let measurement_mode = x_measurement_mode(ui.ctx(), panel_id);
 
     let ordered_visible = match view.lanes {
         LaneMode::Overlay => ordered_visible(&visible, view.primary_signal.as_ref()),
@@ -145,6 +163,7 @@ pub(crate) fn render_plot(
         state,
         client,
         panel_id,
+        mode: measurement_mode,
         plot: plot_rect,
         response: &plot_response,
         x_range_ms: scene.x_range,
@@ -191,6 +210,7 @@ pub(crate) fn render_plot(
         &plot_response,
         scene.x_range,
         snap_key.as_ref(),
+        measurement_mode,
     );
     let view = state
         .chart
@@ -339,8 +359,17 @@ pub(crate) fn render_plot(
         );
     }
 
-    paint_measurements(ui, &view, plot_rect, &scene, playlist);
-    paint_cursor(ui, state, client, &signals, plot_rect, &scene, playlist);
+    paint_measurements(ui, &view, plot_rect, &scene, playlist, measurement_mode);
+    paint_cursor(
+        ui,
+        state,
+        client,
+        &signals,
+        plot_rect,
+        &scene,
+        playlist,
+        measurement_mode,
+    );
     paint_lane_scrollbar(ui, lane_scrollbar);
     ui.advance_cursor_after_rect(rect);
 }
@@ -364,17 +393,28 @@ fn chart_snapshot(
 fn menu_icon_button<R>(
     ui: &mut Ui,
     icon: Lucide,
+    active: bool,
     contents: impl FnOnce(&mut Ui) -> R,
 ) -> egui::Response {
-    let button = egui::Button::new("")
+    let mut button = egui::Button::new("")
         .min_size(egui::vec2(28.0, 28.0))
         .corner_radius(egui::CornerRadius::same(4));
+    if active {
+        let (active_fill, _, active_stroke) = active_toolbar_button_style();
+        button = button.fill(active_fill).stroke(active_stroke);
+    }
     let (response, menu) = egui::containers::menu::MenuButton::from_button(button).ui(ui, contents);
+    let icon_color = if active { ACCENT } else { TEXT_SECONDARY };
     let icon_rect = Rect::from_center_size(
         response.rect.left_center() + egui::vec2(8.5, 0.0),
         egui::vec2(14.0, 14.0),
     );
-    ui.put(icon_rect, components::icon(icon, 14.0).image().alt_text(""));
+    ui.put(
+        icon_rect,
+        components::icon_with_color(icon, 14.0, icon_color)
+            .image()
+            .alt_text(""),
+    );
     let chevron = if menu.is_some() {
         Lucide::ChevronUp
     } else {
@@ -389,6 +429,25 @@ fn menu_icon_button<R>(
         components::icon(chevron, 12.0).image().alt_text(""),
     );
     response
+}
+
+fn active_toolbar_button_style() -> (egui::Color32, egui::Color32, egui::Stroke) {
+    (
+        BG_PRIMARY + ACCENT.linear_multiply(0.18),
+        BG_PRIMARY + ACCENT.linear_multiply(0.25),
+        egui::Stroke::new(1.0, BORDER + ACCENT.linear_multiply(0.35)),
+    )
+}
+
+fn set_active_toolbar_visuals(ui: &mut Ui) {
+    let (active_fill, hovered_fill, active_stroke) = active_toolbar_button_style();
+    let widgets = &mut ui.visuals_mut().widgets;
+    widgets.inactive.bg_fill = active_fill;
+    widgets.inactive.bg_stroke = active_stroke;
+    widgets.hovered.bg_fill = hovered_fill;
+    widgets.hovered.bg_stroke = active_stroke;
+    widgets.active.bg_fill = hovered_fill;
+    widgets.active.bg_stroke = active_stroke;
 }
 
 pub(crate) fn render_toolbar(
@@ -471,6 +530,7 @@ pub(crate) fn render_toolbar(
                         next_signals = Some(Vec::new());
                     }
                     toolbar_separator(ui);
+
                     if components::icon_button(
                         ui,
                         Lucide::ChevronUp,
@@ -564,6 +624,54 @@ pub(crate) fn render_toolbar(
                         }
                     }
 
+                    let measurement_mode = x_measurement_mode(ui.ctx(), panel_id);
+                    let mut selected_measurement_mode = measurement_mode;
+                    let measurement_response = menu_icon_button(
+                        ui,
+                        Lucide::Ruler,
+                        measurement_mode != XMeasurementMode::Off,
+                        |menu| {
+                            menu.selectable_value(
+                                &mut selected_measurement_mode,
+                                XMeasurementMode::Time,
+                                "时间游标（读取信号值）",
+                            );
+                            menu.selectable_value(
+                                &mut selected_measurement_mode,
+                                XMeasurementMode::DeltaTime,
+                                "时间差测量（Δt）",
+                            );
+                            menu.selectable_value(
+                                &mut selected_measurement_mode,
+                                XMeasurementMode::Off,
+                                "关闭测量游标",
+                            );
+                        },
+                    );
+                    measurement_response.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::Role::Button, true, "X 轴测量游标")
+                    });
+                    let measurement_label = match measurement_mode {
+                        XMeasurementMode::Time => "时间游标",
+                        XMeasurementMode::DeltaTime => "时间差测量",
+                        XMeasurementMode::Off => "关闭测量",
+                    };
+                    measurement_response
+                        .on_hover_text(format!("X 轴测量游标：{measurement_label}"));
+                    if selected_measurement_mode != measurement_mode {
+                        ui.ctx().data_mut(|data| {
+                            data.insert_temp(
+                                x_measurement_mode_id(panel_id),
+                                selected_measurement_mode,
+                            )
+                        });
+                        state.apply(Command::ClearMeasurements { panel: panel_id });
+                        state.apply(Command::SetCursor {
+                            panel: panel_id,
+                            time: None,
+                        });
+                    }
+
                     if toolbar_icon_button(
                         ui,
                         if view.paused {
@@ -611,10 +719,19 @@ pub(crate) fn render_toolbar(
                     }
 
                     let mut selected_lane_mode = view.lanes;
-                    let view_mode_response = menu_icon_button(ui, Lucide::PanelsTopLeft, |ui| {
-                        ui.selectable_value(&mut selected_lane_mode, LaneMode::Overlay, "叠加视图");
-                        ui.selectable_value(&mut selected_lane_mode, LaneMode::Split, "信号分轨");
-                    });
+                    let view_mode_response =
+                        menu_icon_button(ui, Lucide::PanelsTopLeft, false, |ui| {
+                            ui.selectable_value(
+                                &mut selected_lane_mode,
+                                LaneMode::Overlay,
+                                "叠加视图",
+                            );
+                            ui.selectable_value(
+                                &mut selected_lane_mode,
+                                LaneMode::Split,
+                                "信号分轨",
+                            );
+                        });
                     view_mode_response.widget_info(|| {
                         egui::WidgetInfo::labeled(egui::Role::Button, true, "视图模式")
                     });
@@ -627,23 +744,24 @@ pub(crate) fn render_toolbar(
                     }
 
                     let mut selected_time_format = view.time_format;
-                    let time_format_response = menu_icon_button(ui, Lucide::ListClock, |ui| {
-                        ui.selectable_value(
-                            &mut selected_time_format,
-                            TimeFormat::RelativeSecs,
-                            "相对时间（秒）",
-                        );
-                        ui.selectable_value(
-                            &mut selected_time_format,
-                            TimeFormat::RelativeDays,
-                            "相对时间（日:时:分:秒）",
-                        );
-                        ui.selectable_value(
-                            &mut selected_time_format,
-                            TimeFormat::Absolute,
-                            "绝对时间",
-                        );
-                    });
+                    let time_format_response =
+                        menu_icon_button(ui, Lucide::ListClock, false, |ui| {
+                            ui.selectable_value(
+                                &mut selected_time_format,
+                                TimeFormat::RelativeSecs,
+                                "相对时间（秒）",
+                            );
+                            ui.selectable_value(
+                                &mut selected_time_format,
+                                TimeFormat::RelativeDays,
+                                "相对时间（日:时:分:秒）",
+                            );
+                            ui.selectable_value(
+                                &mut selected_time_format,
+                                TimeFormat::Absolute,
+                                "绝对时间",
+                            );
+                        });
                     let time_format_tooltip =
                         format!("X 轴时间格式：{}", time_format_label(view.time_format));
                     time_format_response.widget_info(|| {
@@ -874,16 +992,7 @@ fn toolbar_separator(ui: &mut Ui) {
 fn toolbar_icon_button(ui: &mut Ui, icon: Lucide, tooltip: &str, active: bool) -> egui::Response {
     ui.scope(|ui| {
         if active {
-            let active_fill = BG_PRIMARY + ACCENT.linear_multiply(0.18);
-            let hovered_fill = BG_PRIMARY + ACCENT.linear_multiply(0.25);
-            let active_stroke = egui::Stroke::new(1.0, BORDER + ACCENT.linear_multiply(0.35));
-            let widgets = &mut ui.visuals_mut().widgets;
-            widgets.inactive.bg_fill = active_fill;
-            widgets.inactive.bg_stroke = active_stroke;
-            widgets.hovered.bg_fill = hovered_fill;
-            widgets.hovered.bg_stroke = active_stroke;
-            widgets.active.bg_fill = hovered_fill;
-            widgets.active.bg_stroke = active_stroke;
+            set_active_toolbar_visuals(ui);
         }
         components::icon_button_with_color(
             ui,
@@ -1443,6 +1552,7 @@ struct MeasurementInputContext<'a> {
     state: &'a mut AppState,
     client: &'a ChartDataClient,
     panel_id: PanelId,
+    mode: XMeasurementMode,
     plot: Rect,
     response: &'a egui::Response,
     x_range_ms: (f64, f64),
@@ -1455,6 +1565,7 @@ fn handle_measurement_input(context: MeasurementInputContext<'_>) -> bool {
         state,
         client,
         panel_id,
+        mode,
         plot,
         response,
         x_range_ms,
@@ -1511,17 +1622,46 @@ fn handle_measurement_input(context: MeasurementInputContext<'_>) -> bool {
 
     if response.clicked_by(egui::PointerButton::Primary)
         && active_drag.is_none()
+        && mode != XMeasurementMode::Off
         && let Some(pointer) = response.interact_pointer_pos()
-        && state
-            .chart
-            .as_ref()
-            .is_some_and(|chart| chart.view.measurements.len() < 2)
     {
         let time = time_at_pointer(client, plot, pointer, x_range_ms, snap_key);
-        state.apply(Command::AddMeasurement {
-            panel: panel_id,
-            time,
-        });
+        let measurements = state.chart.as_ref().map(|chart| &chart.view.measurements);
+        let measurement_count = measurements.map_or(0, Vec::len);
+        match mode {
+            XMeasurementMode::Time if measurement_count > 0 => {
+                state.apply(Command::MoveMeasurement {
+                    panel: panel_id,
+                    index: 0,
+                    time,
+                });
+            }
+            XMeasurementMode::Time => {
+                state.apply(Command::AddMeasurement {
+                    panel: panel_id,
+                    time,
+                });
+            }
+            XMeasurementMode::DeltaTime if measurement_count < 2 => {
+                state.apply(Command::AddMeasurement {
+                    panel: panel_id,
+                    time,
+                });
+            }
+            XMeasurementMode::DeltaTime => {
+                let index = measurements
+                    .and_then(|measurements| {
+                        closest_measurement_index(plot, x_range_ms, measurements, pointer.x)
+                    })
+                    .unwrap_or_default();
+                state.apply(Command::MoveMeasurement {
+                    panel: panel_id,
+                    index,
+                    time,
+                });
+            }
+            XMeasurementMode::Off => {}
+        }
     }
 
     was_dragging_measurement || active_drag.is_some()
@@ -1541,6 +1681,23 @@ fn nearest_measurement_index(
             (index, (pointer_x - x).abs())
         })
         .filter(|(_, distance)| *distance <= 8.0)
+        .min_by(|left, right| left.1.total_cmp(&right.1))
+        .map(|(index, _)| index)
+}
+
+fn closest_measurement_index(
+    plot: Rect,
+    x_range_ms: (f64, f64),
+    measurements: &[f64],
+    pointer_x: f32,
+) -> Option<usize> {
+    measurements
+        .iter()
+        .enumerate()
+        .map(|(index, time)| {
+            let x = layout::map_x(*time * 1000.0, x_range_ms, plot.left(), plot.width());
+            (index, (pointer_x - x).abs())
+        })
         .min_by(|left, right| left.1.total_cmp(&right.1))
         .map(|(index, _)| index)
 }
@@ -1568,8 +1725,14 @@ fn update_cursor(
     response: &egui::Response,
     x_range_ms: (f64, f64),
     snap_key: Option<&canscope_chartdata::SeriesKey>,
+    mode: XMeasurementMode,
 ) {
-    let time = if response.hovered() {
+    let time = if mode == XMeasurementMode::Time {
+        state
+            .chart
+            .as_ref()
+            .and_then(|chart| chart.view.measurements.first().copied())
+    } else if response.hovered() {
         response
             .hover_pos()
             .map(|pointer| time_at_pointer(client, plot, pointer, x_range_ms, snap_key))
@@ -1592,8 +1755,9 @@ fn paint_measurements(
     plot: Rect,
     scene: &crate::chart::scene::ChartScene,
     playlist: &[PlaylistEntrySnapshot],
+    mode: XMeasurementMode,
 ) {
-    if view.measurements.is_empty() {
+    if mode == XMeasurementMode::Off || view.measurements.is_empty() {
         return;
     }
 
@@ -1610,12 +1774,17 @@ fn paint_measurements(
         } else {
             (egui::pos2(x - 4.0, plot.top() + 6.0), Align2::RIGHT_TOP)
         };
+        let label = match mode {
+            XMeasurementMode::Time => "T",
+            XMeasurementMode::DeltaTime if index == 0 => "A",
+            XMeasurementMode::DeltaTime => "B",
+            XMeasurementMode::Off => continue,
+        };
         painter.text(
             position,
             alignment,
             format!(
-                "T{} {}",
-                index + 1,
+                "{label} {}",
                 format_chart_time(*time, view.time_format, playlist)
             ),
             mono_font(10.0, 400),
@@ -1623,7 +1792,7 @@ fn paint_measurements(
         );
     }
 
-    if view.measurements.len() == 2 {
+    if mode == XMeasurementMode::DeltaTime && view.measurements.len() == 2 {
         painter.text(
             egui::pos2(plot.center().x, plot.top() + 20.0),
             Align2::CENTER_TOP,
@@ -1652,6 +1821,7 @@ fn paint_cursor(
     plot: Rect,
     scene: &crate::chart::scene::ChartScene,
     playlist: &[PlaylistEntrySnapshot],
+    measurement_mode: XMeasurementMode,
 ) {
     let Some(view) = state.chart.as_ref().map(|chart| &chart.view) else {
         return;
@@ -1661,10 +1831,12 @@ fn paint_cursor(
     };
     let painter = ui.painter().with_clip_rect(plot);
     let x = layout::map_x(time * 1000.0, scene.x_range, plot.left(), plot.width());
-    painter.line_segment(
-        [egui::pos2(x, plot.top()), egui::pos2(x, plot.bottom())],
-        egui::Stroke::new(1.0, TEXT_PRIMARY),
-    );
+    if measurement_mode != XMeasurementMode::Time {
+        painter.line_segment(
+            [egui::pos2(x, plot.top()), egui::pos2(x, plot.bottom())],
+            egui::Stroke::new(1.0, TEXT_PRIMARY),
+        );
+    }
 
     let mut lines = vec![format_chart_time(time, view.time_format, playlist)];
     let mut rendered = 0usize;
@@ -1927,6 +2099,7 @@ mod tests {
             &response,
             (60_000.0, 120_000.0),
             snap_key,
+            XMeasurementMode::Off,
         );
     }
 
@@ -1935,6 +2108,7 @@ mod tests {
         state: &mut AppState,
         client: &ChartDataClient,
         panel_id: PanelId,
+        mode: XMeasurementMode,
         snap_key: Option<&SeriesKey>,
     ) {
         let plot = Rect::from_min_size(Pos2::ZERO, egui::vec2(200.0, 100.0));
@@ -1955,6 +2129,7 @@ mod tests {
             state,
             client,
             panel_id,
+            mode,
             plot,
             response: &response,
             x_range_ms: (60_000.0, 120_000.0),
@@ -1972,6 +2147,16 @@ mod tests {
             scene: &scene,
             measurement_dragging,
         });
+        update_cursor(
+            state,
+            client,
+            panel_id,
+            plot,
+            &response,
+            (60_000.0, 120_000.0),
+            snap_key,
+            mode,
+        );
     }
 
     fn chart_client_with_sample() -> (ChartDataClient, SeriesKey) {
@@ -2409,6 +2594,7 @@ mod tests {
                 state: &mut state,
                 client: &client,
                 panel_id,
+                mode: XMeasurementMode::DeltaTime,
                 plot,
                 response: &response,
                 x_range_ms: (60_000.0, 120_000.0),
@@ -2456,9 +2642,16 @@ mod tests {
     fn measurement_click_snaps_to_nearest_sample() {
         let (mut state, panel_id) = chart_state();
         let (client, key) = chart_client_with_sample();
-        let mut harness = Harness::builder()
-            .allow_missing_glyphs()
-            .build_ui(|ui| show_measurement_input(ui, &mut state, &client, panel_id, Some(&key)));
+        let mut harness = Harness::builder().allow_missing_glyphs().build_ui(|ui| {
+            show_measurement_input(
+                ui,
+                &mut state,
+                &client,
+                panel_id,
+                XMeasurementMode::Time,
+                Some(&key),
+            )
+        });
         let point = Pos2::new(100.0, 50.0);
 
         harness.hover_at(point);
@@ -2479,7 +2672,9 @@ mod tests {
         harness.run();
         drop(harness);
 
-        assert_eq!(state.chart.as_ref().unwrap().view.measurements, vec![91.0]);
+        let view = &state.chart.as_ref().unwrap().view;
+        assert_eq!(view.measurements, vec![91.0]);
+        assert_eq!(view.cursor, Some(91.0));
     }
 
     #[test]
@@ -2487,9 +2682,16 @@ mod tests {
         let (mut state, panel_id) = chart_state();
         state.chart.as_mut().unwrap().view.measurements.push(90.0);
         let (client, _) = chart_client_with_sample();
-        let mut harness = Harness::builder()
-            .allow_missing_glyphs()
-            .build_ui(|ui| show_measurement_input(ui, &mut state, &client, panel_id, None));
+        let mut harness = Harness::builder().allow_missing_glyphs().build_ui(|ui| {
+            show_measurement_input(
+                ui,
+                &mut state,
+                &client,
+                panel_id,
+                XMeasurementMode::DeltaTime,
+                None,
+            )
+        });
         let start = Pos2::new(100.0, 50.0);
         let end = Pos2::new(120.0, 50.0);
 
@@ -2513,9 +2715,16 @@ mod tests {
         let (mut state, panel_id) = chart_state();
         state.chart.as_mut().unwrap().view.measurements = vec![90.0, 100.0];
         let (client, _) = chart_client_with_sample();
-        let mut harness = Harness::builder()
-            .allow_missing_glyphs()
-            .build_ui(|ui| show_measurement_input(ui, &mut state, &client, panel_id, None));
+        let mut harness = Harness::builder().allow_missing_glyphs().build_ui(|ui| {
+            show_measurement_input(
+                ui,
+                &mut state,
+                &client,
+                panel_id,
+                XMeasurementMode::Off,
+                None,
+            )
+        });
         let point = Pos2::new(100.0, 50.0);
 
         harness.hover_at(point);
@@ -2551,7 +2760,16 @@ mod tests {
         let mut harness = Harness::builder()
             .with_step_dt(0.01)
             .allow_missing_glyphs()
-            .build_ui(|ui| show_measurement_input(ui, &mut state, &client, panel_id, None));
+            .build_ui(|ui| {
+                show_measurement_input(
+                    ui,
+                    &mut state,
+                    &client,
+                    panel_id,
+                    XMeasurementMode::DeltaTime,
+                    None,
+                )
+            });
         let point = Pos2::new(100.0, 50.0);
 
         harness.hover_at(point);
@@ -2624,6 +2842,48 @@ mod tests {
 
         assert!(!state.chart.as_ref().unwrap().view.grid_enabled);
         assert!(state.session.project.dirty);
+    }
+
+    #[test]
+    fn measurement_menu_selects_modes_and_clears_existing_cursors() {
+        let (mut state, panel_id) = chart_state();
+        let view = &mut state.chart.as_mut().unwrap().view;
+        view.measurements = vec![90.0, 100.0];
+        view.cursor = Some(90.0);
+        let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(1000.0, 40.0));
+        let mut harness = Harness::builder()
+            .allow_missing_glyphs()
+            .with_accessibility_check(false)
+            .build_ui(|ui| show_toolbar(ui, rect, &mut state, panel_id));
+
+        harness.get_by_label("X 轴测量游标").click();
+        harness.run();
+        harness.get_by_label("时间游标（读取信号值）").click();
+        harness.run();
+        assert_eq!(
+            x_measurement_mode(&harness.ctx, panel_id),
+            XMeasurementMode::Time
+        );
+        harness.get_by_label("X 轴测量游标").click();
+        harness.run();
+        harness.get_by_label("时间差测量（Δt）").click();
+        harness.run();
+        assert_eq!(
+            x_measurement_mode(&harness.ctx, panel_id),
+            XMeasurementMode::DeltaTime
+        );
+        harness.get_by_label("X 轴测量游标").click();
+        harness.run();
+        harness.get_by_label("关闭测量游标").click();
+        harness.run();
+        assert_eq!(
+            x_measurement_mode(&harness.ctx, panel_id),
+            XMeasurementMode::Off
+        );
+        drop(harness);
+        let view = &state.chart.as_ref().unwrap().view;
+        assert!(view.measurements.is_empty());
+        assert_eq!(view.cursor, None);
     }
 
     #[test]
@@ -2739,6 +2999,142 @@ mod tests {
             state.chart.as_ref().unwrap().view.time_format,
             TimeFormat::Absolute
         );
+    }
+
+    #[test]
+    fn time_measurement_replaces_its_cursor_and_keeps_signal_readout_pinned() {
+        let (mut state, panel_id) = chart_state();
+        let (client, _) = chart_client_with_sample();
+        let mut harness = Harness::builder().allow_missing_glyphs().build_ui(|ui| {
+            show_measurement_input(
+                ui,
+                &mut state,
+                &client,
+                panel_id,
+                XMeasurementMode::Time,
+                None,
+            )
+        });
+
+        harness.hover_at(Pos2::new(100.0, 50.0));
+        harness.run();
+        harness.event(egui::Event::PointerButton {
+            pos: Pos2::new(100.0, 50.0),
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        });
+        harness.run();
+        harness.event(egui::Event::PointerButton {
+            pos: Pos2::new(100.0, 50.0),
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        harness.run();
+        harness.hover_at(Pos2::new(150.0, 50.0));
+        harness.run();
+        harness.event(egui::Event::PointerButton {
+            pos: Pos2::new(150.0, 50.0),
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        });
+        harness.run();
+        harness.event(egui::Event::PointerButton {
+            pos: Pos2::new(150.0, 50.0),
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        harness.run();
+        drop(harness);
+
+        let view = &state.chart.as_ref().unwrap().view;
+        assert_eq!(view.measurements, vec![105.0]);
+        assert_eq!(view.cursor, Some(105.0));
+    }
+
+    #[test]
+    fn delta_measurement_places_two_cursors_and_repositions_the_nearest() {
+        let (mut state, panel_id) = chart_state();
+        let (client, _) = chart_client_with_sample();
+        let mut harness = Harness::builder().allow_missing_glyphs().build_ui(|ui| {
+            show_measurement_input(
+                ui,
+                &mut state,
+                &client,
+                panel_id,
+                XMeasurementMode::DeltaTime,
+                None,
+            )
+        });
+
+        for point in [
+            Pos2::new(100.0, 50.0),
+            Pos2::new(120.0, 50.0),
+            Pos2::new(180.0, 50.0),
+        ] {
+            harness.hover_at(point);
+            harness.run();
+            harness.event(egui::Event::PointerButton {
+                pos: point,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            });
+            harness.run();
+            harness.event(egui::Event::PointerButton {
+                pos: point,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            });
+            harness.run();
+        }
+        drop(harness);
+
+        let measurements = &state.chart.as_ref().unwrap().view.measurements;
+        assert_eq!(measurements.len(), 2);
+        assert!((measurements[0] - 90.0).abs() < 1e-5);
+        assert!((measurements[1] - 114.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn measurement_click_does_nothing_when_mode_is_off() {
+        let (mut state, panel_id) = chart_state();
+        let (client, _) = chart_client_with_sample();
+        let mut harness = Harness::builder().allow_missing_glyphs().build_ui(|ui| {
+            show_measurement_input(
+                ui,
+                &mut state,
+                &client,
+                panel_id,
+                XMeasurementMode::Off,
+                None,
+            )
+        });
+        let point = Pos2::new(100.0, 50.0);
+
+        harness.hover_at(point);
+        harness.run();
+        harness.event(egui::Event::PointerButton {
+            pos: point,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        });
+        harness.run();
+        harness.event(egui::Event::PointerButton {
+            pos: point,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        harness.run();
+        drop(harness);
+
+        assert!(state.chart.as_ref().unwrap().view.measurements.is_empty());
     }
 
     #[test]
