@@ -1,10 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::data::client::{ChartDataClient, SignalSummary};
-use crate::theme::{
-    ACCENT, BG_SECONDARY, BG_TERTIARY, BORDER, ERROR, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
-    mono_font, sans_font, signal_color,
-};
+#[cfg(test)]
+use crate::theme::TEXT_PRIMARY;
+use crate::theme::{mono_font, sans_font, signal_color};
 use crate::ui::components;
 use canscope_app_core::{AppState, ChartSignalRef, Command, DbcSignalGroup, Event, PanelKind};
 use egui::Ui;
@@ -79,6 +78,7 @@ pub fn render(
     chart_client: &ChartDataClient,
     latest: f64,
 ) -> Vec<Event> {
+    let palette = crate::theme::palette(root.ctx());
     let mut events = Vec::new();
     if !state.ui.sidebar_visible {
         if sidebar_state.add_signal_dialog {
@@ -94,24 +94,24 @@ pub fn render(
     }
 
     egui::Frame::new()
-        .fill(crate::theme::BG_SECONDARY)
+        .fill(palette.bg_secondary)
         .show(root, |ui| {
             ui.horizontal(|ui| {
                 ui.label(
                     egui::RichText::new("信号")
                         .font(sans_font(11.0, 600))
-                        .color(TEXT_SECONDARY),
+                        .color(palette.text_secondary),
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     egui::Frame::new()
-                        .fill(BG_TERTIARY)
+                        .fill(palette.bg_tertiary)
                         .corner_radius(egui::CornerRadius::same(3))
                         .inner_margin(egui::Margin::symmetric(5, 0))
                         .show(ui, |ui| {
                             ui.label(
                                 egui::RichText::new(signals.len().to_string())
                                     .font(mono_font(10.0, 400))
-                                    .color(TEXT_SECONDARY),
+                                    .color(palette.text_secondary),
                             );
                         });
                 });
@@ -167,16 +167,16 @@ pub fn render(
                         egui::Sense::click(),
                     );
                     let row_fill = if selected {
-                        BG_SECONDARY + ACCENT.linear_multiply(0.2)
+                        palette.bg_secondary + palette.accent.linear_multiply(0.2)
                     } else if row_response.hovered() {
-                        BG_TERTIARY
+                        palette.bg_tertiary
                     } else {
-                        BG_SECONDARY
+                        palette.bg_secondary
                     };
                     ui.painter().rect_filled(row_rect, 0.0, row_fill);
                     ui.painter().line_segment(
                         [row_rect.left_bottom(), row_rect.right_bottom()],
-                        egui::Stroke::new(1.0, BORDER),
+                        egui::Stroke::new(1.0, palette.border),
                     );
                     if selected {
                         ui.painter().rect_filled(
@@ -185,7 +185,7 @@ pub fn render(
                                 egui::vec2(3.0, row_rect.height()),
                             ),
                             0.0,
-                            ACCENT,
+                            palette.accent,
                         );
                     }
                     if row_response.clicked()
@@ -235,11 +235,11 @@ pub fn render(
                                     egui::RichText::new(&signal.name)
                                         .font(sans_font(12.0, if selected { 600 } else { 500 }))
                                         .color(if !visible {
-                                            TEXT_MUTED
+                                            palette.text_muted
                                         } else if selected {
-                                            ACCENT
+                                            palette.accent
                                         } else {
-                                            TEXT_PRIMARY
+                                            palette.text_primary
                                         }),
                                 )
                                 .truncate(),
@@ -247,7 +247,11 @@ pub fn render(
                             row_ui.label(
                                 egui::RichText::new(can_id)
                                     .font(mono_font(10.0, 400))
-                                    .color(if visible { TEXT_SECONDARY } else { TEXT_MUTED }),
+                                    .color(if visible {
+                                        palette.text_secondary
+                                    } else {
+                                        palette.text_muted
+                                    }),
                             );
                             let eye = if visible { Lucide::Eye } else { Lucide::EyeOff };
                             let eye_response = row_ui
@@ -256,7 +260,11 @@ pub fn render(
                                         components::icon_with_color(
                                             eye,
                                             12.0,
-                                            if visible { TEXT_SECONDARY } else { TEXT_MUTED },
+                                            if visible {
+                                                palette.text_secondary
+                                            } else {
+                                                palette.text_muted
+                                            },
                                         )
                                         .image(),
                                     )
@@ -288,22 +296,26 @@ pub fn render(
                                 .and_then(|summary| summary.value)
                                 .map_or_else(|| "--".to_owned(), |value| format!("{value:.3}"));
                             row_ui.label(
-                                egui::RichText::new(value)
-                                    .font(mono_font(11.0, 400))
-                                    .color(if visible { TEXT_PRIMARY } else { TEXT_MUTED }),
+                                egui::RichText::new(value).font(mono_font(11.0, 400)).color(
+                                    if visible {
+                                        palette.text_primary
+                                    } else {
+                                        palette.text_muted
+                                    },
+                                ),
                             );
                             if !signal.unit.is_empty() {
                                 row_ui.label(
                                     egui::RichText::new(&signal.unit)
                                         .font(sans_font(10.0, 400))
-                                        .color(TEXT_SECONDARY),
+                                        .color(palette.text_secondary),
                                 );
                             }
                             if cursor.is_some() {
                                 row_ui.label(
                                     egui::RichText::new("游标值")
                                         .font(sans_font(10.0, 400))
-                                        .color(TEXT_SECONDARY),
+                                        .color(palette.text_secondary),
                                 );
                             }
                             row_ui.with_layout(
@@ -315,7 +327,7 @@ pub fn render(
                                         right_ui.label(
                                             egui::RichText::new(format!("[{min} .. {max}]"))
                                                 .font(mono_font(10.0, 400))
-                                                .color(TEXT_SECONDARY),
+                                                .color(palette.text_secondary),
                                         );
                                     }
                                 },
@@ -324,7 +336,7 @@ pub fn render(
                     });
                 }
                 if let Some(Err(error)) = summaries {
-                    ui.colored_label(ERROR, format!("信号数据查询失败：{error}"));
+                    ui.colored_label(palette.error, format!("信号数据查询失败：{error}"));
                 }
             });
             let splitter_width = 4.0;
@@ -344,9 +356,9 @@ pub fn render(
                 handle_rect,
                 0.0,
                 if handle.hovered() || handle.dragged() {
-                    ACCENT
+                    palette.accent
                 } else {
-                    BORDER
+                    palette.border
                 },
             );
         });
@@ -370,6 +382,7 @@ fn render_add_signal_dialog(
     groups: &[DbcSignalGroup],
     events: &mut Vec<Event>,
 ) -> Option<egui::Rect> {
+    let palette = crate::theme::palette(root.ctx());
     let existing: BTreeSet<_> = state
         .chart
         .as_ref()
@@ -420,7 +433,7 @@ fn render_add_signal_dialog(
     let min_size = egui::vec2(560.0, 360.0).min(available_size);
     let default_size = egui::vec2(720.0, 520.0).min(available_size);
     let modal_response = egui::Modal::new(window_id.with("modal"))
-        .backdrop_color(crate::theme::OVERLAY_BG)
+        .backdrop_color(palette.overlay_bg)
         .show(root.ctx(), |_modal_ui| {
             let window_response = egui::Window::new("添加信号")
                 .id(window_id)
@@ -435,8 +448,8 @@ fn render_add_signal_dialog(
                 .max_size(available_size)
                 .frame(
                     egui::Frame::new()
-                        .fill(BG_SECONDARY)
-                        .stroke(egui::Stroke::new(1.0, BORDER))
+                        .fill(palette.bg_secondary)
+                        .stroke(egui::Stroke::new(1.0, palette.border))
                         .corner_radius(egui::CornerRadius::same(6))
                         .inner_margin(egui::Margin::same(0)),
                 )
@@ -455,14 +468,14 @@ fn render_add_signal_dialog(
                             sw: 0,
                             se: 0,
                         },
-                        BG_SECONDARY,
+                        palette.bg_secondary,
                     );
                     ui.painter().text(
                         header_rect.left_center() + egui::vec2(12.0, 0.0),
                         egui::Align2::LEFT_CENTER,
                         "添加信号",
                         sans_font(12.0, 600),
-                        TEXT_PRIMARY,
+                        palette.text_primary,
                     );
                     let close_rect = egui::Rect::from_center_size(
                         egui::pos2(header_rect.right() - 24.0, header_rect.center().y),
@@ -474,12 +487,12 @@ fn render_add_signal_dialog(
                         ui.painter().rect_filled(
                             close_rect,
                             egui::CornerRadius::same(4),
-                            BG_TERTIARY,
+                            palette.bg_tertiary,
                         );
                     }
                     ui.put(
                         close_rect.shrink(5.0),
-                        components::icon_with_color(Lucide::X, 14.0, TEXT_SECONDARY),
+                        components::icon_with_color(Lucide::X, 14.0, palette.text_secondary),
                     );
                     close.widget_info(|| {
                         egui::WidgetInfo::labeled(egui::Role::Button, true, "关闭")
@@ -512,7 +525,7 @@ fn render_add_signal_dialog(
                                         left.painter().rect_filled(
                                             left.max_rect(),
                                             0.0,
-                                            BG_SECONDARY,
+                                            palette.bg_secondary,
                                         );
                                         let (heading, _) = left.allocate_exact_size(
                                             egui::vec2(left_width, 32.0),
@@ -523,7 +536,7 @@ fn render_add_signal_dialog(
                                             egui::Align2::LEFT_CENTER,
                                             "通道 / DBC",
                                             sans_font(11.0, 600),
-                                            TEXT_SECONDARY,
+                                            palette.text_secondary,
                                         );
                                         egui::ScrollArea::vertical()
                                             .id_salt("add-signal-dbc-list")
@@ -536,7 +549,7 @@ fn render_add_signal_dialog(
                                                     "暂无绑定的 DBC 文件\n请先在数据库管理器中导入",
                                                 )
                                                 .font(sans_font(11.0, 400))
-                                                .color(TEXT_SECONDARY),
+                                                .color(palette.text_secondary),
                                             );
                                                 }
                                                 for (bus_id, dbcs) in &channels {
@@ -634,7 +647,7 @@ fn render_add_signal_dialog(
                                     right.painter().rect_filled(
                                         right.max_rect(),
                                         0.0,
-                                        BG_SECONDARY,
+                                        palette.bg_secondary,
                                     );
                                     if let Some((_, dbc_name)) = dialog.selected_dbc.clone() {
                                         render_signal_search(right, &mut dialog.search);
@@ -725,7 +738,7 @@ fn render_add_signal_dialog(
                                                 dialog.selected.len()
                                             ))
                                             .font(sans_font(11.0, 400))
-                                            .color(TEXT_SECONDARY),
+                                            .color(palette.text_secondary),
                                         );
                                         footer.add_space(12.0);
                                         footer.label(
@@ -733,7 +746,7 @@ fn render_add_signal_dialog(
                                                 "Ctrl/Cmd 多选，Shift 连选（同一报文内）",
                                             )
                                             .font(sans_font(10.0, 400))
-                                            .color(TEXT_MUTED),
+                                            .color(palette.text_muted),
                                         );
                                         footer.with_layout(
                                             egui::Layout::right_to_left(egui::Align::Center),
@@ -780,7 +793,8 @@ fn render_add_signal_dialog(
                         .inner;
                     rendered_footer_rect = Some(footer_rect);
                     let body_bottom = footer_rect.top();
-                    ui.painter().rect_filled(divider_rect, 0.0, BG_SECONDARY);
+                    ui.painter()
+                        .rect_filled(divider_rect, 0.0, palette.bg_secondary);
                     ui.painter().line_segment(
                         [
                             egui::pos2(divider_rect.center().x, body_top),
@@ -788,7 +802,11 @@ fn render_add_signal_dialog(
                         ],
                         egui::Stroke::new(
                             if divider_active { 2.0 } else { 1.0 },
-                            if divider_active { ACCENT } else { BORDER },
+                            if divider_active {
+                                palette.accent
+                            } else {
+                                palette.border
+                            },
                         ),
                     );
                     ui.painter().line_segment(
@@ -796,18 +814,18 @@ fn render_add_signal_dialog(
                             egui::pos2(header_rect.left(), left_heading_rect.bottom()),
                             egui::pos2(divider_rect.center().x, left_heading_rect.bottom()),
                         ],
-                        egui::Stroke::new(1.0, BORDER),
+                        egui::Stroke::new(1.0, palette.border),
                     );
                     ui.painter().line_segment(
                         [header_rect.left_bottom(), header_rect.right_bottom()],
-                        egui::Stroke::new(1.0, BORDER),
+                        egui::Stroke::new(1.0, palette.border),
                     );
                     ui.painter().line_segment(
                         [
                             egui::pos2(header_rect.left(), body_bottom),
                             egui::pos2(header_rect.right(), body_bottom),
                         ],
-                        egui::Stroke::new(1.0, BORDER),
+                        egui::Stroke::new(1.0, palette.border),
                     );
                 });
             window_response
@@ -821,17 +839,18 @@ fn render_add_signal_dialog(
 }
 
 fn signal_picker_button(ui: &mut Ui, label: &str, primary: bool) -> egui::Response {
+    let palette = crate::theme::palette(ui.ctx());
     let (fill, stroke, text) = if primary {
         (
-            ACCENT,
-            egui::Stroke::new(1.0, ACCENT),
-            crate::theme::ACCENT_FOREGROUND,
+            palette.accent,
+            egui::Stroke::new(1.0, palette.accent),
+            palette.accent_foreground,
         )
     } else {
         (
-            crate::theme::BG_PRIMARY,
-            egui::Stroke::new(1.0, BORDER),
-            TEXT_PRIMARY,
+            palette.bg_primary,
+            egui::Stroke::new(1.0, palette.border),
+            palette.text_primary,
         )
     };
     ui.add(
@@ -895,33 +914,34 @@ fn signal_picker_tree_row(
     disabled: bool,
     height: f32,
 ) -> egui::Response {
+    let palette = crate::theme::palette(ui.ctx());
     let (rect, response) = ui.allocate_exact_size(
         egui::vec2(ui.available_width(), height),
         egui::Sense::click(),
     );
     let text_color = if disabled {
-        TEXT_MUTED
+        palette.text_muted
     } else if selected {
-        ACCENT
+        palette.accent
     } else {
-        TEXT_PRIMARY
+        palette.text_primary
     };
     if selected {
         ui.painter().rect_filled(
             rect,
             0.0,
-            crate::theme::BG_PRIMARY + ACCENT.linear_multiply(0.15),
+            palette.bg_primary + palette.accent.linear_multiply(0.15),
         );
     } else if response.hovered() {
         ui.painter()
-            .rect_filled(rect, 0.0, crate::theme::BG_TERTIARY.gamma_multiply(0.55));
+            .rect_filled(rect, 0.0, palette.bg_tertiary.gamma_multiply(0.55));
     }
 
     let mut x = rect.left() + 8.0 + depth as f32 * 16.0;
     if let Some(arrow) = arrow {
         ui.put(
             egui::Rect::from_min_size(egui::pos2(x, rect.center().y - 6.0), egui::vec2(12.0, 12.0)),
-            components::icon_with_color(arrow, 12.0, TEXT_SECONDARY),
+            components::icon_with_color(arrow, 12.0, palette.text_secondary),
         );
     }
     x += 16.0;
@@ -931,7 +951,11 @@ fn signal_picker_tree_row(
             components::icon_with_color(
                 icon,
                 12.0,
-                if accent_label { ACCENT } else { TEXT_SECONDARY },
+                if accent_label {
+                    palette.accent
+                } else {
+                    palette.text_secondary
+                },
             ),
         );
     }
@@ -941,7 +965,7 @@ fn signal_picker_tree_row(
         .as_ref()
         .map(|detail| {
             ui.painter()
-                .layout_no_wrap(detail.clone(), mono_font(10.0, 400), TEXT_SECONDARY)
+                .layout_no_wrap(detail.clone(), mono_font(10.0, 400), palette.text_secondary)
                 .size()
                 .x
                 + 8.0
@@ -963,7 +987,7 @@ fn signal_picker_tree_row(
             egui::Align2::RIGHT_CENTER,
             detail,
             mono_font(10.0, 400),
-            TEXT_SECONDARY,
+            palette.text_secondary,
         );
     }
     let response = if display_label != label {
@@ -1023,12 +1047,13 @@ fn signal_search_input(search: &mut String) -> egui::TextEdit<'_> {
 }
 
 fn render_signal_search_contents(ui: &mut Ui, search: &mut String, rect: egui::Rect) -> egui::Rect {
+    let palette = crate::theme::palette(ui.ctx());
     ui.spacing_mut().item_spacing.x = 6.0;
     ui.horizontal_centered(|search_ui| {
         let icon = search_ui.add(components::icon_with_color(
             Lucide::Search,
             14.0,
-            TEXT_SECONDARY,
+            palette.text_secondary,
         ));
         let clear_width = if search.is_empty() { 0.0 } else { 20.0 };
         let input_width =
@@ -1052,12 +1077,12 @@ fn render_signal_search_contents(ui: &mut Ui, search: &mut String, rect: egui::R
                 search_ui.painter().rect_filled(
                     clear_rect,
                     egui::CornerRadius::same(3),
-                    BG_TERTIARY,
+                    palette.bg_tertiary,
                 );
             }
             search_ui.put(
                 clear_rect.shrink(4.0),
-                components::icon_with_color(Lucide::X, 12.0, TEXT_SECONDARY),
+                components::icon_with_color(Lucide::X, 12.0, palette.text_secondary),
             );
             clear.widget_info(|| {
                 egui::WidgetInfo::labeled(egui::Role::Button, true, "清空信号搜索")
@@ -1072,16 +1097,17 @@ fn render_signal_search_contents(ui: &mut Ui, search: &mut String, rect: egui::R
 }
 
 fn render_signal_search(ui: &mut Ui, search: &mut String) {
+    let palette = crate::theme::palette(ui.ctx());
     ui.add_space(10.0);
     let (row_rect, _) =
         ui.allocate_exact_size(egui::vec2(ui.available_width(), 30.0), egui::Sense::hover());
     let rect = row_rect.shrink2(egui::vec2(12.0, 0.0));
     ui.painter()
-        .rect_filled(rect, egui::CornerRadius::same(4), crate::theme::BG_PRIMARY);
+        .rect_filled(rect, egui::CornerRadius::same(4), palette.bg_primary);
     ui.painter().rect_stroke(
         rect,
         egui::CornerRadius::same(4),
-        egui::Stroke::new(1.0, BORDER),
+        egui::Stroke::new(1.0, palette.border),
         egui::StrokeKind::Inside,
     );
     let content_rect = rect.shrink2(egui::vec2(9.0, 1.0));
@@ -1092,13 +1118,14 @@ fn render_signal_search(ui: &mut Ui, search: &mut String) {
 }
 
 fn render_signal_empty_state(ui: &mut Ui, message: &str) {
+    let palette = crate::theme::palette(ui.ctx());
     let rect = ui.available_rect_before_wrap();
     ui.painter().text(
         rect.center(),
         egui::Align2::CENTER_CENTER,
         message,
         sans_font(12.0, 400),
-        TEXT_SECONDARY,
+        palette.text_secondary,
     );
     ui.advance_cursor_after_rect(rect);
 }
@@ -1255,6 +1282,7 @@ fn render_signal_message(
     dialog: &mut SidebarState,
     query: &str,
 ) {
+    let palette = crate::theme::palette(ui.ctx());
     let key = (section, group.can_id, group.is_extended);
     let expanded = !query.is_empty() || dialog.expanded_messages.contains(&key);
     let detail = format!(
@@ -1297,16 +1325,16 @@ fn render_signal_message(
             ui.painter().rect_filled(
                 rect,
                 egui::CornerRadius::same(3),
-                crate::theme::BG_PRIMARY + ACCENT.linear_multiply(0.25),
+                palette.bg_primary + palette.accent.linear_multiply(0.25),
             );
             ui.painter().rect_filled(
                 egui::Rect::from_min_size(rect.left_top(), egui::vec2(3.0, rect.height())),
                 0.0,
-                ACCENT,
+                palette.accent,
             );
         } else if response.hovered() && !is_existing {
             ui.painter()
-                .rect_filled(rect, 0.0, ACCENT.gamma_multiply(0.06));
+                .rect_filled(rect, 0.0, palette.accent.gamma_multiply(0.06));
         }
 
         let x = rect.left() + 8.0 + depth as f32 * 16.0 + 16.0;
@@ -1316,9 +1344,9 @@ fn render_signal_message(
                 Lucide::Activity,
                 12.0,
                 if is_existing {
-                    TEXT_MUTED
+                    palette.text_muted
                 } else {
-                    TEXT_SECONDARY
+                    palette.text_secondary
                 },
             ),
         );
@@ -1330,16 +1358,16 @@ fn render_signal_message(
             check_rect,
             egui::CornerRadius::same(2),
             if selected {
-                ACCENT
+                palette.accent
             } else {
-                crate::theme::BG_PRIMARY
+                palette.bg_primary
             },
             egui::Stroke::new(
                 1.0,
                 if is_existing || selected {
-                    ACCENT
+                    palette.accent
                 } else {
-                    BORDER
+                    palette.border
                 },
             ),
             egui::StrokeKind::Inside,
@@ -1351,19 +1379,19 @@ fn render_signal_message(
                     Lucide::Check,
                     8.0,
                     if selected {
-                        crate::theme::BG_PRIMARY
+                        palette.bg_primary
                     } else {
-                        crate::theme::SUCCESS
+                        palette.success
                     },
                 ),
             );
         }
         let label_color = if is_existing {
-            TEXT_MUTED
+            palette.text_muted
         } else if selected {
-            ACCENT
+            palette.accent
         } else {
-            TEXT_PRIMARY
+            palette.text_primary
         };
         ui.painter().text(
             egui::pos2(x + 34.0, rect.center().y),
@@ -1378,7 +1406,7 @@ fn render_signal_message(
                 egui::Align2::RIGHT_CENTER,
                 &signal.unit,
                 sans_font(10.0, 400),
-                TEXT_SECONDARY,
+                palette.text_secondary,
             );
         }
         response.widget_info(|| {
