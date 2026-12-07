@@ -495,6 +495,8 @@ pub fn draw_lane_grid(
     y_range: (f64, f64),
     grid_enabled: bool,
     hide_bottom_tick_label: bool,
+    hide_top_gridline: bool,
+    hide_bottom_gridline: bool,
 ) {
     let palette = crate::theme::palette(ui.ctx());
     let grid = egui::Stroke::new(1.0, palette.border.gamma_multiply(0.55));
@@ -504,7 +506,11 @@ pub fn draw_lane_grid(
     for index in 0..=tick_divisions {
         let fraction = index as f32 / tick_divisions as f32;
         let y = plot.bottom() - plot.height() * fraction;
-        if grid_enabled {
+        let is_bottom_boundary = index == 0;
+        let is_top_boundary = index == tick_divisions;
+        let hide_gridline =
+            (is_bottom_boundary && hide_bottom_gridline) || (is_top_boundary && hide_top_gridline);
+        if grid_enabled && !hide_gridline {
             plot_painter.line_segment(
                 [egui::pos2(plot.left(), y), egui::pos2(plot.right(), y)],
                 grid,
@@ -519,6 +525,21 @@ pub fn draw_lane_grid(
                 mono_font(10.0, 400),
                 palette.text_muted,
             );
+        }
+    }
+}
+
+pub fn draw_lane_separators(ui: &Ui, plot: Rect, lanes: &[LaneRect]) {
+    let palette = crate::theme::palette(ui.ctx());
+    let stroke = egui::Stroke::new(1.0, palette.border.gamma_multiply(0.65));
+    let painter = ui.painter().with_clip_rect(plot);
+
+    for pair in lanes.windows(2) {
+        let upper_bottom = pair[0].y + pair[0].h;
+        let lower_top = pair[1].y;
+        if lower_top > upper_bottom {
+            let y = upper_bottom + (lower_top - upper_bottom) * 0.5;
+            painter.hline(plot.x_range(), y, stroke);
         }
     }
 }
@@ -566,6 +587,72 @@ mod tests {
         assert_eq!(layout.lanes.len(), 1);
         assert_eq!(layout.lanes[0].key, visible[0]);
         assert_eq!(layout.scroll_offset, 0.0);
+    }
+
+    #[test]
+    fn adjacent_lane_grids_share_one_separator_line() {
+        let context = egui::Context::default();
+        let lane_keys = keys(2);
+        let lanes = [
+            LaneRect {
+                x: 10.0,
+                y: 20.0,
+                w: 200.0,
+                h: 80.0,
+                key: lane_keys[0].clone(),
+            },
+            LaneRect {
+                x: 10.0,
+                y: 106.0,
+                w: 200.0,
+                h: 80.0,
+                key: lane_keys[1].clone(),
+            },
+        ];
+        let plot = Rect::from_min_size(egui::pos2(10.0, 20.0), egui::vec2(200.0, 166.0));
+        let mut output = context.run_ui(egui::RawInput::default(), |ui| {
+            draw_lane_grid(
+                ui,
+                Rect::from_min_size(egui::pos2(10.0, 20.0), egui::vec2(200.0, 80.0)),
+                Rect::from_min_size(egui::pos2(210.0, 20.0), egui::vec2(56.0, 80.0)),
+                plot,
+                Rect::from_min_size(egui::pos2(210.0, 20.0), egui::vec2(56.0, 166.0)),
+                (0.0, 1.0),
+                true,
+                false,
+                false,
+                true,
+            );
+            draw_lane_grid(
+                ui,
+                Rect::from_min_size(egui::pos2(10.0, 106.0), egui::vec2(200.0, 80.0)),
+                Rect::from_min_size(egui::pos2(210.0, 106.0), egui::vec2(56.0, 80.0)),
+                plot,
+                Rect::from_min_size(egui::pos2(210.0, 20.0), egui::vec2(56.0, 166.0)),
+                (0.0, 1.0),
+                true,
+                false,
+                true,
+                false,
+            );
+            draw_lane_separators(ui, plot, &lanes);
+        });
+
+        let boundary_ys: Vec<_> = output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::LineSegment { points, .. }
+                    if [100.0, 103.0, 106.0].contains(&points[0].y) =>
+                {
+                    Some(points[0].y)
+                }
+                _ => None,
+            })
+            .collect();
+        output.textures_delta.clear();
+
+        assert_eq!(boundary_ys, [103.0]);
     }
 
     #[test]
