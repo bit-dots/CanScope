@@ -38,7 +38,7 @@ pub fn render(
     if !state
         .panels
         .iter()
-        .any(|panel| panel.kind == PanelKind::Chart)
+        .any(|panel| panel.kind == PanelKind::Chart && panel.visible && !panel.minimized)
     {
         chart_client.release_pin();
     }
@@ -92,7 +92,12 @@ pub fn render(
         state.apply(canscope_app_core::Command::SetPanelRect { id, rect });
     }
 
-    let mut z_ordered: Vec<_> = state.panels.clone();
+    let mut z_ordered: Vec<_> = state
+        .panels
+        .iter()
+        .filter(|panel| panel.visible)
+        .cloned()
+        .collect();
     z_ordered.sort_by_key(|panel| panel.z);
     let playback_snapshot = state.session.playback.clone();
     let playback_mode = session.playback_mode();
@@ -107,9 +112,6 @@ pub fn render(
     let source_query_revision = session.source_query_revision();
 
     for (index, panel) in z_ordered.into_iter().enumerate() {
-        if !panel.visible {
-            continue;
-        }
         if panel.minimized {
             let strip_rect = egui::Rect::from_min_size(
                 Pos2::new(

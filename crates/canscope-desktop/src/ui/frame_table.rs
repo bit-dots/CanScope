@@ -1727,15 +1727,8 @@ pub fn render(
                                                 ui.close();
                                             }
                                             if ui.button("添加到曲线").clicked() {
-                                                if !app_state
-                                                    .panels
-                                                    .iter()
-                                                    .any(|panel| panel.kind == PanelKind::Chart)
-                                                {
-                                                    app_state.apply(Command::OpenPanel(
-                                                        PanelKind::Chart,
-                                                    ));
-                                                }
+                                                app_state
+                                                    .apply(Command::OpenPanel(PanelKind::Chart));
                                                 let mut signals = app_state
                                                     .chart
                                                     .as_ref()
