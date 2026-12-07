@@ -45,22 +45,40 @@ mod tests {
     fn layout_json_round_trip() {
         let layout = UiLayout {
             version: UI_LAYOUT_VERSION,
-            panels: vec![PanelWindow {
-                id: PanelId(1),
-                kind: PanelKind::Chart,
-                title: "曲线".to_string(),
-                rect: PanelRect::new(100.0, 80.0, 640.0, 480.0),
-                z: 1,
-                visible: true,
-                minimized: false,
-                snap: SnapState::Floating,
-                pre_max: None,
-                pre_snap: None,
-                min_size: PanelSize {
-                    width: 320.0,
-                    height: 240.0,
+            panels: vec![
+                PanelWindow {
+                    id: PanelId(1),
+                    kind: PanelKind::Chart,
+                    title: "曲线".to_string(),
+                    rect: PanelRect::new(100.0, 80.0, 640.0, 480.0),
+                    z: 1,
+                    visible: true,
+                    minimized: false,
+                    snap: SnapState::Floating,
+                    pre_max: None,
+                    pre_snap: None,
+                    min_size: PanelSize {
+                        width: 320.0,
+                        height: 240.0,
+                    },
                 },
-            }],
+                PanelWindow {
+                    id: PanelId(2),
+                    kind: PanelKind::FrameMonitor,
+                    title: "报文".to_string(),
+                    rect: PanelRect::new(180.0, 120.0, 720.0, 360.0),
+                    z: 2,
+                    visible: false,
+                    minimized: false,
+                    snap: SnapState::Floating,
+                    pre_max: None,
+                    pre_snap: None,
+                    min_size: PanelSize {
+                        width: 560.0,
+                        height: 240.0,
+                    },
+                },
+            ],
             sidebar: UiState {
                 sidebar_visible: true,
                 sidebar_width: 260.0,

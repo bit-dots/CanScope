@@ -130,6 +130,10 @@ impl AppState {
                         .find(|panel| panel.kind == kind)
                         .map(|panel| panel.id)
                     {
+                        if let Some(panel) = self.panel_mut(existing_id) {
+                            panel.visible = true;
+                            panel.minimized = false;
+                        }
                         self.bring_to_front(existing_id);
                         self.revision = self.revision.saturating_add(1);
                         return Event::PanelFocused(existing_id);
@@ -211,12 +215,11 @@ impl AppState {
                 }
             }
             Command::ClosePanel(id) => {
-                if let Some(index) = self.panels.iter().position(|panel| panel.id == id) {
-                    if self.panels[index].kind == PanelKind::Chart {
-                        self.chart = None;
+                if let Some(panel) = self.panel_mut(id) {
+                    if panel.visible {
+                        panel.visible = false;
+                        self.revision = self.revision.saturating_add(1);
                     }
-                    self.panels.remove(index);
-                    self.revision = self.revision.saturating_add(1);
                     Event::PanelClosed(id)
                 } else {
                     Event::PanelClosed(id)
@@ -763,14 +766,29 @@ mod tests {
     }
 
     #[test]
-    fn close_chart_clears_chart_state() {
+    fn closing_and_reopening_chart_preserves_its_state() {
         let mut state = AppState::default();
         state.apply(Command::OpenPanel(PanelKind::Chart));
         let id = state.panels[0].id;
+        let rect = PanelRect::new(120.0, 80.0, 640.0, 480.0);
+        state.panels[0].rect = rect;
+        state.panels[0].minimized = true;
+        state.chart.as_mut().unwrap().view.paused = true;
+
         state.apply(Command::ClosePanel(id));
 
-        assert!(state.chart.is_none());
-        assert!(state.panels.is_empty());
+        assert_eq!(state.panels.len(), 1);
+        assert!(!state.panels[0].visible);
+        assert!(state.chart.as_ref().unwrap().view.paused);
+
+        assert_eq!(
+            state.apply(Command::OpenPanel(PanelKind::Chart)),
+            Event::PanelFocused(id)
+        );
+        assert!(state.panels[0].visible);
+        assert!(!state.panels[0].minimized);
+        assert_eq!(state.panels[0].rect, rect);
+        assert!(state.chart.as_ref().unwrap().view.paused);
     }
 
     #[test]
@@ -988,7 +1006,8 @@ mod tests {
         assert_eq!(project_view.y_axis_viewport_width, 120.0);
 
         state.apply(Command::ClosePanel(id));
-        assert!(state.chart.is_none());
+        assert!(state.chart.is_some());
+        assert!(!state.panels[0].visible);
         assert_eq!(
             state.session.project.config.chart_view.as_ref().unwrap(),
             &project_view
