@@ -1051,10 +1051,11 @@ fn handle_lane_scrollbar(
     }
 
     let track = lane_scrollbar_track(layout);
-    let track_response = ui
+    let scroll_response = ui
         .interact(
-            track,
-            ui.scope_id().with(("chart-lane-scroll-track", panel_id.0)),
+            lane_scroll_wheel_area(layout),
+            ui.scope_id()
+                .with(("chart-lane-scroll-wheel-area", panel_id.0)),
             Sense::hover(),
         )
         .on_hover_text("滚轮滚动分轨信号");
@@ -1082,7 +1083,7 @@ fn handle_lane_scrollbar(
 
     let mut offset = layout.scroll_offset;
     let scroll_delta = ui.input(|input| input.smooth_scroll_delta().y);
-    if track_response.hovered() && scroll_delta != 0.0 {
+    if scroll_response.hovered() && scroll_delta != 0.0 {
         offset -= scroll_delta;
     }
     if thumb_response.dragged() && thumb_travel > 0.0 {
@@ -1112,6 +1113,17 @@ fn lane_scrollbar_track(layout: &layout::LaneLayout) -> Rect {
             layout.plot.1,
         ),
         egui::vec2(LANE_SCROLLBAR_WIDTH, layout.plot.3),
+    )
+}
+
+fn lane_scroll_wheel_area(layout: &layout::LaneLayout) -> Rect {
+    let track = lane_scrollbar_track(layout);
+    Rect::from_min_max(
+        Pos2::new(
+            layout.y_axis.0 + layout.y_axis.2 - LANE_TITLE_WIDTH,
+            layout.plot.1,
+        ),
+        track.right_bottom(),
     )
 }
 
@@ -2012,7 +2024,7 @@ mod tests {
     }
 
     #[test]
-    fn lane_scroll_wheel_only_moves_when_pointer_is_over_track() {
+    fn lane_scroll_wheel_works_right_of_the_y_axis_tick_column() {
         let (_, panel_id) = chart_state();
         let visible = (0..5)
             .map(|index| SeriesKey {
@@ -2048,7 +2060,20 @@ mod tests {
         harness.step();
         assert!(offset.get() > 0.0);
 
-        let scrolled_offset = offset.get();
+        let track_offset = offset.get();
+        harness.hover_at(Pos2::new(90.0, 50.0));
+        harness.step();
+        harness.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -30.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+            modifiers: egui::Modifiers::NONE,
+        });
+        harness.step();
+        let title_area_offset = offset.get();
+        assert!(title_area_offset > track_offset);
+
         harness.hover_at(Pos2::new(80.0, 50.0));
         harness.step();
         harness.event(egui::Event::MouseWheel {
@@ -2059,7 +2084,7 @@ mod tests {
             modifiers: egui::Modifiers::NONE,
         });
         harness.step();
-        assert_eq!(offset.get(), scrolled_offset);
+        assert_eq!(offset.get(), title_area_offset);
     }
 
     #[test]
@@ -2121,6 +2146,7 @@ mod tests {
         let lane = &split_layout.lanes[0];
         let axis_rect = lane_axis_rect(&split_layout, lane);
         let track = lane_scrollbar_track(&split_layout);
+        let scroll_area = lane_scroll_wheel_area(&split_layout);
 
         assert_eq!(axis_rect.width(), layout::Y_AXIS_WIDTH);
         assert_eq!(
@@ -2128,6 +2154,8 @@ mod tests {
             4.0
         );
         assert_eq!(track.right(), panel_area.0 + panel_area.2);
+        assert_eq!(scroll_area.left(), axis_rect.right() - LANE_TITLE_WIDTH);
+        assert_eq!(scroll_area.right(), panel_area.0 + panel_area.2);
         assert_eq!(
             chart_area_for_lane_mode(panel_area, LaneMode::Overlay),
             panel_area
