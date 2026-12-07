@@ -5,7 +5,7 @@ use canscope_app_core::{
 use canscope_chartdata::SeriesKey;
 use egui::{Align2, Rect, Ui};
 
-use crate::theme::{BG_PRIMARY, BORDER, TEXT_MUTED, mono_font};
+use crate::theme::mono_font;
 
 pub const Y_AXIS_WIDTH: f32 = 56.0;
 pub const LANE_GAP: f32 = 6.0;
@@ -183,12 +183,13 @@ pub fn draw_x_grid(
     grid_enabled: bool,
     playlist: &[PlaylistEntrySnapshot],
 ) {
+    let palette = crate::theme::palette(ui.ctx());
     let range_secs = (x_range.0 / 1000.0, x_range.1 / 1000.0);
     let painter = ui.painter();
     let font = mono_font(10.0, 400);
     let axis = x_axis_ticks(range_secs, plot.width(), time_format, playlist, &|label| {
         painter
-            .layout_no_wrap(label.to_owned(), font.clone(), TEXT_MUTED)
+            .layout_no_wrap(label.to_owned(), font.clone(), palette.text_muted)
             .size()
             .x
     });
@@ -207,7 +208,7 @@ pub fn draw_x_grid(
         axis.unit_width,
         &boundary_labels,
     );
-    let grid = egui::Stroke::new(1.0, BORDER.gamma_multiply(0.55));
+    let grid = egui::Stroke::new(1.0, palette.border.gamma_multiply(0.55));
     for tick in &axis.ticks {
         let x = map_x(tick.seconds, range_secs, plot.left(), plot.width());
         if grid_enabled {
@@ -223,7 +224,7 @@ pub fn draw_x_grid(
             Align2::LEFT_TOP,
             axis.context,
             font.clone(),
-            TEXT_MUTED,
+            palette.text_muted,
         );
     }
     if !axis.unit.is_empty() {
@@ -232,7 +233,7 @@ pub fn draw_x_grid(
             Align2::RIGHT_TOP,
             axis.unit,
             font.clone(),
-            TEXT_MUTED,
+            palette.text_muted,
         );
     }
     for (x, label) in labels {
@@ -241,7 +242,7 @@ pub fn draw_x_grid(
             Align2::CENTER_TOP,
             label,
             font.clone(),
-            TEXT_MUTED,
+            palette.text_muted,
         );
     }
     for (x, label, width) in boundary_labels {
@@ -249,13 +250,13 @@ pub fn draw_x_grid(
             egui::pos2(x - width / 2.0, plot.bottom() + 2.0),
             egui::vec2(width, 16.0),
         );
-        painter.rect_filled(label_rect, 0.0, BG_PRIMARY);
+        painter.rect_filled(label_rect, 0.0, palette.bg_primary);
         painter.text(
             egui::pos2(x, plot.bottom() + 4.0),
             Align2::CENTER_TOP,
             label,
             font.clone(),
-            TEXT_MUTED,
+            palette.text_muted,
         );
     }
 }
@@ -495,7 +496,8 @@ pub fn draw_lane_grid(
     grid_enabled: bool,
     hide_bottom_tick_label: bool,
 ) {
-    let grid = egui::Stroke::new(1.0, BORDER.gamma_multiply(0.55));
+    let palette = crate::theme::palette(ui.ctx());
+    let grid = egui::Stroke::new(1.0, palette.border.gamma_multiply(0.55));
     let plot_painter = ui.painter().with_clip_rect(plot_viewport);
     let axis_painter = ui.painter().with_clip_rect(axis_viewport);
     let tick_divisions = y_tick_divisions(plot.height());
@@ -515,7 +517,7 @@ pub fn draw_lane_grid(
                 Align2::LEFT_CENTER,
                 format!("{value:.1}"),
                 mono_font(10.0, 400),
-                TEXT_MUTED,
+                palette.text_muted,
             );
         }
     }
