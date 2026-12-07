@@ -947,14 +947,15 @@ mod tests {
         let panel = egui::Rect::from_min_size(egui::pos2(700.0, 500.0), egui::vec2(300.0, 200.0));
         let oversized_draw = egui::Rect::from_min_size(panel.min, egui::vec2(500.0, 300.0));
         let mut output = context.run_ui(egui::RawInput::default(), |ui| {
+            let fill = crate::theme::palette(ui.ctx()).accent;
             set_panel_clip(ui, panel, workspace);
-            ui.painter()
-                .rect_filled(oversized_draw, 0.0, egui::Color32::RED);
+            ui.painter().rect_filled(oversized_draw, 0.0, fill);
         });
         output.textures_delta.clear();
 
+        let expected_fill = crate::theme::palette(&context).accent;
         let draw_clip = output.shapes.iter().find_map(|shape| match &shape.shape {
-            egui::Shape::Rect(rect) if rect.fill == egui::Color32::RED => Some(shape.clip_rect),
+            egui::Shape::Rect(rect) if rect.fill == expected_fill => Some(shape.clip_rect),
             _ => None,
         });
         assert_eq!(
