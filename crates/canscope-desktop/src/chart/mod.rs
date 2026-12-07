@@ -77,7 +77,7 @@ pub(crate) fn render_plot(
         saved_scroll,
         view.y_axis_viewport_width,
     );
-    let scroll_offset = handle_lane_scrollbar(ui, panel_id, &lane_layout);
+    let (scroll_offset, lane_scrollbar) = handle_lane_scrollbar(ui, panel_id, &lane_layout);
     if scroll_offset != lane_layout.scroll_offset {
         lane_layout = layout::compute_lanes_with_axis_width(
             area,
@@ -131,6 +131,7 @@ pub(crate) fn render_plot(
         Err(error) => {
             tracing::error!(?error, "failed to query chart data");
             paint_query_error(ui, rect, plot_rect);
+            paint_lane_scrollbar(ui, lane_scrollbar);
             return;
         }
     };
@@ -344,6 +345,7 @@ pub(crate) fn render_plot(
 
     paint_measurements(ui, &view, plot_rect, &scene, playlist);
     paint_cursor(ui, state, client, &signals, plot_rect, &scene, playlist);
+    paint_lane_scrollbar(ui, lane_scrollbar);
     ui.advance_cursor_after_rect(rect);
 }
 
@@ -1020,20 +1022,33 @@ fn lane_axis_viewport(layout: &layout::LaneLayout) -> Rect {
     )
 }
 
-fn handle_lane_scrollbar(ui: &Ui, panel_id: PanelId, layout: &layout::LaneLayout) -> f32 {
+#[derive(Clone, Copy)]
+struct LaneScrollbarPaint {
+    track: Rect,
+    thumb: Rect,
+    active: bool,
+}
+
+fn handle_lane_scrollbar(
+    ui: &Ui,
+    panel_id: PanelId,
+    layout: &layout::LaneLayout,
+) -> (f32, Option<LaneScrollbarPaint>) {
     if layout.max_scroll <= 0.0 || layout.plot.3 <= 0.0 {
-        return layout.scroll_offset;
+        return (layout.scroll_offset, None);
     }
 
     let track = Rect::from_min_size(
         Pos2::new(layout.y_axis.0 + layout.y_axis.2 - 8.0, layout.plot.1),
         egui::vec2(8.0, layout.plot.3),
     );
-    let track_response = ui.interact(
-        track,
-        ui.scope_id().with(("chart-lane-scroll-track", panel_id.0)),
-        Sense::hover(),
-    );
+    let track_response = ui
+        .interact(
+            track,
+            ui.scope_id().with(("chart-lane-scroll-track", panel_id.0)),
+            Sense::hover(),
+        )
+        .on_hover_text("滚轮滚动分轨信号");
     let thumb_height =
         (track.height() * track.height() / layout.content_height).clamp(20.0, track.height());
     let thumb_travel = (track.height() - thumb_height).max(0.0);
@@ -1047,11 +1062,14 @@ fn handle_lane_scrollbar(ui: &Ui, panel_id: PanelId, layout: &layout::LaneLayout
         Pos2::new(track.left(), thumb_y),
         egui::vec2(track.width(), thumb_height),
     );
-    let thumb_response = ui.interact(
-        thumb,
-        ui.scope_id().with(("chart-lane-scroll-thumb", panel_id.0)),
-        Sense::click_and_drag(),
-    );
+    let thumb_response = ui
+        .interact(
+            thumb,
+            ui.scope_id().with(("chart-lane-scroll-thumb", panel_id.0)),
+            Sense::click_and_drag(),
+        )
+        .on_hover_cursor(egui::CursorIcon::ResizeVertical)
+        .on_hover_text("拖动以滚动分轨信号");
 
     let mut offset = layout.scroll_offset;
     let scroll_delta = ui.input(|input| input.smooth_scroll_delta().y);
@@ -1068,18 +1086,31 @@ fn handle_lane_scrollbar(ui: &Ui, panel_id: PanelId, layout: &layout::LaneLayout
         egui::vec2(track.width(), thumb_height),
     );
 
+    (
+        offset,
+        Some(LaneScrollbarPaint {
+            track,
+            thumb: updated_thumb,
+            active: thumb_response.hovered() || thumb_response.dragged(),
+        }),
+    )
+}
+
+fn paint_lane_scrollbar(ui: &Ui, scrollbar: Option<LaneScrollbarPaint>) {
+    let Some(scrollbar) = scrollbar else {
+        return;
+    };
     let painter = ui.painter();
-    painter.rect_filled(track, 4.0, BORDER.gamma_multiply(0.35));
+    painter.rect_filled(scrollbar.track, 4.0, BORDER);
     painter.rect_filled(
-        updated_thumb,
+        scrollbar.thumb,
         4.0,
-        if thumb_response.hovered() || thumb_response.dragged() {
-            TEXT_PRIMARY
+        if scrollbar.active {
+            ACCENT
         } else {
             TEXT_SECONDARY
         },
     );
-    offset
 }
 
 fn render_signal_legend(
@@ -1974,11 +2005,11 @@ mod tests {
                     LaneMode::Split,
                     observed_offset.get(),
                 );
-                observed_offset.set(handle_lane_scrollbar(ui, panel_id, &layout));
+                observed_offset.set(handle_lane_scrollbar(ui, panel_id, &layout).0);
             });
 
         harness.hover_at(Pos2::new(96.0, 50.0));
-        harness.run();
+        harness.step();
         harness.event(egui::Event::MouseWheel {
             unit: egui::MouseWheelUnit::Point,
             delta: egui::vec2(0.0, -30.0),
@@ -1986,11 +2017,12 @@ mod tests {
             source: egui::MouseWheelSource::Unknown,
             modifiers: egui::Modifiers::NONE,
         });
-        harness.run();
+        harness.step();
         assert!(offset.get() > 0.0);
 
+        let scrolled_offset = offset.get();
         harness.hover_at(Pos2::new(80.0, 50.0));
-        harness.run();
+        harness.step();
         harness.event(egui::Event::MouseWheel {
             unit: egui::MouseWheelUnit::Point,
             delta: egui::vec2(0.0, -30.0),
@@ -1998,8 +2030,8 @@ mod tests {
             source: egui::MouseWheelSource::Unknown,
             modifiers: egui::Modifiers::NONE,
         });
-        harness.run();
-        assert_eq!(offset.get(), 30.0);
+        harness.step();
+        assert_eq!(offset.get(), scrolled_offset);
     }
 
     #[test]
@@ -2024,19 +2056,19 @@ mod tests {
                     LaneMode::Split,
                     observed_offset.get(),
                 );
-                observed_offset.set(handle_lane_scrollbar(ui, panel_id, &layout));
+                observed_offset.set(handle_lane_scrollbar(ui, panel_id, &layout).0);
             });
         let start = Pos2::new(96.0, 12.0);
         let end = Pos2::new(96.0, 80.0);
 
         harness.hover_at(start);
-        harness.run();
+        harness.step();
         harness.drag_at(start);
-        harness.run();
+        harness.step();
         harness.hover_at(end);
-        harness.run();
+        harness.step();
         harness.drop_at(end);
-        harness.run();
+        harness.step();
 
         assert!(offset.get() > 0.0);
     }
