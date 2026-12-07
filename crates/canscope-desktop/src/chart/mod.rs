@@ -21,6 +21,10 @@ use crate::ui::sidebar::SidebarState;
 use canscope_chartdata::SeriesKey;
 use wgpu::TextureFormat;
 
+const LANE_SCROLLBAR_WIDTH: f32 = 8.0;
+const LANE_SCROLLBAR_GAP: f32 = 4.0;
+const LANE_SCROLLBAR_GUTTER: f32 = LANE_SCROLLBAR_WIDTH + LANE_SCROLLBAR_GAP;
+
 pub(crate) fn render_plot(
     ui: &mut Ui,
     rect: Rect,
@@ -31,28 +35,12 @@ pub(crate) fn render_plot(
     panel_id: PanelId,
     playlist: &[PlaylistEntrySnapshot],
 ) {
-    let axis_width = state
-        .chart
-        .as_ref()
-        .map_or(layout::Y_AXIS_WIDTH, |chart| {
-            chart.view.y_axis_viewport_width
-        })
-        .clamp(40.0, 160.0);
     let x_axis_height = 22.0;
     let area = (
         rect.left(),
         rect.top(),
         rect.width(),
         (rect.height() - x_axis_height).max(1.0),
-    );
-    let initial_plot = Rect::from_min_size(
-        egui::pos2(area.0, area.1),
-        egui::vec2((area.2 - axis_width).max(1.0), area.3),
-    );
-    let plot_response = ui.interact(
-        initial_plot,
-        ui.scope_id().with(("chart-plot", panel_id.0)),
-        Sense::click_and_drag(),
     );
 
     let Some((view, visible, signals)) = chart_snapshot(state) else {
@@ -70,8 +58,9 @@ pub(crate) fn render_plot(
         .ctx()
         .data(|data| data.get_temp::<f32>(scroll_id))
         .unwrap_or_default();
+    let layout_area = chart_area_for_lane_mode(area, view.lanes);
     let mut lane_layout = layout::compute_lanes_with_axis_width(
-        area,
+        layout_area,
         &ordered_visible,
         view.lanes,
         saved_scroll,
@@ -80,7 +69,7 @@ pub(crate) fn render_plot(
     let (scroll_offset, lane_scrollbar) = handle_lane_scrollbar(ui, panel_id, &lane_layout);
     if scroll_offset != lane_layout.scroll_offset {
         lane_layout = layout::compute_lanes_with_axis_width(
-            area,
+            layout_area,
             &ordered_visible,
             view.lanes,
             scroll_offset,
@@ -90,6 +79,11 @@ pub(crate) fn render_plot(
     ui.ctx()
         .data_mut(|data| data.insert_temp(scroll_id, lane_layout.scroll_offset));
     let plot_rect = rect_from_geometry(lane_layout.plot);
+    let plot_response = ui.interact(
+        plot_rect,
+        ui.scope_id().with(("chart-plot", panel_id.0)),
+        Sense::click_and_drag(),
+    );
     let x_axis_rect = Rect::from_min_size(
         plot_rect.left_bottom(),
         egui::vec2(
@@ -1002,23 +996,30 @@ fn rect_from_geometry((x, y, width, height): (f32, f32, f32, f32)) -> Rect {
     Rect::from_min_size(Pos2::new(x, y), egui::vec2(width, height))
 }
 
+fn chart_area_for_lane_mode(area: (f32, f32, f32, f32), mode: LaneMode) -> (f32, f32, f32, f32) {
+    let right_gutter = if mode == LaneMode::Split {
+        LANE_SCROLLBAR_GUTTER
+    } else {
+        0.0
+    };
+    (area.0, area.1, (area.2 - right_gutter).max(0.0), area.3)
+}
+
 fn rect_from_lane(lane: &layout::LaneRect) -> Rect {
     Rect::from_min_size(Pos2::new(lane.x, lane.y), egui::vec2(lane.w, lane.h))
 }
 
 fn lane_axis_rect(layout: &layout::LaneLayout, lane: &layout::LaneRect) -> Rect {
-    let scrollbar_width = if layout.max_scroll > 0.0 { 8.0 } else { 0.0 };
     Rect::from_min_size(
         Pos2::new(layout.y_axis.0, lane.y),
-        egui::vec2((layout.y_axis.2 - scrollbar_width).max(0.0), lane.h),
+        egui::vec2(layout.y_axis.2, lane.h),
     )
 }
 
 fn lane_axis_viewport(layout: &layout::LaneLayout) -> Rect {
-    let scrollbar_width = if layout.max_scroll > 0.0 { 8.0 } else { 0.0 };
     Rect::from_min_size(
         Pos2::new(layout.y_axis.0, layout.plot.1),
-        egui::vec2((layout.y_axis.2 - scrollbar_width).max(0.0), layout.plot.3),
+        egui::vec2(layout.y_axis.2, layout.plot.3),
     )
 }
 
@@ -1038,10 +1039,7 @@ fn handle_lane_scrollbar(
         return (layout.scroll_offset, None);
     }
 
-    let track = Rect::from_min_size(
-        Pos2::new(layout.y_axis.0 + layout.y_axis.2 - 8.0, layout.plot.1),
-        egui::vec2(8.0, layout.plot.3),
-    );
+    let track = lane_scrollbar_track(layout);
     let track_response = ui
         .interact(
             track,
@@ -1093,6 +1091,16 @@ fn handle_lane_scrollbar(
             thumb: updated_thumb,
             active: thumb_response.hovered() || thumb_response.dragged(),
         }),
+    )
+}
+
+fn lane_scrollbar_track(layout: &layout::LaneLayout) -> Rect {
+    Rect::from_min_size(
+        Pos2::new(
+            layout.y_axis.0 + layout.y_axis.2 + LANE_SCROLLBAR_GAP,
+            layout.plot.1,
+        ),
+        egui::vec2(LANE_SCROLLBAR_WIDTH, layout.plot.3),
     )
 }
 
@@ -2008,7 +2016,7 @@ mod tests {
                 observed_offset.set(handle_lane_scrollbar(ui, panel_id, &layout).0);
             });
 
-        harness.hover_at(Pos2::new(96.0, 50.0));
+        harness.hover_at(Pos2::new(108.0, 50.0));
         harness.step();
         harness.event(egui::Event::MouseWheel {
             unit: egui::MouseWheelUnit::Point,
@@ -2058,8 +2066,8 @@ mod tests {
                 );
                 observed_offset.set(handle_lane_scrollbar(ui, panel_id, &layout).0);
             });
-        let start = Pos2::new(96.0, 12.0);
-        let end = Pos2::new(96.0, 80.0);
+        let start = Pos2::new(108.0, 12.0);
+        let end = Pos2::new(108.0, 80.0);
 
         harness.hover_at(start);
         harness.step();
@@ -2071,6 +2079,39 @@ mod tests {
         harness.step();
 
         assert!(offset.get() > 0.0);
+    }
+
+    #[test]
+    fn split_lanes_reserve_a_scrollbar_gutter_outside_the_y_axis() {
+        let panel_area = (0.0, 0.0, 500.0, 200.0);
+        let split_area = chart_area_for_lane_mode(panel_area, LaneMode::Split);
+        let visible = vec![SeriesKey {
+            bus_id: 0,
+            can_id: 1,
+            is_extended: false,
+            signal_name: "signal".into(),
+        }];
+        let split_layout = layout::compute_lanes_with_axis_width(
+            split_area,
+            &visible,
+            LaneMode::Split,
+            0.0,
+            layout::Y_AXIS_WIDTH,
+        );
+        let lane = &split_layout.lanes[0];
+        let axis_rect = lane_axis_rect(&split_layout, lane);
+        let track = lane_scrollbar_track(&split_layout);
+
+        assert_eq!(axis_rect.width(), layout::Y_AXIS_WIDTH);
+        assert_eq!(
+            track.left() - split_layout.y_axis.0 - split_layout.y_axis.2,
+            4.0
+        );
+        assert_eq!(track.right(), panel_area.0 + panel_area.2);
+        assert_eq!(
+            chart_area_for_lane_mode(panel_area, LaneMode::Overlay),
+            panel_area
+        );
     }
 
     #[test]
