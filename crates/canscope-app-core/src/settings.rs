@@ -94,9 +94,9 @@ impl Default for LogSettings {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ThemePreference {
-    #[default]
     Dark,
     Light,
+    #[default]
     System,
 }
 
@@ -216,7 +216,7 @@ mod tests {
             settings.frame.time_format,
             crate::FrameTimeFormat::RelativeToStart
         );
-        assert_eq!(settings.theme_preference, ThemePreference::Dark);
+        assert_eq!(settings.theme_preference, ThemePreference::System);
         assert!(!settings.restore_last_project_on_startup);
         assert!(settings.chart.grid_enabled);
     }
@@ -224,7 +224,7 @@ mod tests {
     #[test]
     fn theme_preference_round_trips_and_defaults_for_legacy_settings() {
         let legacy = AppSettings::from_json(r#"{"restoreLastProjectOnStartup":true}"#).unwrap();
-        assert_eq!(legacy.theme_preference, ThemePreference::Dark);
+        assert_eq!(legacy.theme_preference, ThemePreference::System);
 
         let settings = AppSettings {
             theme_preference: ThemePreference::System,
