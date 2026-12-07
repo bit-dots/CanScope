@@ -13,6 +13,7 @@ pub(super) fn render(
     error: Option<&str>,
     close_dialog: &mut bool,
 ) -> Vec<Event> {
+    let palette = crate::theme::palette(ui.ctx());
     let mut events = Vec::new();
     sync_channel_draft(panel_state, bindings, conflict);
     let can_edit = state.session.playback.state == PlaybackStatus::Stopped;
@@ -20,11 +21,11 @@ pub(super) fn render(
         .inner_margin(egui::Margin::symmetric(12, 8))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.add(crate::ui::components::icon(Lucide::Network, 16.0));
+                ui.add(crate::ui::components::icon(ui, Lucide::Network, 16.0));
                 ui.label(
                     RichText::new("通道管理")
                         .font(crate::theme::sans_font(14.0, 600))
-                        .color(crate::theme::TEXT_PRIMARY),
+                        .color(palette.text_primary),
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if crate::ui::components::icon_button(ui, Lucide::X, 15.0, "关闭", true)
@@ -40,10 +41,10 @@ pub(super) fn render(
             let (toolbar_rect, _) =
                 ui.allocate_exact_size(Vec2::new(ui.available_width(), 40.0), egui::Sense::hover());
             ui.painter()
-                .rect_filled(toolbar_rect, 0.0, crate::theme::BG_SECONDARY);
+                .rect_filled(toolbar_rect, 0.0, palette.bg_secondary);
             ui.painter().line_segment(
                 [toolbar_rect.left_bottom(), toolbar_rect.right_bottom()],
-                egui::Stroke::new(1.0, crate::theme::BORDER),
+                egui::Stroke::new(1.0, palette.border),
             );
             ui.scope_builder(
                 egui::UiBuilder::new()
@@ -56,10 +57,10 @@ pub(super) fn render(
                                 toolbar,
                                 Lucide::Plus,
                                 16.0,
-                                crate::theme::TEXT_SECONDARY,
+                                palette.text_secondary,
                                 "新增通道",
-                                crate::theme::BG_TERTIARY,
-                                egui::Stroke::new(1.0, crate::theme::BORDER),
+                                palette.bg_tertiary,
+                                egui::Stroke::new(1.0, palette.border),
                             )
                         })
                         .inner
@@ -74,10 +75,10 @@ pub(super) fn render(
                                     toolbar,
                                     Lucide::Settings,
                                     16.0,
-                                    crate::theme::TEXT_SECONDARY,
+                                    palette.text_secondary,
                                     "通道配置设置",
-                                    crate::theme::BG_TERTIARY,
-                                    egui::Stroke::new(1.0, crate::theme::BORDER),
+                                    palette.bg_tertiary,
+                                    egui::Stroke::new(1.0, palette.border),
                                 )
                             })
                             .inner
@@ -175,6 +176,7 @@ pub(super) fn render(
 }
 
 fn render_channel_list(ui: &mut Ui, panel_state: &mut ResourcePanelState, can_edit: bool) {
+    let palette = crate::theme::palette(ui.ctx());
     let mut remove_bus = None;
     egui::ScrollArea::vertical()
         .id_salt("channel-config-channel-list")
@@ -184,12 +186,12 @@ fn render_channel_list(ui: &mut Ui, panel_state: &mut ResourcePanelState, can_ed
             if panel_state.channels.is_empty() {
                 ui.centered_and_justified(|ui| {
                     ui.vertical_centered(|ui| {
-                        ui.add(crate::ui::components::icon(Lucide::Radio, 20.0));
+                        ui.add(crate::ui::components::icon(ui, Lucide::Radio, 20.0));
                         ui.label("尚未添加通道");
                         ui.label(
                             RichText::new("使用上方 + 按钮添加")
                                 .font(crate::theme::sans_font(11.0, 400))
-                                .color(crate::theme::TEXT_MUTED),
+                                .color(palette.text_muted),
                         );
                     });
                 });
@@ -210,11 +212,11 @@ fn render_channel_list(ui: &mut Ui, panel_state: &mut ResourcePanelState, can_ed
                         .is_some_and(|position| row_rect.contains(position))
                 });
                 let fill = if selected {
-                    crate::theme::ACCENT.gamma_multiply(0.14)
+                    palette.accent.gamma_multiply(0.14)
                 } else if hovered {
-                    crate::theme::BG_TERTIARY
+                    palette.bg_tertiary
                 } else {
-                    crate::theme::BG_SECONDARY
+                    palette.bg_secondary
                 };
                 ui.painter()
                     .rect_filled(row_rect, egui::CornerRadius::same(4), fill);
@@ -222,7 +224,7 @@ fn render_channel_list(ui: &mut Ui, panel_state: &mut ResourcePanelState, can_ed
                     ui.painter().rect_stroke(
                         row_rect,
                         egui::CornerRadius::same(4),
-                        egui::Stroke::new(1.0, crate::theme::ACCENT.gamma_multiply(0.35)),
+                        egui::Stroke::new(1.0, palette.accent.gamma_multiply(0.35)),
                         egui::StrokeKind::Inside,
                     );
                 }
@@ -252,9 +254,9 @@ fn render_channel_list(ui: &mut Ui, panel_state: &mut ResourcePanelState, can_ed
                                     RichText::new(&channel_label)
                                         .font(crate::theme::sans_font(13.0, 500))
                                         .color(if selected {
-                                            crate::theme::TEXT_PRIMARY
+                                            palette.text_primary
                                         } else {
-                                            crate::theme::TEXT_SECONDARY
+                                            palette.text_secondary
                                         }),
                                 )
                                 .sense(egui::Sense::click()),
@@ -279,9 +281,9 @@ fn render_channel_list(ui: &mut Ui, panel_state: &mut ResourcePanelState, can_ed
                                         actions,
                                         Lucide::Trash,
                                         13.0,
-                                        crate::theme::TEXT_MUTED,
+                                        palette.text_muted,
                                         &format!("删除 CAN {}", bus_id + 1),
-                                        crate::theme::BG_TERTIARY,
+                                        palette.bg_tertiary,
                                         egui::Stroke::NONE,
                                     )
                                 })
@@ -306,6 +308,7 @@ fn render_channel_detail(
     resources: &[DbcResource],
     can_edit: bool,
 ) {
+    let palette = crate::theme::palette(ui.ctx());
     let Some(bus_id) = panel_state.selected_channel else {
         ui.centered_and_justified(|ui| {
             ui.label("选择或添加一个通道以查看配置。");
@@ -323,17 +326,17 @@ fn render_channel_detail(
 
     ui.add_space(10.0);
     ui.horizontal(|ui| {
-        ui.add(crate::ui::components::icon(Lucide::Network, 15.0));
+        ui.add(crate::ui::components::icon(ui, Lucide::Network, 15.0));
         ui.label(
             RichText::new("硬件映射")
                 .font(crate::theme::sans_font(12.0, 500))
-                .color(crate::theme::TEXT_MUTED),
+                .color(palette.text_muted),
         );
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.label(
                 RichText::new("暂未支持")
                     .font(crate::theme::sans_font(10.0, 400))
-                    .color(crate::theme::TEXT_MUTED),
+                    .color(palette.text_muted),
             );
         });
     });
@@ -348,13 +351,13 @@ fn render_channel_detail(
                 Lucide::ChevronRight
             },
             14.0,
-            crate::theme::TEXT_SECONDARY,
+            palette.text_secondary,
             if panel_state.database_expanded {
                 "折叠数据库节点"
             } else {
                 "展开数据库节点"
             },
-            crate::theme::BG_TERTIARY,
+            palette.bg_tertiary,
             egui::Stroke::NONE,
         )
         .clicked()
@@ -364,21 +367,21 @@ fn render_channel_detail(
                 panel_state.resource_picker_open = false;
             }
         }
-        ui.add(crate::ui::components::icon(Lucide::Database, 15.0));
+        ui.add(crate::ui::components::icon(ui, Lucide::Database, 15.0));
         ui.label(
             RichText::new("数据库")
                 .font(crate::theme::sans_font(12.0, 500))
-                .color(crate::theme::TEXT_PRIMARY),
+                .color(palette.text_primary),
         );
         egui::Frame::new()
-            .fill(crate::theme::BG_TERTIARY)
+            .fill(palette.bg_tertiary)
             .corner_radius(egui::CornerRadius::same(3))
             .inner_margin(egui::Margin::symmetric(5, 2))
             .show(ui, |ui| {
                 ui.label(
                     RichText::new(paths.len().to_string())
                         .font(crate::theme::mono_font(10.0, 400))
-                        .color(crate::theme::TEXT_SECONDARY),
+                        .color(palette.text_secondary),
                 );
             });
 
@@ -386,9 +389,9 @@ fn render_channel_detail(
             ui,
             Lucide::CircleQuestionMark,
             14.0,
-            crate::theme::TEXT_MUTED,
+            palette.text_muted,
             "数据库节点说明",
-            crate::theme::BG_TERTIARY,
+            palette.bg_tertiary,
             egui::Stroke::NONE,
         );
         help_button.clone().on_hover_text(
@@ -408,7 +411,7 @@ fn render_channel_detail(
                         "管理当前通道绑定的 DBC。点击添加按钮绑定文件；拖动手柄调整顺序，点击解绑图标移除。",
                     )
                     .font(crate::theme::sans_font(11.0, 400))
-                    .color(crate::theme::TEXT_SECONDARY),
+                    .color(palette.text_secondary),
                 );
             });
     });
@@ -422,7 +425,7 @@ fn render_channel_detail(
                     ui.label(
                         RichText::new("尚未绑定 DBC")
                             .font(crate::theme::sans_font(11.0, 400))
-                            .color(crate::theme::TEXT_MUTED),
+                            .color(palette.text_muted),
                     );
                 }
                 let mut reorder = None;
@@ -430,30 +433,34 @@ fn render_channel_detail(
                 for (index, path) in paths.iter().enumerate() {
                     let (_, dropped) = ui.dnd_drop_zone::<usize, _>(
                         egui::Frame::new()
-                            .fill(crate::theme::BG_SECONDARY)
+                            .fill(palette.bg_secondary)
                             .inner_margin(egui::Margin::same(0)),
                         |row| {
                             row.set_min_width(row.available_width());
                             row.set_min_height(36.0);
                             row.horizontal_centered(|row| {
                                 egui::Frame::new()
-                                    .fill(crate::theme::BG_TERTIARY)
+                                    .fill(palette.bg_tertiary)
                                     .corner_radius(egui::CornerRadius::same(3))
                                     .inner_margin(egui::Margin::symmetric(5, 3))
                                     .show(row, |row| {
                                         row.label(
                                             RichText::new(format!("{:02}", index + 1))
                                                 .font(crate::theme::mono_font(10.0, 400))
-                                                .color(crate::theme::TEXT_MUTED),
+                                                .color(palette.text_muted),
                                         );
                                     });
-                                row.add(crate::ui::components::icon(Lucide::FileText, 15.0));
+                                row.add(crate::ui::components::icon(
+                                    row,
+                                    Lucide::FileText,
+                                    15.0,
+                                ));
                                 let filename = file_name(path);
                                 row.add(
                                     egui::Label::new(
                                         RichText::new(&filename)
                                             .font(crate::theme::sans_font(12.0, 400))
-                                            .color(crate::theme::TEXT_PRIMARY),
+                                            .color(palette.text_primary),
                                     )
                                     .truncate(),
                                 )
@@ -467,9 +474,9 @@ fn render_channel_detail(
                                                     actions,
                                                     Lucide::Link2Off,
                                                     14.0,
-                                                    crate::theme::TEXT_MUTED,
+                                                    palette.text_muted,
                                                     "解除绑定",
-                                                    crate::theme::BG_TERTIARY,
+                                                    palette.bg_tertiary,
                                                     egui::Stroke::NONE,
                                                 )
                                             })
@@ -492,9 +499,9 @@ fn render_channel_detail(
                                                             handle_ui,
                                                             Lucide::Grip,
                                                             14.0,
-                                                            crate::theme::TEXT_MUTED,
+                                                            palette.text_muted,
                                                             "拖动调整顺序；聚焦后可用方向键调整",
-                                                            crate::theme::BG_TERTIARY,
+                                                            palette.bg_tertiary,
                                                             egui::Stroke::NONE,
                                                         )
                                                     },
@@ -609,13 +616,13 @@ fn render_channel_detail(
         ui.painter().vline(
             child_start.x + 8.0,
             child_start.y..=child_end.y,
-            egui::Stroke::new(1.0, crate::theme::BORDER),
+            egui::Stroke::new(1.0, palette.border),
         );
     }
 
     if let Some(error) = panel_state.channel_error.as_deref() {
         ui.add_space(8.0);
-        ui.colored_label(crate::theme::ERROR, error);
+        ui.colored_label(palette.error, error);
     }
 }
 
@@ -701,6 +708,7 @@ pub(super) fn render_settings(
     state: &AppState,
     panel_state: &mut ResourcePanelState,
 ) {
+    let palette = crate::theme::palette(ctx);
     if !panel_state.channel_settings_open {
         return;
     }
@@ -709,11 +717,11 @@ pub(super) fn render_settings(
     let response = egui::Modal::new(egui::Id::unique(egui::IdSalt::new(
         "channel-config-settings-modal",
     )))
-    .backdrop_color(crate::theme::OVERLAY_BG)
+    .backdrop_color(palette.overlay_bg)
     .frame(
         egui::Frame::new()
-            .fill(crate::theme::BG_SECONDARY)
-            .stroke(egui::Stroke::new(1.0, crate::theme::BORDER))
+            .fill(palette.bg_secondary)
+            .stroke(egui::Stroke::new(1.0, palette.border))
             .corner_radius(egui::CornerRadius::same(6))
             .inner_margin(egui::Margin::same(16)),
     )
@@ -721,7 +729,7 @@ pub(super) fn render_settings(
         let can_edit = state.session.playback.state == PlaybackStatus::Stopped;
         ui.set_min_size(Vec2::new(560.0, 340.0));
         ui.horizontal(|ui| {
-            ui.add(crate::ui::components::icon(Lucide::Settings, 16.0));
+            ui.add(crate::ui::components::icon(ui, Lucide::Settings, 16.0));
             ui.heading("通道设置");
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if crate::ui::components::icon_button(ui, Lucide::X, 14.0, "关闭", true).clicked()
@@ -735,7 +743,7 @@ pub(super) fn render_settings(
         ui.label(
             RichText::new("重复 CAN ID 的处理方式")
                 .font(crate::theme::sans_font(13.0, 600))
-                .color(crate::theme::TEXT_PRIMARY),
+                .color(palette.text_primary),
         );
         ui.add_space(8.0);
         for (policy, label, description) in [
@@ -753,11 +761,11 @@ pub(super) fn render_settings(
             let selected = panel_state.channel_settings_draft == policy;
             egui::Frame::new()
                 .fill(if selected {
-                    crate::theme::ACCENT.gamma_multiply(0.10)
+                    palette.accent.gamma_multiply(0.10)
                 } else {
-                    crate::theme::BG_SECONDARY
+                    palette.bg_secondary
                 })
-                .stroke(egui::Stroke::new(1.0, crate::theme::BORDER))
+                .stroke(egui::Stroke::new(1.0, palette.border))
                 .corner_radius(egui::CornerRadius::same(4))
                 .inner_margin(egui::Margin::symmetric(10, 8))
                 .show(ui, |ui| {
@@ -767,14 +775,14 @@ pub(super) fn render_settings(
                             policy,
                             RichText::new(label)
                                 .font(crate::theme::sans_font(12.0, 600))
-                                .color(crate::theme::TEXT_PRIMARY),
+                                .color(palette.text_primary),
                         );
                     });
                     ui.indent(label, |ui| {
                         ui.label(
                             RichText::new(description)
                                 .font(crate::theme::sans_font(11.0, 400))
-                                .color(crate::theme::TEXT_SECONDARY),
+                                .color(palette.text_secondary),
                         );
                     });
                 });
@@ -785,7 +793,7 @@ pub(super) fn render_settings(
                 "设置作用于整个工程。标准帧与扩展帧分别处理，不会互相覆盖；DBC 顺序决定优先级。",
             )
             .font(crate::theme::sans_font(11.0, 400))
-            .color(crate::theme::TEXT_MUTED),
+            .color(palette.text_muted),
         );
         ui.add_space(12.0);
         ui.separator();

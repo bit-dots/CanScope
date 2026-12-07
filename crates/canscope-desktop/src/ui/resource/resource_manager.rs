@@ -9,13 +9,14 @@ pub(super) fn render(
     bindings: &[ChannelBinding],
     network_messages: &[canscope_app_core::DbcNetworkMessage],
 ) -> Vec<Event> {
+    let palette = crate::theme::palette(ui.ctx());
     let mut events = Vec::new();
     ui.horizontal(|ui| {
-        ui.add(crate::ui::components::icon(Lucide::FolderOpen, 16.0));
+        ui.add(crate::ui::components::icon(ui, Lucide::FolderOpen, 16.0));
         ui.label(
             RichText::new(&state.session.project.config.name)
                 .font(crate::theme::sans_font(13.0, 600))
-                .color(crate::theme::TEXT_PRIMARY),
+                .color(palette.text_primary),
         );
     });
     ui.horizontal(|ui| {
@@ -35,7 +36,7 @@ pub(super) fn render(
         }
     });
     ui.horizontal(|ui| {
-        ui.add(crate::ui::components::icon(Lucide::Search, 14.0));
+        ui.add(crate::ui::components::icon(ui, Lucide::Search, 14.0));
         let search_width = (ui.available_width() - 24.0).max(64.0);
         ui.add(
             egui::TextEdit::singleline(&mut panel_state.explorer_search)
@@ -83,6 +84,7 @@ fn render_project_tree(
     query: &str,
     events: &mut Vec<Event>,
 ) {
+    let palette = crate::theme::palette(ui.ctx());
     section_label(ui, "工程文件");
     let databases = matching_database_bindings(bindings, query);
     let key = "project:databases";
@@ -110,7 +112,7 @@ fn render_project_tree(
                         Some("DBC"),
                         Some(&path),
                         false,
-                        crate::theme::TEXT_PRIMARY,
+                        palette.text_primary,
                     );
                 }
             }
@@ -148,7 +150,7 @@ fn render_project_tree(
                     None,
                     Some(path),
                     false,
-                    crate::theme::TEXT_PRIMARY,
+                    palette.text_primary,
                 );
             } else {
                 tree_empty(
@@ -194,9 +196,9 @@ fn render_project_tree(
             } else {
                 for (id, title, minimized) in &panels {
                     let color = if *minimized {
-                        crate::theme::TEXT_MUTED
+                        palette.text_muted
                     } else {
-                        crate::theme::TEXT_PRIMARY
+                        palette.text_primary
                     };
                     if tree_leaf(
                         ui,
@@ -228,6 +230,7 @@ fn render_network_tree(
     query: &str,
     events: &mut Vec<Event>,
 ) {
+    let palette = crate::theme::palette(ui.ctx());
     let messages: Vec<_> = network_messages
         .iter()
         .filter(|message| {
@@ -370,7 +373,7 @@ fn render_network_tree(
                                                         None,
                                                         None,
                                                         true,
-                                                        crate::theme::TEXT_PRIMARY,
+                                                        palette.text_primary,
                                                     ) {
                                                         events.push(select_can_id_filter(
                                                             state,
@@ -417,6 +420,7 @@ fn tree_node(
     force_open: bool,
     add_body: impl FnOnce(&mut Ui),
 ) -> bool {
+    let palette = crate::theme::palette(ui.ctx());
     let response = tree_row(
         ui,
         Some(if force_open { true } else { stored_open }),
@@ -424,7 +428,7 @@ fn tree_node(
         label,
         meta,
         badge,
-        crate::theme::TEXT_PRIMARY,
+        palette.text_primary,
         true,
     );
     let clicked = response.clicked();
@@ -468,6 +472,7 @@ fn tree_row(
     color: egui::Color32,
     interactive: bool,
 ) -> egui::Response {
+    let palette = crate::theme::palette(ui.ctx());
     let sense = if interactive {
         Sense::click()
     } else {
@@ -475,14 +480,13 @@ fn tree_row(
     };
     let (rect, response) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 28.0), sense);
     if interactive && response.hovered() {
-        ui.painter()
-            .rect_filled(rect, 0.0, crate::theme::BG_TERTIARY);
+        ui.painter().rect_filled(rect, 0.0, palette.bg_tertiary);
     }
     if response.has_focus() {
         ui.painter().rect_stroke(
             rect.shrink(1.0),
             2.0,
-            egui::Stroke::new(2.0, crate::theme::FOCUS_RING),
+            egui::Stroke::new(2.0, palette.focus_ring),
             egui::StrokeKind::Inside,
         );
     }
@@ -494,6 +498,7 @@ fn tree_row(
             row.spacing_mut().item_spacing.x = 5.0;
             if let Some(open) = expanded {
                 row.add(crate::ui::components::icon(
+                    row,
                     if open {
                         Lucide::ChevronDown
                     } else {
@@ -502,7 +507,7 @@ fn tree_row(
                     14.0,
                 ));
             }
-            row.add(crate::ui::components::icon(icon, 14.0));
+            row.add(crate::ui::components::icon(row, icon, 14.0));
             row.add(
                 egui::Label::new(
                     RichText::new(label)
@@ -516,14 +521,14 @@ fn tree_row(
                     right.label(
                         RichText::new(badge)
                             .font(crate::theme::sans_font(9.0, 400))
-                            .color(crate::theme::TEXT_MUTED),
+                            .color(palette.text_muted),
                     );
                 }
                 if let Some(meta) = meta {
                     right.label(
                         RichText::new(meta)
                             .font(crate::theme::mono_font(9.0, 400))
-                            .color(crate::theme::TEXT_SECONDARY),
+                            .color(palette.text_secondary),
                     );
                 }
             });
@@ -534,19 +539,21 @@ fn tree_row(
 }
 
 fn section_label(ui: &mut Ui, label: &str) {
+    let palette = crate::theme::palette(ui.ctx());
     ui.add_space(6.0);
     ui.label(
         RichText::new(label)
             .font(crate::theme::sans_font(10.0, 600))
-            .color(crate::theme::TEXT_MUTED),
+            .color(palette.text_muted),
     );
 }
 
 fn tree_empty(ui: &mut Ui, label: &str) {
+    let palette = crate::theme::palette(ui.ctx());
     ui.label(
         RichText::new(label)
             .font(crate::theme::sans_font(11.0, 400))
-            .color(crate::theme::TEXT_MUTED),
+            .color(palette.text_muted),
     );
 }
 

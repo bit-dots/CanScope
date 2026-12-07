@@ -83,30 +83,35 @@ pub(super) fn render(
 }
 
 fn render_titlebar(ui: &mut Ui, close_dialog: &mut bool) {
+    let palette = crate::theme::palette(ui.ctx());
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 36.0), Sense::hover());
     ui.painter().line_segment(
         [rect.left_bottom(), rect.right_bottom()],
-        egui::Stroke::new(1.0, crate::theme::BORDER),
+        egui::Stroke::new(1.0, palette.border),
     );
     ui.scope_builder(
         UiBuilder::new()
             .max_rect(rect.shrink2(Vec2::new(14.0, 0.0)))
             .layout(Layout::left_to_right(Align::Center)),
         |titlebar| {
-            titlebar.add(crate::ui::components::icon(Lucide::Database, 14.0));
+            titlebar.add(crate::ui::components::icon(
+                titlebar,
+                Lucide::Database,
+                14.0,
+            ));
             titlebar.label(
                 RichText::new("数据库")
                     .font(crate::theme::sans_font(12.0, 600))
-                    .color(crate::theme::TEXT_SECONDARY),
+                    .color(palette.text_secondary),
             );
             titlebar.with_layout(Layout::right_to_left(Align::Center), |titlebar| {
                 if crate::ui::components::icon_button_ghost_with_color(
                     titlebar,
                     Lucide::X,
                     14.0,
-                    crate::theme::TEXT_SECONDARY,
+                    palette.text_secondary,
                     "关闭",
-                    crate::theme::BG_TERTIARY,
+                    palette.bg_tertiary,
                     egui::Stroke::NONE,
                 )
                 .clicked()
@@ -117,9 +122,9 @@ fn render_titlebar(ui: &mut Ui, close_dialog: &mut bool) {
                     titlebar,
                     Lucide::CircleQuestionMark,
                     14.0,
-                    crate::theme::TEXT_SECONDARY,
+                    palette.text_secondary,
                     "帮助",
-                    crate::theme::BG_TERTIARY,
+                    palette.bg_tertiary,
                     egui::Stroke::NONE,
                 )
                 .on_hover_ui(|ui| {
@@ -139,10 +144,11 @@ fn render_toolbar(
     can_edit: bool,
     events: &mut Vec<Event>,
 ) {
+    let palette = crate::theme::palette(ui.ctx());
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 38.0), Sense::hover());
     ui.painter().line_segment(
         [rect.left_bottom(), rect.right_bottom()],
-        egui::Stroke::new(1.0, crate::theme::BORDER),
+        egui::Stroke::new(1.0, palette.border),
     );
     ui.scope_builder(
         UiBuilder::new()
@@ -155,9 +161,9 @@ fn render_toolbar(
                         toolbar,
                         Lucide::FilePlus,
                         16.0,
-                        crate::theme::TEXT_SECONDARY,
+                        palette.text_secondary,
                         "添加文件",
-                        crate::theme::BG_TERTIARY,
+                        palette.bg_tertiary,
                         egui::Stroke::NONE,
                     )
                 })
@@ -174,9 +180,9 @@ fn render_toolbar(
                             toolbar,
                             Lucide::FileX,
                             16.0,
-                            crate::theme::TEXT_SECONDARY,
+                            palette.text_secondary,
                             "移除选中文件",
-                            crate::theme::BG_TERTIARY,
+                            palette.bg_tertiary,
                             egui::Stroke::NONE,
                         )
                     },
@@ -192,9 +198,9 @@ fn render_toolbar(
                     toolbar,
                     Lucide::RefreshCw,
                     16.0,
-                    crate::theme::TEXT_MUTED,
+                    palette.text_muted,
                     "刷新功能暂未支持",
-                    crate::theme::BG_TERTIARY,
+                    palette.bg_tertiary,
                     egui::Stroke::NONE,
                 )
             });
@@ -205,9 +211,9 @@ fn render_toolbar(
                         toolbar,
                         Lucide::Info,
                         16.0,
-                        crate::theme::TEXT_SECONDARY,
+                        palette.text_secondary,
                         "属性",
-                        crate::theme::BG_TERTIARY,
+                        palette.bg_tertiary,
                         egui::Stroke::NONE,
                     )
                 })
@@ -223,9 +229,9 @@ fn render_toolbar(
                         toolbar,
                         Lucide::Trash,
                         16.0,
-                        crate::theme::TEXT_SECONDARY,
+                        palette.text_secondary,
                         "清空全部",
-                        crate::theme::BG_TERTIARY,
+                        palette.bg_tertiary,
                         egui::Stroke::NONE,
                     )
                 })
@@ -244,7 +250,7 @@ fn render_toolbar(
                 toolbar.label(
                     RichText::new(format!("{} 个文件", resources.len()))
                         .font(crate::theme::sans_font(11.0, 400))
-                        .color(crate::theme::TEXT_SECONDARY),
+                        .color(palette.text_secondary),
                 );
             }
         },
@@ -252,6 +258,7 @@ fn render_toolbar(
 }
 
 fn toolbar_separator(ui: &mut Ui) {
+    let palette = crate::theme::palette(ui.ctx());
     let (rect, _) = ui.allocate_exact_size(Vec2::new(11.0, 20.0), Sense::hover());
     let center_x = rect.center().x;
     ui.painter().line_segment(
@@ -259,7 +266,7 @@ fn toolbar_separator(ui: &mut Ui) {
             egui::pos2(center_x, rect.top()),
             egui::pos2(center_x, rect.bottom()),
         ],
-        egui::Stroke::new(1.0, crate::theme::BORDER),
+        egui::Stroke::new(1.0, palette.border),
     );
 }
 
@@ -274,10 +281,11 @@ fn render_content(
     can_edit: bool,
     events: &mut Vec<Event>,
 ) {
+    let palette = crate::theme::palette(ui.ctx());
     if resources.is_empty() {
         let center = content_rect.center();
         let font = crate::theme::sans_font(13.0, 400);
-        let text_color = crate::theme::TEXT_MUTED;
+        let text_color = palette.text_muted;
         let lead = "暂无文件，点击";
         let tail = "添加";
         let lead_width = ui
@@ -305,7 +313,7 @@ fn render_content(
                 ui.add(
                     Lucide::File
                         .size(24.0)
-                        .color(crate::theme::TEXT_MUTED.gamma_multiply(0.25))
+                        .color(palette.text_muted.gamma_multiply(0.25))
                         .stroke_width(1.2),
                 );
             },
@@ -320,7 +328,7 @@ fn render_content(
                 ui.add(
                     Lucide::FilePlus
                         .size(12.0)
-                        .color(crate::theme::ACCENT)
+                        .color(palette.accent)
                         .stroke_width(2.0),
                 );
                 ui.label(RichText::new(tail).font(font).color(text_color));
@@ -369,7 +377,7 @@ fn render_content(
                 egui::pos2(table_rect.right(), content_rect.top()),
                 egui::pos2(table_rect.right(), content_rect.bottom()),
             ],
-            egui::Stroke::new(1.0, crate::theme::BORDER),
+            egui::Stroke::new(1.0, palette.border),
         );
         let mut sidebar = ui.new_child(
             UiBuilder::new()
@@ -440,13 +448,13 @@ fn render_table(
 }
 
 fn render_table_header(ui: &mut Ui) {
+    let palette = crate::theme::palette(ui.ctx());
     let width = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 30.0), Sense::hover());
-    ui.painter()
-        .rect_filled(rect, 0.0, crate::theme::BG_SECONDARY);
+    ui.painter().rect_filled(rect, 0.0, palette.bg_secondary);
     ui.painter().line_segment(
         [rect.left_bottom(), rect.right_bottom()],
-        egui::Stroke::new(2.0, crate::theme::BORDER),
+        egui::Stroke::new(2.0, palette.border),
     );
 
     let (name_rect, type_rect, channel_rect) = column_rects(rect);
@@ -463,7 +471,7 @@ fn render_table_header(ui: &mut Ui) {
         header_cell.label(
             RichText::new(text)
                 .font(crate::theme::sans_font(12.0, 600))
-                .color(crate::theme::TEXT_SECONDARY),
+                .color(palette.text_secondary),
         );
     }
     paint_column_dividers(ui, rect, name_rect.right(), type_rect.right());
@@ -480,6 +488,7 @@ fn render_resource_row(
     can_edit: bool,
     events: &mut Vec<Event>,
 ) {
+    let palette = crate::theme::palette(ui.ctx());
     let width = ui.available_width();
     let (row_rect, row_response) = ui.allocate_exact_size(Vec2::new(width, 30.0), Sense::click());
     let selected = panel_state.selected_resources.contains(&resource.path);
@@ -490,23 +499,23 @@ fn render_resource_row(
             .is_some_and(|position| row_rect.contains(position))
     });
     let fill = if selected {
-        crate::theme::ACCENT.gamma_multiply(0.14)
+        palette.accent.gamma_multiply(0.14)
     } else if hovered {
-        crate::theme::BG_TERTIARY
+        palette.bg_tertiary
     } else {
-        crate::theme::BG_SECONDARY
+        palette.bg_secondary
     };
     ui.painter()
         .rect_filled(row_rect, egui::CornerRadius::ZERO, fill);
     ui.painter().line_segment(
         [row_rect.left_bottom(), row_rect.right_bottom()],
-        egui::Stroke::new(1.0, crate::theme::BORDER.gamma_multiply(0.6)),
+        egui::Stroke::new(1.0, palette.border.gamma_multiply(0.6)),
     );
     if selected {
         ui.painter().rect_filled(
             egui::Rect::from_min_size(row_rect.min, Vec2::new(2.0, row_rect.height())),
             0.0,
-            crate::theme::ACCENT,
+            palette.accent,
         );
     }
     row_response.widget_info(|| {
@@ -554,12 +563,12 @@ fn render_resource_row(
                 .insert(resource.path.clone());
         }
     }
-    name_cell.add(crate::ui::components::icon(Lucide::File, 14.0));
+    name_cell.add(crate::ui::components::icon(ui, Lucide::File, 14.0));
     name_cell.add(
         egui::Label::new(
             RichText::new(&resource.name)
                 .font(crate::theme::sans_font(13.0, 500))
-                .color(crate::theme::TEXT_PRIMARY),
+                .color(palette.text_primary),
         )
         .truncate(),
     );
@@ -575,13 +584,9 @@ fn render_resource_row(
         .and_then(|extension| extension.to_str())
         .is_some_and(|extension| extension.eq_ignore_ascii_case("ldf"));
     let (file_type, badge_color, text_color) = if is_ldf {
-        (
-            "LDF",
-            crate::theme::TEXT_SECONDARY,
-            crate::theme::TEXT_SECONDARY,
-        )
+        ("LDF", palette.text_secondary, palette.text_secondary)
     } else {
-        ("DBC", crate::theme::ACCENT, crate::theme::ACCENT)
+        ("DBC", palette.accent, palette.accent)
     };
     egui::Frame::new()
         .fill(badge_color.gamma_multiply(0.16))
@@ -617,7 +622,7 @@ fn render_resource_row(
             .selected_text(
                 RichText::new(channel_label)
                     .font(crate::theme::sans_font(11.0, 400))
-                    .color(crate::theme::TEXT_PRIMARY),
+                    .color(palette.text_primary),
             )
             .width((channel_rect.width() - 12.0).max(80.0))
             .show_ui(ui, |ui| {
@@ -679,6 +684,7 @@ fn render_resource_details(
     resource_nodes: &HashMap<PathBuf, &[String]>,
     panel_state: &mut ResourcePanelState,
 ) {
+    let palette = crate::theme::palette(ui.ctx());
     let messages = resource_messages
         .get(&resource.path)
         .copied()
@@ -705,7 +711,7 @@ fn render_resource_details(
     nodes.extend(messages_by_node);
 
     if let Some(error) = &resource.error {
-        ui.label(RichText::new(error).color(crate::theme::ERROR));
+        ui.label(RichText::new(error).color(palette.error));
         return;
     }
     let messages_key = format!("{}:messages", resource.path.display());
@@ -777,11 +783,11 @@ fn render_resource_details(
 }
 
 fn render_detail_section_header(ui: &mut Ui, title: &str, count: usize, expanded: bool) -> bool {
+    let palette = crate::theme::palette(ui.ctx());
     let (rect, response) =
         ui.allocate_exact_size(Vec2::new(ui.available_width(), 28.0), Sense::click());
     if response.hovered() {
-        ui.painter()
-            .rect_filled(rect, 0.0, crate::theme::BG_SECONDARY);
+        ui.painter().rect_filled(rect, 0.0, palette.bg_secondary);
     }
     let mut row = ui.new_child(
         UiBuilder::new()
@@ -789,6 +795,7 @@ fn render_detail_section_header(ui: &mut Ui, title: &str, count: usize, expanded
             .layout(Layout::left_to_right(Align::Center)),
     );
     row.add(crate::ui::components::icon(
+        ui,
         if expanded {
             Lucide::ChevronDown
         } else {
@@ -796,17 +803,17 @@ fn render_detail_section_header(ui: &mut Ui, title: &str, count: usize, expanded
         },
         12.0,
     ));
-    row.add(crate::ui::components::icon(Lucide::Layers, 12.0));
+    row.add(crate::ui::components::icon(ui, Lucide::Layers, 12.0));
     row.label(
         RichText::new(title)
             .font(crate::theme::sans_font(11.0, 600))
-            .color(crate::theme::TEXT_SECONDARY),
+            .color(palette.text_secondary),
     );
     row.with_layout(Layout::right_to_left(Align::Center), |row| {
         row.label(
             RichText::new(count.to_string())
                 .font(crate::theme::mono_font(10.0, 400))
-                .color(crate::theme::TEXT_MUTED),
+                .color(palette.text_muted),
         );
     });
     response.widget_info(|| {
@@ -822,11 +829,11 @@ fn render_detail_node(
     signal_count: usize,
     expanded: bool,
 ) -> bool {
+    let palette = crate::theme::palette(ui.ctx());
     let (rect, response) =
         ui.allocate_exact_size(Vec2::new(ui.available_width(), 26.0), Sense::click());
     if response.hovered() {
-        ui.painter()
-            .rect_filled(rect, 0.0, crate::theme::BG_SECONDARY);
+        ui.painter().rect_filled(rect, 0.0, palette.bg_secondary);
     }
     let mut row = ui.new_child(
         UiBuilder::new()
@@ -837,6 +844,7 @@ fn render_detail_node(
         reserve_disclosure_slot(&mut row);
     } else {
         row.add(crate::ui::components::icon(
+            ui,
             if expanded {
                 Lucide::ChevronDown
             } else {
@@ -845,17 +853,17 @@ fn render_detail_node(
             12.0,
         ));
     }
-    row.add(crate::ui::components::icon(Lucide::Cpu, 12.0));
+    row.add(crate::ui::components::icon(ui, Lucide::Cpu, 12.0));
     row.label(
         RichText::new(name)
             .font(crate::theme::sans_font(12.0, 600))
-            .color(crate::theme::TEXT_PRIMARY),
+            .color(palette.text_primary),
     );
     row.with_layout(Layout::right_to_left(Align::Center), |row| {
         row.label(
             RichText::new(format!("{message_count} msgs · {signal_count} sigs"))
                 .font(crate::theme::sans_font(10.0, 400))
-                .color(crate::theme::TEXT_MUTED),
+                .color(palette.text_muted),
         );
     });
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, message_count > 0, name));
@@ -870,12 +878,12 @@ fn render_detail_message(
     include_sender: bool,
     panel_state: &mut ResourcePanelState,
 ) {
+    let palette = crate::theme::palette(ui.ctx());
     let expanded = panel_state.database_expanded_messages.contains(&key);
     let (rect, response) =
         ui.allocate_exact_size(Vec2::new(ui.available_width(), 26.0), Sense::click());
     if response.hovered() {
-        ui.painter()
-            .rect_filled(rect, 0.0, crate::theme::BG_SECONDARY);
+        ui.painter().rect_filled(rect, 0.0, palette.bg_secondary);
     }
     let mut row = ui.new_child(
         UiBuilder::new()
@@ -886,6 +894,7 @@ fn render_detail_message(
         reserve_disclosure_slot(&mut row);
     } else {
         row.add(crate::ui::components::icon(
+            ui,
             if expanded {
                 Lucide::ChevronDown
             } else {
@@ -894,11 +903,11 @@ fn render_detail_message(
             12.0,
         ));
     }
-    row.add(crate::ui::components::icon(Lucide::Mail, 12.0));
+    row.add(crate::ui::components::icon(ui, Lucide::Mail, 12.0));
     row.label(
         RichText::new(&message.name)
             .font(crate::theme::sans_font(12.0, 600))
-            .color(crate::theme::TEXT_PRIMARY),
+            .color(palette.text_primary),
     );
     let sender = if include_sender && !message.sender.is_empty() {
         format!(" · {}", message.sender)
@@ -914,7 +923,7 @@ fn render_detail_message(
             sender
         ))
         .font(crate::theme::mono_font(11.0, 400))
-        .color(crate::theme::ACCENT),
+        .color(palette.accent),
     );
     response
         .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, message.name.clone()));
@@ -945,7 +954,7 @@ fn render_detail_message(
                     range
                 ),
                 crate::theme::sans_font(11.0, 500),
-                crate::theme::TEXT_PRIMARY,
+                palette.text_primary,
             );
             if !signal.unit.is_empty() {
                 ui.painter().text(
@@ -953,7 +962,7 @@ fn render_detail_message(
                     Align2::RIGHT_CENTER,
                     &signal.unit,
                     crate::theme::sans_font(10.0, 400),
-                    crate::theme::TEXT_SECONDARY,
+                    palette.text_secondary,
                 );
             }
         }
@@ -969,13 +978,14 @@ fn reserve_disclosure_slot(ui: &mut Ui) {
 }
 
 fn tree_detail_empty(ui: &mut Ui, text: &str) {
+    let palette = crate::theme::palette(ui.ctx());
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 28.0), Sense::hover());
     ui.painter().text(
         egui::pos2(rect.left() + 44.0, rect.center().y),
         Align2::LEFT_CENTER,
         text,
         crate::theme::sans_font(11.0, 400),
-        crate::theme::TEXT_MUTED,
+        palette.text_muted,
     );
 }
 
@@ -986,13 +996,14 @@ fn toggle_tree_key(keys: &mut std::collections::BTreeSet<String>, key: String) {
 }
 
 fn render_properties(ui: &mut Ui, panel_state: &mut ResourcePanelState, resource: &DbcResource) {
+    let palette = crate::theme::palette(ui.ctx());
     let (header_rect, _) =
         ui.allocate_exact_size(Vec2::new(ui.available_width(), 34.0), Sense::hover());
     ui.painter()
-        .rect_filled(header_rect, 0.0, crate::theme::BG_SECONDARY);
+        .rect_filled(header_rect, 0.0, palette.bg_secondary);
     ui.painter().line_segment(
         [header_rect.left_bottom(), header_rect.right_bottom()],
-        egui::Stroke::new(1.0, crate::theme::BORDER),
+        egui::Stroke::new(1.0, palette.border),
     );
     let mut header = ui.new_child(
         UiBuilder::new()
@@ -1002,16 +1013,16 @@ fn render_properties(ui: &mut Ui, panel_state: &mut ResourcePanelState, resource
     header.label(
         RichText::new("文件属性")
             .font(crate::theme::sans_font(11.0, 600))
-            .color(crate::theme::TEXT_SECONDARY),
+            .color(palette.text_secondary),
     );
     header.with_layout(Layout::right_to_left(Align::Center), |ui| {
         if crate::ui::components::icon_button_ghost_with_color(
             ui,
             Lucide::X,
             12.0,
-            crate::theme::TEXT_SECONDARY,
+            palette.text_secondary,
             "关闭属性面板",
-            crate::theme::BG_TERTIARY,
+            palette.bg_tertiary,
             egui::Stroke::NONE,
         )
         .clicked()
@@ -1026,11 +1037,11 @@ fn render_properties(ui: &mut Ui, panel_state: &mut ResourcePanelState, resource
             ui.vertical(|ui| {
                 ui.add_space(20.0);
                 ui.vertical_centered(|ui| {
-                    ui.add(crate::ui::components::icon(Lucide::File, 28.0));
+                    ui.add(crate::ui::components::icon(ui, Lucide::File, 28.0));
                     ui.label(
                         RichText::new(&resource.name)
                             .font(crate::theme::sans_font(15.0, 600))
-                            .color(crate::theme::TEXT_PRIMARY),
+                            .color(palette.text_primary),
                     );
                 });
                 ui.add_space(16.0);
@@ -1050,23 +1061,23 @@ fn render_properties(ui: &mut Ui, panel_state: &mut ResourcePanelState, resource
                 });
                 property_label(ui, "状态");
                 ui.label(if let Some(error) = &resource.error {
-                    RichText::new(error).color(crate::theme::ERROR)
+                    RichText::new(error).color(palette.error)
                 } else if resource.loaded {
-                    RichText::new("已加载").color(crate::theme::TEXT_PRIMARY)
+                    RichText::new("已加载").color(palette.text_primary)
                 } else {
-                    RichText::new("加载中…").color(crate::theme::TEXT_SECONDARY)
+                    RichText::new("加载中…").color(palette.text_secondary)
                 });
                 property_label(ui, "完整路径");
                 egui::Frame::new()
-                    .fill(crate::theme::BG_PRIMARY)
-                    .stroke(egui::Stroke::new(1.0, crate::theme::BORDER))
+                    .fill(palette.bg_primary)
+                    .stroke(egui::Stroke::new(1.0, palette.border))
                     .corner_radius(egui::CornerRadius::same(5))
                     .inner_margin(egui::Margin::symmetric(8, 6))
                     .show(ui, |ui| {
                         ui.label(
                             RichText::new(resource.path.display().to_string())
                                 .font(crate::theme::mono_font(11.0, 400))
-                                .color(crate::theme::TEXT_SECONDARY),
+                                .color(palette.text_secondary),
                         );
                     });
             });
@@ -1074,11 +1085,12 @@ fn render_properties(ui: &mut Ui, panel_state: &mut ResourcePanelState, resource
 }
 
 fn property_label(ui: &mut Ui, text: &str) {
+    let palette = crate::theme::palette(ui.ctx());
     ui.add_space(10.0);
     ui.label(
         RichText::new(text)
             .font(crate::theme::sans_font(10.0, 600))
-            .color(crate::theme::TEXT_SECONDARY),
+            .color(palette.text_secondary),
     );
 }
 
@@ -1089,10 +1101,11 @@ fn render_statusbar(
     can_edit: bool,
     error: Option<&str>,
 ) {
+    let palette = crate::theme::palette(ui.ctx());
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 28.0), Sense::hover());
     ui.painter().line_segment(
         [rect.left_top(), rect.right_top()],
-        egui::Stroke::new(1.0, crate::theme::BORDER),
+        egui::Stroke::new(1.0, palette.border),
     );
     ui.scope_builder(
         UiBuilder::new()
@@ -1100,12 +1113,12 @@ fn render_statusbar(
             .layout(Layout::left_to_right(Align::Center)),
         |status| {
             if let Some(error) = error {
-                status.colored_label(crate::theme::ERROR, error);
+                status.colored_label(palette.error, error);
             } else if resources.is_empty() {
                 status.label(
                     RichText::new("未加载数据库文件")
                         .font(crate::theme::sans_font(11.0, 400))
-                        .color(crate::theme::TEXT_SECONDARY),
+                        .color(palette.text_secondary),
                 );
             } else {
                 status.label(
@@ -1119,7 +1132,7 @@ fn render_statusbar(
                         }
                     ))
                     .font(crate::theme::sans_font(11.0, 400))
-                    .color(crate::theme::TEXT_SECONDARY),
+                    .color(palette.text_secondary),
                 );
             }
             if !can_edit {
@@ -1127,7 +1140,7 @@ fn render_statusbar(
                     status.label(
                         RichText::new("停止回放后才能修改数据库资源")
                             .font(crate::theme::sans_font(10.0, 400))
-                            .color(crate::theme::WARNING),
+                            .color(palette.warning),
                     );
                 });
             }
@@ -1154,10 +1167,11 @@ fn column_rects(rect: egui::Rect) -> (egui::Rect, egui::Rect, egui::Rect) {
 }
 
 fn paint_column_dividers(ui: &Ui, rect: egui::Rect, name_right: f32, type_right: f32) {
+    let palette = crate::theme::palette(ui.ctx());
     for x in [name_right, type_right] {
         ui.painter().line_segment(
             [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
-            egui::Stroke::new(1.0, crate::theme::BORDER.gamma_multiply(0.3)),
+            egui::Stroke::new(1.0, palette.border.gamma_multiply(0.3)),
         );
     }
 }
