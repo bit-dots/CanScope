@@ -1662,6 +1662,8 @@ mod tests {
     use canscope_chartdata::{ChartDataStore, MemoryBudget, Precision, SeriesKey, SeriesMeta};
     use egui_kittest::{Harness, kittest::Queryable};
     use parking_lot::RwLock;
+    use std::cell::Cell;
+    use std::rc::Rc;
     use std::sync::Arc;
 
     fn chart_state() -> (AppState, PanelId) {
@@ -1948,6 +1950,95 @@ mod tests {
         let view = &state.chart.as_ref().unwrap().view;
         assert!(matches!(view.x, XView::Manual { .. }));
         assert!(view.x_range(120.0).1 - view.x_range(120.0).0 < 60.0);
+    }
+
+    #[test]
+    fn lane_scroll_wheel_only_moves_when_pointer_is_over_track() {
+        let (_, panel_id) = chart_state();
+        let visible = (0..5)
+            .map(|index| SeriesKey {
+                bus_id: 0,
+                can_id: 1,
+                is_extended: false,
+                signal_name: format!("signal-{index}").into(),
+            })
+            .collect::<Vec<_>>();
+        let offset = Rc::new(Cell::new(0.0));
+        let observed_offset = Rc::clone(&offset);
+        let mut harness = Harness::builder()
+            .allow_missing_glyphs()
+            .build_ui(move |ui| {
+                let layout = layout::compute_lanes(
+                    (0.0, 0.0, 100.0, 100.0),
+                    &visible,
+                    LaneMode::Split,
+                    observed_offset.get(),
+                );
+                observed_offset.set(handle_lane_scrollbar(ui, panel_id, &layout));
+            });
+
+        harness.hover_at(Pos2::new(96.0, 50.0));
+        harness.run();
+        harness.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -30.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+            modifiers: egui::Modifiers::NONE,
+        });
+        harness.run();
+        assert!(offset.get() > 0.0);
+
+        harness.hover_at(Pos2::new(80.0, 50.0));
+        harness.run();
+        harness.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -30.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+            modifiers: egui::Modifiers::NONE,
+        });
+        harness.run();
+        assert_eq!(offset.get(), 30.0);
+    }
+
+    #[test]
+    fn lane_scroll_thumb_can_be_dragged() {
+        let (_, panel_id) = chart_state();
+        let visible = (0..5)
+            .map(|index| SeriesKey {
+                bus_id: 0,
+                can_id: 1,
+                is_extended: false,
+                signal_name: format!("signal-{index}").into(),
+            })
+            .collect::<Vec<_>>();
+        let offset = Rc::new(Cell::new(0.0));
+        let observed_offset = Rc::clone(&offset);
+        let mut harness = Harness::builder()
+            .allow_missing_glyphs()
+            .build_ui(move |ui| {
+                let layout = layout::compute_lanes(
+                    (0.0, 0.0, 100.0, 100.0),
+                    &visible,
+                    LaneMode::Split,
+                    observed_offset.get(),
+                );
+                observed_offset.set(handle_lane_scrollbar(ui, panel_id, &layout));
+            });
+        let start = Pos2::new(96.0, 12.0);
+        let end = Pos2::new(96.0, 80.0);
+
+        harness.hover_at(start);
+        harness.run();
+        harness.drag_at(start);
+        harness.run();
+        harness.hover_at(end);
+        harness.run();
+        harness.drop_at(end);
+        harness.run();
+
+        assert!(offset.get() > 0.0);
     }
 
     #[test]
