@@ -6,7 +6,7 @@ mod lod;
 mod query;
 mod store;
 
-pub use budget::{MemoryBudget, PinToken};
+pub use budget::{MemoryBudget, PinToken, available_system_memory_bytes};
 pub use chunk::{CHUNK_CAPACITY, Chunk, ChunkAppendError, RawColumn};
 pub use error::AppendError;
 pub use key::{Precision, SeriesKey, SeriesMeta};
