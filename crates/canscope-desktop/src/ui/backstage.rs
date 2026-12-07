@@ -80,12 +80,13 @@ impl BackstageSection {
 }
 
 fn nav_item(ui: &mut Ui, section: BackstageSection, selected: bool) -> bool {
+    let palette = crate::theme::palette(ui.ctx());
     let (rect, response) =
         ui.allocate_exact_size(Vec2::new(ui.available_width(), 40.0), Sense::click());
     let fill = if selected {
-        theme::ACCENT
+        palette.accent
     } else if response.hovered() {
-        theme::BG_TERTIARY
+        palette.bg_tertiary
     } else {
         egui::Color32::TRANSPARENT
     };
@@ -94,11 +95,11 @@ fn nav_item(ui: &mut Ui, section: BackstageSection, selected: bool) -> bool {
     }
 
     let color = if selected {
-        theme::ACCENT_FOREGROUND
+        palette.accent_foreground
     } else if section == BackstageSection::CloseProject {
-        theme::ERROR
+        palette.error
     } else {
-        theme::TEXT_PRIMARY
+        palette.text_primary
     };
     ui.painter().text(
         rect.left_center() + egui::vec2(24.0, 0.0),
@@ -117,6 +118,7 @@ pub fn render(
     project_loaded: bool,
     recent_projects: &[RecentProjectEntry],
 ) -> Vec<BackstageAction> {
+    let palette = crate::theme::palette(ctx);
     let mut actions = Vec::new();
     if !state.open {
         return actions;
@@ -136,14 +138,14 @@ pub fn render(
             area_ui.set_min_size(screen.size());
             area_ui.set_max_size(screen.size());
             egui::Frame::new()
-                .fill(theme::BG_PRIMARY)
+                .fill(palette.bg_primary)
                 .show(area_ui, |ui| {
                     ui.set_min_size(screen.size());
                     ui.set_max_size(screen.size());
                     let header_rect =
                         Rect::from_min_size(screen.min, Vec2::new(screen.width(), 48.0));
                     ui.painter()
-                        .rect_filled(header_rect, 0.0, theme::BG_SECONDARY);
+                        .rect_filled(header_rect, 0.0, palette.bg_secondary);
                     ui.scope_builder(
                         UiBuilder::new()
                             .max_rect(header_rect.shrink2(Vec2::new(16.0, 0.0)))
@@ -152,7 +154,7 @@ pub fn render(
                             if header
                                 .add(
                                     egui::Button::image_and_text(
-                                        components::icon(Lucide::ArrowLeft, 16.0).image(),
+                                        components::icon(header, Lucide::ArrowLeft, 16.0).image(),
                                         "返回",
                                     )
                                     .frame_when_inactive(false),
@@ -166,13 +168,13 @@ pub fn render(
                             header.label(
                                 RichText::new("CanScope")
                                     .font(theme::sans_font(14.0, 600))
-                                    .color(theme::TEXT_SECONDARY),
+                                    .color(palette.text_secondary),
                             );
                         },
                     );
                     ui.painter().line_segment(
                         [header_rect.left_bottom(), header_rect.right_bottom()],
-                        egui::Stroke::new(1.0, theme::BORDER),
+                        egui::Stroke::new(1.0, palette.border),
                     );
 
                     let body_rect = Rect::from_min_max(
@@ -181,7 +183,8 @@ pub fn render(
                     );
                     let nav_rect =
                         Rect::from_min_size(body_rect.min, Vec2::new(200.0, body_rect.height()));
-                    ui.painter().rect_filled(nav_rect, 0.0, theme::BG_SECONDARY);
+                    ui.painter()
+                        .rect_filled(nav_rect, 0.0, palette.bg_secondary);
                     ui.scope_builder(UiBuilder::new().max_rect(nav_rect), |nav| {
                         nav.spacing_mut().item_spacing.y = 0.0;
                         nav.add_space(12.0);
@@ -193,7 +196,7 @@ pub fn render(
                     });
                     ui.painter().line_segment(
                         [nav_rect.right_top(), nav_rect.right_bottom()],
-                        egui::Stroke::new(1.0, theme::BORDER),
+                        egui::Stroke::new(1.0, palette.border),
                     );
 
                     let content_rect = Rect::from_min_max(
@@ -228,6 +231,7 @@ fn render_content(
     recent_projects: &[RecentProjectEntry],
     actions: &mut Vec<BackstageAction>,
 ) {
+    let palette = crate::theme::palette(ui.ctx());
     match section {
         BackstageSection::New => {
             heading(
@@ -288,7 +292,7 @@ fn render_content(
                     ui.label(
                         RichText::new("最近工程")
                             .font(theme::sans_font(13.0, 600))
-                            .color(theme::TEXT_PRIMARY),
+                            .color(palette.text_primary),
                     );
                     if ui.small_button("清空列表").clicked() {
                         actions.push(BackstageAction::ClearRecent);
@@ -301,15 +305,15 @@ fn render_content(
                         rect,
                         4.0,
                         if ui.rect_contains_pointer(rect) {
-                            theme::BG_TERTIARY
+                            palette.bg_tertiary
                         } else {
-                            theme::BG_SECONDARY
+                            palette.bg_secondary
                         },
                     );
                     ui.painter().rect_stroke(
                         rect,
                         4.0,
-                        egui::Stroke::new(1.0, theme::BORDER),
+                        egui::Stroke::new(1.0, palette.border),
                         egui::StrokeKind::Inside,
                     );
                     ui.scope_builder(
@@ -321,20 +325,20 @@ fn render_content(
                                 row.label(
                                     RichText::new(&project.name)
                                         .font(theme::sans_font(13.0, 500))
-                                        .color(theme::TEXT_PRIMARY),
+                                        .color(palette.text_primary),
                                 );
                                 row.with_layout(Layout::right_to_left(Align::Center), |row| {
                                     row.label(
                                         RichText::new(&project.opened_at)
                                             .font(theme::sans_font(11.0, 400))
-                                            .color(theme::TEXT_SECONDARY),
+                                            .color(palette.text_secondary),
                                     );
                                 });
                             });
                             row.label(
                                 RichText::new(&project.path)
                                     .font(theme::mono_font(11.0, 400))
-                                    .color(theme::TEXT_SECONDARY),
+                                    .color(palette.text_secondary),
                             );
                         },
                     );
@@ -403,12 +407,17 @@ fn render_content(
 }
 
 fn action_button(ui: &mut Ui, label: &str, danger: bool) -> egui::Response {
-    let fill = if danger { theme::ERROR } else { theme::ACCENT };
+    let palette = crate::theme::palette(ui.ctx());
+    let fill = if danger {
+        palette.error
+    } else {
+        palette.accent
+    };
     ui.add(
         egui::Button::new(
             RichText::new(label)
                 .font(theme::sans_font(13.0, 500))
-                .color(theme::ACCENT_FOREGROUND),
+                .color(palette.accent_foreground),
         )
         .fill(fill)
         .corner_radius(egui::CornerRadius::same(4)),
@@ -416,16 +425,17 @@ fn action_button(ui: &mut Ui, label: &str, danger: bool) -> egui::Response {
 }
 
 fn heading(ui: &mut Ui, title: &str, description: &str) {
+    let palette = crate::theme::palette(ui.ctx());
     ui.label(
         RichText::new(title)
             .font(theme::sans_font(22.0, 600))
-            .color(theme::TEXT_PRIMARY),
+            .color(palette.text_primary),
     );
     ui.add_space(8.0);
     ui.label(
         RichText::new(description)
             .font(theme::sans_font(13.0, 400))
-            .color(theme::TEXT_SECONDARY),
+            .color(palette.text_secondary),
     );
     ui.add_space(24.0);
 }
@@ -438,14 +448,15 @@ fn template_card(
     template: NewProjectTemplate,
     actions: &mut Vec<BackstageAction>,
 ) {
+    let palette = crate::theme::palette(ui.ctx());
     let (rect, _) = ui.allocate_exact_size(Vec2::new(TEMPLATE_CARD_WIDTH, 168.0), Sense::hover());
     ui.painter().rect_filled(
         rect,
         6.0,
         if ui.rect_contains_pointer(rect) {
-            theme::BG_TERTIARY
+            palette.bg_tertiary
         } else {
-            theme::BG_SECONDARY
+            palette.bg_secondary
         },
     );
     ui.painter().rect_stroke(
@@ -454,9 +465,9 @@ fn template_card(
         egui::Stroke::new(
             1.0,
             if ui.rect_contains_pointer(rect) {
-                theme::ACCENT
+                palette.accent
             } else {
-                theme::BORDER
+                palette.border
             },
         ),
         egui::StrokeKind::Inside,
@@ -466,18 +477,18 @@ fn template_card(
             .max_rect(rect.shrink2(Vec2::new(16.0, 14.0)))
             .layout(Layout::top_down(Align::Min)),
         |card| {
-            card.add(components::icon_with_color(icon, 22.0, theme::ACCENT));
+            card.add(components::icon_with_color(icon, 22.0, palette.accent));
             card.add_space(12.0);
             card.label(
                 RichText::new(title)
                     .font(theme::sans_font(14.0, 600))
-                    .color(theme::TEXT_PRIMARY),
+                    .color(palette.text_primary),
             );
             card.add_space(6.0);
             card.label(
                 RichText::new(description)
                     .font(theme::sans_font(12.0, 400))
-                    .color(theme::TEXT_SECONDARY),
+                    .color(palette.text_secondary),
             );
         },
     );
