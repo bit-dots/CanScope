@@ -10,6 +10,16 @@ use tracing_subscriber::layer::Context;
 use tracing_subscriber::prelude::*;
 use tracing_subscriber::{EnvFilter, Layer};
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RuntimeLogEntry {
+    pub id: u64,
+    pub timestamp_ms: u64,
+    pub level: String,
+    pub target: String,
+    pub message: String,
+    pub details: String,
+}
+
 #[derive(Clone, Default)]
 pub struct RuntimeLogFilter {
     state: Arc<RwLock<RuntimeLogState>>,
@@ -19,7 +29,9 @@ pub struct RuntimeLogFilter {
 struct RuntimeLogState {
     levels: HashSet<String>,
     max_rows: usize,
-    entries: VecDeque<String>,
+    time_format: String,
+    next_id: u64,
+    entries: VecDeque<RuntimeLogEntry>,
 }
 
 #[derive(Default)]
@@ -44,6 +56,7 @@ impl RuntimeLogFilter {
         let mut state = self.state.write();
         state.levels = settings.levels.iter().cloned().collect();
         state.max_rows = settings.max_rows.max(1);
+        state.time_format.clone_from(&settings.time_format);
         while state.entries.len() > state.max_rows {
             state.entries.pop_front();
         }
@@ -57,8 +70,46 @@ impl RuntimeLogFilter {
             .any(|configured| configured.eq_ignore_ascii_case(level))
     }
 
-    pub fn entries(&self) -> Vec<String> {
+    pub fn entries(&self) -> Vec<RuntimeLogEntry> {
         self.state.read().entries.iter().cloned().collect()
+    }
+
+    pub fn max_rows(&self) -> usize {
+        self.state.read().max_rows
+    }
+
+    pub fn time_format(&self) -> String {
+        self.state.read().time_format.clone()
+    }
+
+    pub fn export_csv(&self) -> String {
+        let entries = self.entries();
+        let mut csv =
+            String::from("\u{feff}\"时间\",\"等级\",\"来源\",\"消息\",\"重复次数\",\"详情\"\r\n");
+        for entry in entries {
+            use std::fmt::Write as _;
+            let timestamp = chrono::DateTime::<chrono::Utc>::from_timestamp_millis(
+                entry.timestamp_ms.min(i64::MAX as u64) as i64,
+            )
+            .map(|timestamp| timestamp.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
+            .unwrap_or_default();
+            let level = if entry.level == "warn" {
+                "warning"
+            } else {
+                &entry.level
+            };
+            let _ = writeln!(
+                csv,
+                "{},{},{},{},{},{}\r",
+                csv_field(&timestamp),
+                csv_field(level),
+                csv_field(&entry.target),
+                csv_field(&entry.message),
+                csv_field("1"),
+                csv_field(&entry.details)
+            );
+        }
+        csv
     }
 
     pub fn clear(&self) {
@@ -79,25 +130,37 @@ where
         event.record(&mut visitor);
 
         let metadata = event.metadata();
-        let mut entry = format!("{} {}", metadata.level(), metadata.target());
-        if let Some(message) = visitor.message {
-            entry.push_str(": ");
-            entry.push_str(&message);
-        }
-        for field in visitor.fields {
-            entry.push(' ');
-            entry.push_str(&field);
-        }
-
         let mut state = self.state.write();
         if state.max_rows == 0 {
-            state.max_rows = LogSettings::default().max_rows;
+            let settings = LogSettings::default();
+            state.max_rows = settings.max_rows;
+            state.time_format = settings.time_format;
         }
-        state.entries.push_back(entry);
+        state.next_id = state.next_id.saturating_add(1);
+        let id = state.next_id;
+        let timestamp_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis()
+            .min(u128::from(u64::MAX)) as u64;
+        state.entries.push_back(RuntimeLogEntry {
+            id,
+            timestamp_ms,
+            level: metadata.level().as_str().to_ascii_lowercase(),
+            target: metadata.target().to_owned(),
+            message: visitor
+                .message
+                .unwrap_or_else(|| metadata.name().to_owned()),
+            details: visitor.fields.join(" "),
+        });
         while state.entries.len() > state.max_rows {
             state.entries.pop_front();
         }
     }
+}
+
+fn csv_field(value: &str) -> String {
+    format!("\"{}\"", value.replace('"', "\"\""))
 }
 
 pub fn initialize() -> RuntimeLogFilter {
@@ -152,10 +215,27 @@ mod tests {
 
         let entries = filter.entries();
         assert_eq!(entries.len(), 2);
-        assert!(entries[0].contains("second"));
-        assert!(entries[1].contains("third"));
+        assert_eq!(entries[0].message, "second");
+        assert_eq!(entries[1].message, "third");
 
         filter.clear();
         assert!(filter.entries().is_empty());
+    }
+
+    #[test]
+    fn csv_export_escapes_quotes_and_commas() {
+        let filter = RuntimeLogFilter::default();
+        filter.update(&LogSettings::default());
+
+        tracing::dispatcher::with_default(
+            &tracing::Dispatch::new(tracing_subscriber::registry().with(filter.clone())),
+            || tracing::info!(detail = "a,b", "a \"quoted\" message"),
+        );
+
+        let csv = filter.export_csv();
+        assert!(csv.starts_with("\u{feff}\"时间\",\"等级\",\"来源\",\"消息\""));
+        assert!(csv.contains("\"a \"\"quoted\"\" message\""));
+        assert!(csv.contains("\"detail=\"\"a,b\"\"\""));
+        assert!(csv.ends_with("\r\n"));
     }
 }
