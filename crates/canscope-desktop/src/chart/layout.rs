@@ -531,7 +531,7 @@ pub fn draw_lane_grid(
 
 pub fn draw_lane_separators(ui: &Ui, plot: Rect, lanes: &[LaneRect]) {
     let palette = crate::theme::palette(ui.ctx());
-    let stroke = egui::Stroke::new(1.0, palette.border.gamma_multiply(0.65));
+    let stroke = egui::Stroke::new(1.5, palette.border);
     let painter = ui.painter().with_clip_rect(plot);
 
     for pair in lanes.windows(2) {
@@ -638,21 +638,27 @@ mod tests {
             draw_lane_separators(ui, plot, &lanes);
         });
 
-        let boundary_ys: Vec<_> = output
+        let boundary_lines: Vec<_> = output
             .shapes
             .iter()
             .filter_map(|shape| match &shape.shape {
-                egui::Shape::LineSegment { points, .. }
+                egui::Shape::LineSegment { points, stroke }
                     if [100.0, 103.0, 106.0].contains(&points[0].y) =>
                 {
-                    Some(points[0].y)
+                    Some((points[0].y, *stroke))
                 }
                 _ => None,
             })
             .collect();
         output.textures_delta.clear();
 
-        assert_eq!(boundary_ys, [103.0]);
+        assert_eq!(boundary_lines.len(), 1);
+        assert_eq!(boundary_lines[0].0, 103.0);
+        assert_eq!(boundary_lines[0].1.width, 1.5);
+        assert_eq!(
+            boundary_lines[0].1.color,
+            crate::theme::palette(&context).border
+        );
     }
 
     #[test]
