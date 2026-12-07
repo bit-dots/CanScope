@@ -48,6 +48,7 @@ pub fn render(
 
     let workspace_rect = workspace_rect(root);
     state.workspace = workspace_rect;
+    paint_workspace_background(root, workspace_rect, palette);
     let mut changed_rects = Vec::new();
     for panel in &state.panels {
         if panel.snap == canscope_app_core::SnapState::Maximized {
@@ -727,6 +728,11 @@ fn app_rect_to_egui(rect: PanelRect) -> egui::Rect {
     )
 }
 
+fn paint_workspace_background(root: &Ui, workspace: PanelRect, palette: &crate::theme::Palette) {
+    root.painter()
+        .rect_filled(app_rect_to_egui(workspace), 0.0, palette.bg_primary);
+}
+
 fn panel_area_id(id: PanelId) -> Id {
     Id::unique(("panel", id.0))
 }
@@ -907,6 +913,27 @@ mod tests {
             assert_eq!(workspace.height, bounds.height() - 88.0);
         });
         harness.run();
+    }
+
+    #[test]
+    fn workspace_background_uses_current_theme_palette() {
+        let context = egui::Context::default();
+        crate::theme::apply_theme(&context, canscope_app_core::ThemePreference::Light);
+        let mut output = context.run_ui(egui::RawInput::default(), |ui| {
+            let rect = ui.max_rect();
+            paint_workspace_background(
+                ui,
+                PanelRect::new(rect.left(), rect.top(), rect.width(), rect.height()),
+                crate::theme::palette(&context),
+            );
+        });
+        output.textures_delta.clear();
+
+        assert!(output.shapes.iter().any(|shape| matches!(
+            &shape.shape,
+            egui::Shape::Rect(rect)
+                if rect.fill == crate::theme::palette(&context).bg_primary
+        )));
     }
 
     #[test]
