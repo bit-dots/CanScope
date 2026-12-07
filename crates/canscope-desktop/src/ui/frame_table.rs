@@ -13,7 +13,9 @@ use egui::{Align, Layout, Sense, Ui, UiBuilder, Vec2};
 use egui_lucide::Lucide;
 
 use crate::data::session_runtime::{FrameLog, SessionRuntime};
-use crate::theme::{ACCENT, CHANGE_BYTE_BG, ERROR, SUCCESS, TEXT_SECONDARY, mono_font, sans_font};
+#[cfg(test)]
+use crate::theme::TEXT_SECONDARY;
+use crate::theme::{mono_font, sans_font};
 use crate::ui::frame_table_settings::FrameTableSettingsWindow;
 
 const ROW_HEIGHT: f32 = 28.0;
@@ -551,23 +553,24 @@ fn source_query_filter(filter: &FrameFilter) -> Option<FrameFilter> {
 }
 
 fn toolbar_menu_button(ui: &mut Ui, icon: Lucide, tooltip: &str, contents: impl FnOnce(&mut Ui)) {
+    let palette = crate::theme::palette(ui.ctx());
     ui.scope(|ui| {
         let widgets = &mut ui.visuals_mut().widgets;
         widgets.inactive.bg_fill = egui::Color32::TRANSPARENT;
         widgets.inactive.weak_bg_fill = egui::Color32::TRANSPARENT;
         widgets.inactive.bg_stroke = egui::Stroke::NONE;
-        widgets.hovered.bg_fill = crate::theme::BG_TERTIARY;
-        widgets.hovered.weak_bg_fill = crate::theme::BG_TERTIARY;
-        widgets.hovered.bg_stroke = egui::Stroke::new(1.0, crate::theme::BORDER);
-        widgets.active.bg_fill = crate::theme::BG_TERTIARY;
-        widgets.active.weak_bg_fill = crate::theme::BG_TERTIARY;
-        widgets.active.bg_stroke = egui::Stroke::new(1.0, crate::theme::BORDER);
-        widgets.open.bg_fill = crate::theme::BG_TERTIARY;
-        widgets.open.weak_bg_fill = crate::theme::BG_TERTIARY;
-        widgets.open.bg_stroke = egui::Stroke::new(1.0, crate::theme::BORDER);
+        widgets.hovered.bg_fill = palette.bg_tertiary;
+        widgets.hovered.weak_bg_fill = palette.bg_tertiary;
+        widgets.hovered.bg_stroke = egui::Stroke::new(1.0, palette.border);
+        widgets.active.bg_fill = palette.bg_tertiary;
+        widgets.active.weak_bg_fill = palette.bg_tertiary;
+        widgets.active.bg_stroke = egui::Stroke::new(1.0, palette.border);
+        widgets.open.bg_fill = palette.bg_tertiary;
+        widgets.open.weak_bg_fill = palette.bg_tertiary;
+        widgets.open.bg_stroke = egui::Stroke::new(1.0, palette.border);
 
-        let button = egui::Button::image(crate::ui::components::icon(icon, 14.0).image())
-            .right_text(crate::ui::components::icon(Lucide::ChevronDown, 10.0).image())
+        let button = egui::Button::image(crate::ui::components::icon(ui, icon, 14.0).image())
+            .right_text(crate::ui::components::icon(ui, Lucide::ChevronDown, 10.0).image())
             .min_size(egui::vec2(28.0, 28.0))
             .corner_radius(3.0);
         let (response, _) =
@@ -584,12 +587,12 @@ fn render_toolbar(
     now: f64,
     revision: u64,
 ) {
+    let palette = crate::theme::palette(ui.ctx());
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 40.0), Sense::hover());
-    ui.painter()
-        .rect_filled(rect, 0.0, crate::theme::BG_SECONDARY);
+    ui.painter().rect_filled(rect, 0.0, palette.bg_secondary);
     ui.painter().line_segment(
         [rect.left_bottom(), rect.right_bottom()],
-        egui::Stroke::new(1.0, crate::theme::BORDER),
+        egui::Stroke::new(1.0, palette.border),
     );
     ui.scope_builder(
         UiBuilder::new()
@@ -604,17 +607,17 @@ fn render_toolbar(
                     14.0,
                     color,
                     label,
-                    crate::theme::BG_TERTIARY,
-                    egui::Stroke::new(1.0, crate::theme::BORDER),
+                    palette.bg_tertiary,
+                    egui::Stroke::new(1.0, palette.border),
                 )
             };
             if button(
                 toolbar,
                 Lucide::SlidersHorizontal,
                 if state.show_properties {
-                    crate::theme::ACCENT
+                    palette.accent
                 } else {
-                    crate::theme::TEXT_SECONDARY
+                    palette.text_secondary
                 },
                 "查看报文属性",
             )
@@ -626,9 +629,9 @@ fn render_toolbar(
                 toolbar,
                 Lucide::Search,
                 if state.search_open {
-                    crate::theme::ACCENT
+                    palette.accent
                 } else {
-                    crate::theme::TEXT_SECONDARY
+                    palette.text_secondary
                 },
                 "查找报文",
             )
@@ -649,9 +652,9 @@ fn render_toolbar(
                 toolbar,
                 Lucide::Eraser,
                 if state.clear_confirm_until.is_some() {
-                    crate::theme::ERROR
+                    palette.error
                 } else {
-                    crate::theme::TEXT_SECONDARY
+                    palette.text_secondary
                 },
                 clear_label,
             )
@@ -684,9 +687,9 @@ fn render_toolbar(
                     Lucide::Pause
                 },
                 if state.table_paused {
-                    crate::theme::ACCENT
+                    palette.accent
                 } else {
-                    crate::theme::TEXT_SECONDARY
+                    palette.text_secondary
                 },
                 if state.table_paused {
                     "继续表格"
@@ -725,9 +728,9 @@ fn render_toolbar(
                 toolbar,
                 Lucide::ArrowBigDownDash,
                 if app_state.settings.frame.auto_scroll {
-                    crate::theme::ACCENT
+                    palette.accent
                 } else {
-                    crate::theme::TEXT_SECONDARY
+                    palette.text_secondary
                 },
                 if app_state.settings.frame.auto_scroll {
                     "关闭自动跟随"
@@ -743,10 +746,10 @@ fn render_toolbar(
                 toolbar,
                 Lucide::Settings,
                 16.0,
-                crate::theme::TEXT_SECONDARY,
+                palette.text_secondary,
                 "打开报文监控设置",
-                crate::theme::BG_TERTIARY,
-                egui::Stroke::new(1.0, crate::theme::BORDER),
+                palette.bg_tertiary,
+                egui::Stroke::new(1.0, palette.border),
             )
             .clicked()
             {
@@ -763,18 +766,18 @@ fn render_filter_bar(
     widths: &[f32],
     total_width: f32,
 ) {
+    let palette = crate::theme::palette(ui.ctx());
     let (rect, _) =
         ui.allocate_exact_size(Vec2::new(total_width, FILTER_BAR_HEIGHT), Sense::hover());
-    ui.painter()
-        .rect_filled(rect, 0.0, crate::theme::BG_SECONDARY);
+    ui.painter().rect_filled(rect, 0.0, palette.bg_secondary);
     ui.painter().line_segment(
         [rect.left_bottom(), rect.right_bottom()],
-        egui::Stroke::new(1.0, crate::theme::BORDER),
+        egui::Stroke::new(1.0, palette.border),
     );
     let mut x = rect.left() + UTILITY_COLUMN_WIDTH;
     ui.painter().line_segment(
         [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
-        egui::Stroke::new(1.0, crate::theme::BORDER),
+        egui::Stroke::new(1.0, palette.border),
     );
     for column in columns {
         let column_width = widths[column_index(*column)];
@@ -796,7 +799,7 @@ fn render_filter_bar(
         x += column_width;
         ui.painter().line_segment(
             [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
-            egui::Stroke::new(1.0, crate::theme::BORDER),
+            egui::Stroke::new(1.0, palette.border),
         );
     }
 }
@@ -918,6 +921,7 @@ fn render_filter_text_input(
     width: f32,
     id: &'static str,
 ) {
+    let palette = crate::theme::palette(ui.ctx());
     let response = ui.add_sized(
         Vec2::new(width, 18.0),
         egui::TextEdit::singleline(value)
@@ -929,9 +933,9 @@ fn render_filter_text_input(
     );
     if response.hovered() || response.has_focus() {
         let color = if response.has_focus() {
-            crate::theme::ACCENT.gamma_multiply(0.68)
+            palette.accent.gamma_multiply(0.68)
         } else {
-            crate::theme::BORDER.gamma_multiply(0.75)
+            palette.border.gamma_multiply(0.75)
         };
         ui.painter().rect_stroke(
             response.rect,
@@ -945,22 +949,20 @@ fn render_filter_text_input(
 }
 
 fn configure_filter_select(ui: &mut Ui) {
+    let palette = crate::theme::palette(ui.ctx());
     let visuals = ui.visuals_mut();
     visuals.widgets.inactive.bg_fill = egui::Color32::TRANSPARENT;
     visuals.widgets.inactive.weak_bg_fill = egui::Color32::TRANSPARENT;
     visuals.widgets.inactive.bg_stroke = egui::Stroke::NONE;
-    visuals.widgets.hovered.bg_fill = crate::theme::BG_TERTIARY.gamma_multiply(0.32);
-    visuals.widgets.hovered.weak_bg_fill = crate::theme::BG_TERTIARY.gamma_multiply(0.32);
-    visuals.widgets.hovered.bg_stroke =
-        egui::Stroke::new(1.0, crate::theme::BORDER.gamma_multiply(0.75));
-    visuals.widgets.active.bg_fill = crate::theme::BG_PRIMARY;
-    visuals.widgets.active.weak_bg_fill = crate::theme::BG_PRIMARY;
-    visuals.widgets.active.bg_stroke =
-        egui::Stroke::new(1.0, crate::theme::ACCENT.gamma_multiply(0.68));
-    visuals.widgets.open.bg_fill = crate::theme::BG_PRIMARY;
-    visuals.widgets.open.weak_bg_fill = crate::theme::BG_PRIMARY;
-    visuals.widgets.open.bg_stroke =
-        egui::Stroke::new(1.0, crate::theme::ACCENT.gamma_multiply(0.68));
+    visuals.widgets.hovered.bg_fill = palette.bg_tertiary.gamma_multiply(0.32);
+    visuals.widgets.hovered.weak_bg_fill = palette.bg_tertiary.gamma_multiply(0.32);
+    visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0, palette.border.gamma_multiply(0.75));
+    visuals.widgets.active.bg_fill = palette.bg_primary;
+    visuals.widgets.active.weak_bg_fill = palette.bg_primary;
+    visuals.widgets.active.bg_stroke = egui::Stroke::new(1.0, palette.accent.gamma_multiply(0.68));
+    visuals.widgets.open.bg_fill = palette.bg_primary;
+    visuals.widgets.open.weak_bg_fill = palette.bg_primary;
+    visuals.widgets.open.bg_stroke = egui::Stroke::new(1.0, palette.accent.gamma_multiply(0.68));
 }
 
 fn configure_filter_menu(ui: &mut Ui) {
@@ -988,12 +990,12 @@ fn short_direction_label(direction: FrameDirection) -> &'static str {
 }
 
 fn render_search_bar(ui: &mut Ui, state: &mut FrameTableState) {
+    let palette = crate::theme::palette(ui.ctx());
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 32.0), Sense::hover());
-    ui.painter()
-        .rect_filled(rect, 0.0, crate::theme::BG_SECONDARY);
+    ui.painter().rect_filled(rect, 0.0, palette.bg_secondary);
     ui.painter().line_segment(
         [rect.left_bottom(), rect.right_bottom()],
-        egui::Stroke::new(1.0, crate::theme::BORDER),
+        egui::Stroke::new(1.0, palette.border),
     );
     ui.scope_builder(
         UiBuilder::new()
@@ -1011,7 +1013,7 @@ fn render_search_bar(ui: &mut Ui, state: &mut FrameTableState) {
             }
             if !state.search.trim().is_empty() {
                 if state.search_matches.is_empty() {
-                    bar.colored_label(crate::theme::WARNING, "无结果");
+                    bar.colored_label(palette.warning, "无结果");
                 } else {
                     let current = state.search_result_index.map_or(0, |index| index + 1);
                     bar.label(format!(
@@ -1024,10 +1026,10 @@ fn render_search_bar(ui: &mut Ui, state: &mut FrameTableState) {
                 bar,
                 Lucide::ChevronUp,
                 12.0,
-                crate::theme::TEXT_SECONDARY,
+                palette.text_secondary,
                 "上一个结果",
-                crate::theme::BG_TERTIARY,
-                egui::Stroke::new(1.0, crate::theme::BORDER),
+                palette.bg_tertiary,
+                egui::Stroke::new(1.0, palette.border),
             )
             .clicked()
             {
@@ -1042,10 +1044,10 @@ fn render_search_bar(ui: &mut Ui, state: &mut FrameTableState) {
                 bar,
                 Lucide::ChevronDown,
                 12.0,
-                crate::theme::TEXT_SECONDARY,
+                palette.text_secondary,
                 "下一个结果",
-                crate::theme::BG_TERTIARY,
-                egui::Stroke::new(1.0, crate::theme::BORDER),
+                palette.bg_tertiary,
+                egui::Stroke::new(1.0, palette.border),
             )
             .clicked()
             {
@@ -1062,10 +1064,10 @@ fn render_search_bar(ui: &mut Ui, state: &mut FrameTableState) {
                 bar,
                 Lucide::X,
                 13.0,
-                crate::theme::TEXT_SECONDARY,
+                palette.text_secondary,
                 "关闭搜索",
-                crate::theme::BG_TERTIARY,
-                egui::Stroke::new(1.0, crate::theme::BORDER),
+                palette.bg_tertiary,
+                egui::Stroke::new(1.0, palette.border),
             )
             .clicked()
             {
@@ -1084,6 +1086,7 @@ pub fn render(
     revision: u64,
     start_time: Option<&str>,
 ) -> Vec<Event> {
+    let palette = crate::theme::palette(ui.ctx());
     let mut events = Vec::new();
     state.filter.time_format = app_state.settings.frame.time_format;
     let initial_filter = state.filter.clone();
@@ -1200,7 +1203,7 @@ pub fn render(
                     .allocate_exact_size(Vec2::new(4.0, table_height), egui::Sense::drag());
                 content_area
                     .painter()
-                    .rect_filled(divider_rect, 0.0, crate::theme::BORDER);
+                    .rect_filled(divider_rect, 0.0, palette.border);
                 let divider_response =
                     divider_response.on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
                 if divider_response.drag_started() {
@@ -1452,10 +1455,10 @@ pub fn render(
                                                     Vec2::new(UTILITY_COLUMN_WIDTH, ROW_HEIGHT),
                                                     egui::Button::image(frame_mark_star_image(
                                                         if marked || hovered {
-                                                            crate::theme::ACCENT
+                                                            palette.accent
                                                         } else {
                                                             color_with_alpha(
-                                                                crate::theme::TEXT_MUTED,
+                                                                palette.text_muted,
                                                                 0.55,
                                                             )
                                                         },
@@ -1561,7 +1564,10 @@ pub fn render(
                                                     match column {
                                                         FrameColumn::Type => {
                                                             let (foreground, background) =
-                                                                frame_type_badge_colors(&row.frame);
+                                                                frame_type_badge_colors(
+                                                                    &row.frame,
+                                                                    palette,
+                                                                );
                                                             render_badge_cell(
                                                                 ui, width, &text, foreground,
                                                                 background,
@@ -1570,9 +1576,9 @@ pub fn render(
                                                         FrameColumn::Direction => {
                                                             let (foreground, alpha) =
                                                                 if row.frame.is_tx {
-                                                                    (ACCENT, 0.14)
+                                                                    (palette.accent, 0.14)
                                                                 } else {
-                                                                    (TEXT_SECONDARY, 0.10)
+                                                                    (palette.text_secondary, 0.10)
                                                                 };
                                                             render_badge_cell(
                                                                 ui,
@@ -1586,27 +1592,27 @@ pub fn render(
                                                             let (font, color) = match column {
                                                                 FrameColumn::Time => (
                                                                     mono_font(11.0, 400),
-                                                                    crate::theme::TEXT_PRIMARY,
+                                                                    palette.text_primary,
                                                                 ),
                                                                 FrameColumn::Channel => (
                                                                     mono_font(10.5, 400),
-                                                                    TEXT_SECONDARY,
+                                                                    palette.text_secondary,
                                                                 ),
                                                                 FrameColumn::CanId => (
                                                                     mono_font(11.0, 500),
-                                                                    crate::theme::TEXT_PRIMARY,
+                                                                    palette.text_primary,
                                                                 ),
                                                                 FrameColumn::Name => (
                                                                     sans_font(11.0, 400),
-                                                                    crate::theme::TEXT_PRIMARY,
+                                                                    palette.text_primary,
                                                                 ),
                                                                 FrameColumn::Dlc => (
                                                                     mono_font(11.0, 400),
-                                                                    crate::theme::TEXT_PRIMARY,
+                                                                    palette.text_primary,
                                                                 ),
                                                                 _ => (
                                                                     sans_font(11.0, 400),
-                                                                    crate::theme::TEXT_PRIMARY,
+                                                                    palette.text_primary,
                                                                 ),
                                                             };
                                                             render_text_cell(
@@ -1646,7 +1652,7 @@ pub fn render(
                                             ],
                                             egui::Stroke::new(
                                                 1.0,
-                                                crate::theme::BORDER.gamma_multiply(0.3),
+                                                palette.border.gamma_multiply(0.3),
                                             ),
                                         );
                                         for (index, column) in columns.iter().enumerate() {
@@ -1659,7 +1665,7 @@ pub fn render(
                                                     ],
                                                     egui::Stroke::new(
                                                         1.0,
-                                                        crate::theme::BORDER.gamma_multiply(0.3),
+                                                        palette.border.gamma_multiply(0.3),
                                                     ),
                                                 );
                                             }
@@ -1671,7 +1677,7 @@ pub fn render(
                                             ],
                                             egui::Stroke::new(
                                                 1.0,
-                                                crate::theme::BORDER.gamma_multiply(0.6),
+                                                palette.border.gamma_multiply(0.6),
                                             ),
                                         );
                                         response.context_menu(|ui| {
@@ -1786,7 +1792,7 @@ pub fn render(
                                     icon_rect,
                                     Lucide::Activity
                                         .size(40.0)
-                                        .color(crate::theme::TEXT_SECONDARY.gamma_multiply(0.3))
+                                        .color(palette.text_secondary.gamma_multiply(0.3))
                                         .stroke_width(1.2),
                                 );
                             }
@@ -1856,6 +1862,7 @@ fn flattened_row(
 }
 
 fn render_signal_subrow(ui: &mut Ui, total_width: f32, signal: &canscope_app_core::DecodedSignal) {
+    let palette = crate::theme::palette(ui.ctx());
     let row_rect = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(total_width, ROW_HEIGHT));
     ui.painter()
         .rect_filled(row_rect, 0.0, ui.visuals().widgets.noninteractive.bg_fill);
@@ -1867,37 +1874,37 @@ fn render_signal_subrow(ui: &mut Ui, total_width: f32, signal: &canscope_app_cor
             row_ui.label(
                 egui::RichText::new(&signal.name)
                     .font(sans_font(11.0, 400))
-                    .color(crate::theme::TEXT_PRIMARY),
+                    .color(palette.text_primary),
             );
             row_ui.label(
                 egui::RichText::new("=")
                     .font(mono_font(10.5, 400))
-                    .color(crate::theme::TEXT_MUTED),
+                    .color(palette.text_muted),
             );
             row_ui.label(
                 egui::RichText::new(format!("{:.6}", signal.physical_value))
                     .font(mono_font(10.5, 400))
-                    .color(ACCENT),
+                    .color(palette.accent),
             );
             if !signal.unit.is_empty() {
                 row_ui.label(
                     egui::RichText::new(&signal.unit)
                         .font(sans_font(11.0, 400))
-                        .color(TEXT_SECONDARY),
+                        .color(palette.text_secondary),
                 );
             }
             if let Some(label) = signal.label.as_deref() {
                 row_ui.label(
                     egui::RichText::new(format!("({label})"))
                         .font(sans_font(11.0, 400))
-                        .color(TEXT_SECONDARY),
+                        .color(palette.text_secondary),
                 );
             }
             if let Some(comment) = signal.comment.as_deref() {
                 row_ui.label(
                     egui::RichText::new(format!("· {comment}"))
                         .font(sans_font(11.0, 400))
-                        .color(crate::theme::TEXT_MUTED),
+                        .color(palette.text_muted),
                 );
             }
         },
@@ -1911,6 +1918,7 @@ fn render_disclosure_cell(
     can_expand: bool,
     expanded: bool,
 ) -> bool {
+    let palette = crate::theme::palette(ui.ctx());
     let mut clicked = false;
     ui.allocate_ui_with_layout(
         Vec2::new(width, ROW_HEIGHT),
@@ -1923,7 +1931,8 @@ fn render_disclosure_cell(
                     Lucide::ChevronRight
                 };
                 let button = egui::Button::image(
-                    crate::ui::components::icon_with_color(icon, 12.0, TEXT_SECONDARY).image(),
+                    crate::ui::components::icon_with_color(icon, 12.0, palette.text_secondary)
+                        .image(),
                 )
                 .frame(false)
                 .min_size(Vec2::ZERO);
@@ -1946,7 +1955,7 @@ fn render_disclosure_cell(
                 egui::Label::new(
                     egui::RichText::new(text)
                         .font(mono_font(11.0, 400))
-                        .color(crate::theme::TEXT_PRIMARY),
+                        .color(palette.text_primary),
                 )
                 .truncate()
                 .selectable(false),
@@ -2026,12 +2035,12 @@ fn render_statusbar(
     total: u64,
     display_total: usize,
 ) {
+    let palette = crate::theme::palette(ui.ctx());
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 22.0), Sense::hover());
-    ui.painter()
-        .rect_filled(rect, 0.0, crate::theme::BG_SECONDARY);
+    ui.painter().rect_filled(rect, 0.0, palette.bg_secondary);
     ui.painter().line_segment(
         [rect.left_top(), rect.right_top()],
-        egui::Stroke::new(1.0, crate::theme::BORDER),
+        egui::Stroke::new(1.0, palette.border),
     );
     ui.scope_builder(
         UiBuilder::new()
@@ -2043,27 +2052,27 @@ fn render_statusbar(
                 status.label(
                     egui::RichText::new("已暂停")
                         .font(sans_font(10.5, 400))
-                        .color(crate::theme::ACCENT),
+                        .color(palette.accent),
                 );
             }
             if source_mode && state.table_paused {
                 status.label(
                     egui::RichText::new("已冻结当前源过滤结果；筛选变更在继续后生效")
                         .font(sans_font(10.5, 400))
-                        .color(crate::theme::ACCENT),
+                        .color(palette.accent),
                 );
             }
             if let Some(error) = &state.source_error {
                 status.label(
                     egui::RichText::new(format!("源查询失败：{error}"))
                         .font(sans_font(10.5, 400))
-                        .color(ERROR),
+                        .color(palette.error),
                 );
             } else if source_mode && state.requested_source_page.is_some() {
                 status.label(
                     egui::RichText::new("正在查询源报文…")
                         .font(sans_font(10.5, 400))
-                        .color(TEXT_SECONDARY),
+                        .color(palette.text_secondary),
                 );
             } else if total == 0 && !source_mode {
                 match &app_state.session.load {
@@ -2071,14 +2080,14 @@ fn render_statusbar(
                         status.label(
                             egui::RichText::new(format!("正在索引：{indexed_frames} 帧"))
                                 .font(sans_font(10.5, 400))
-                                .color(TEXT_SECONDARY),
+                                .color(palette.text_secondary),
                         );
                     }
                     LoadState::Error { message } => {
                         status.label(
                             egui::RichText::new(message)
                                 .font(sans_font(10.5, 400))
-                                .color(ERROR),
+                                .color(palette.error),
                         );
                     }
                     _ => {}
@@ -2089,7 +2098,7 @@ fn render_statusbar(
                 status.label(
                     egui::RichText::new(format!("查找 {current}/{}", state.search_matches.len()))
                         .font(sans_font(10.5, 400))
-                        .color(TEXT_SECONDARY),
+                        .color(palette.text_secondary),
                 );
             }
             status.with_layout(Layout::right_to_left(Align::Center), |status| {
@@ -2109,7 +2118,7 @@ fn render_statusbar(
                             format!("{total} / {display_total}")
                         })
                         .font(mono_font(11.0, 400))
-                        .color(TEXT_SECONDARY),
+                        .color(palette.text_secondary),
                     )
                     .on_hover_text("当前表格结果数 / 当前缓存报文数");
                 status
@@ -2117,9 +2126,9 @@ fn render_statusbar(
                         egui::RichText::new(format!("Err: {errors}"))
                             .font(mono_font(11.0, 400))
                             .color(if errors > 0 {
-                                ERROR.gamma_multiply(0.7)
+                                palette.error.gamma_multiply(0.7)
                             } else {
-                                TEXT_SECONDARY
+                                palette.text_secondary
                             }),
                     )
                     .on_hover_text("当前报文缓存中的错误帧");
@@ -2127,21 +2136,21 @@ fn render_statusbar(
                     .label(
                         egui::RichText::new(format!("TX: {transmitted}"))
                             .font(mono_font(11.0, 400))
-                            .color(TEXT_SECONDARY),
+                            .color(palette.text_secondary),
                     )
                     .on_hover_text("当前报文缓存中的发送帧");
                 status
                     .label(
                         egui::RichText::new(format!("RX: {received}"))
                             .font(mono_font(11.0, 400))
-                            .color(TEXT_SECONDARY),
+                            .color(palette.text_secondary),
                     )
                     .on_hover_text("当前报文缓存中的接收帧");
                 status
                     .label(
                         egui::RichText::new(format!("缓存估算: {cache_mb:.1} MB"))
                             .font(mono_font(11.0, 400))
-                            .color(TEXT_SECONDARY),
+                            .color(palette.text_secondary),
                     )
                     .on_hover_text("报文缓存与曲线缓存的近似内存占用");
             });
@@ -2235,6 +2244,7 @@ fn render_column_header(
     columns: &[FrameColumn],
     widths: &[f32],
 ) -> f32 {
+    let palette = crate::theme::palette(ui.ctx());
     let defaults = canscope_app_core::FrameSettings::default().column_widths;
     if settings.column_widths.len() < defaults.len() {
         settings.column_widths.resize(defaults.len(), 100.0);
@@ -2252,10 +2262,10 @@ fn render_column_header(
             .sum::<f32>();
     let (table_header, _) = ui.allocate_exact_size(Vec2::new(total_width, 32.0), Sense::hover());
     ui.painter()
-        .rect_filled(table_header, 0.0, crate::theme::BG_SECONDARY);
+        .rect_filled(table_header, 0.0, palette.bg_secondary);
     ui.painter().line_segment(
         [table_header.left_bottom(), table_header.right_bottom()],
-        egui::Stroke::new(2.0, crate::theme::BORDER),
+        egui::Stroke::new(2.0, palette.border),
     );
     let filter_toggle_rect = egui::Rect::from_center_size(
         egui::pos2(
@@ -2268,6 +2278,7 @@ fn render_column_header(
         filter_toggle_rect,
         egui::Button::image(
             crate::ui::components::icon(
+                ui,
                 if state.filter_bar_open {
                     Lucide::ChevronDown
                 } else {
@@ -2302,7 +2313,7 @@ fn render_column_header(
                 table_header.bottom(),
             ),
         ],
-        egui::Stroke::new(1.0, crate::theme::BORDER),
+        egui::Stroke::new(1.0, palette.border),
     );
     let mut x = table_header.left() + UTILITY_COLUMN_WIDTH;
     for column in columns {
@@ -2317,11 +2328,11 @@ fn render_column_header(
             egui::Align2::LEFT_CENTER,
             column_label(*column),
             sans_font(11.0, 600),
-            crate::theme::TEXT_SECONDARY,
+            palette.text_secondary,
         );
         ui.painter().line_segment(
             [cell.right_top(), cell.right_bottom()],
-            egui::Stroke::new(1.0, crate::theme::BORDER),
+            egui::Stroke::new(1.0, palette.border),
         );
         let resize_rect = egui::Rect::from_center_size(
             egui::pos2(cell.right(), cell.center().y),
@@ -2374,13 +2385,16 @@ fn color_with_alpha(color: egui::Color32, alpha: f32) -> egui::Color32 {
     color.gamma_multiply(alpha.clamp(0.0, 1.0))
 }
 
-fn frame_type_badge_colors(frame: &canscope_core::CanFrame) -> (egui::Color32, egui::Color32) {
+fn frame_type_badge_colors(
+    frame: &canscope_core::CanFrame,
+    palette: &crate::theme::Palette,
+) -> (egui::Color32, egui::Color32) {
     let (foreground, alpha) = if frame.is_error {
-        (ERROR, 0.18)
+        (palette.error, 0.18)
     } else if frame.is_fd {
-        (ACCENT, 0.18)
+        (palette.accent, 0.18)
     } else {
-        (SUCCESS, 0.16)
+        (palette.success, 0.16)
     };
     (foreground, color_with_alpha(foreground, alpha))
 }
@@ -2477,6 +2491,7 @@ fn render_data_cell(
     animate: bool,
     now: f64,
 ) {
+    let palette = crate::theme::palette(ui.ctx());
     let (cell_rect, _) = ui.allocate_exact_size(Vec2::new(width, ROW_HEIGHT), egui::Sense::hover());
     let painter = ui.painter().with_clip_rect(cell_rect);
     for (index, byte) in frame.payload().iter().enumerate() {
@@ -2494,7 +2509,7 @@ fn render_data_cell(
             && highlight_active
             && (!animate || (now * 4.0) as u64 % 2 == 0)
         {
-            painter.rect_filled(rect, 0.0, CHANGE_BYTE_BG);
+            painter.rect_filled(rect, 0.0, palette.change_byte_bg);
         }
         painter.text(
             rect.center(),
@@ -2677,9 +2692,10 @@ fn copy_row(row: &FrameRow) -> String {
 }
 
 fn render_properties_panel(ui: &mut Ui, state: &mut FrameTableState, session: &SessionRuntime) {
+    let palette = crate::theme::palette(ui.ctx());
     let panel_rect = ui.max_rect();
     ui.painter()
-        .rect_filled(panel_rect, 0.0, crate::theme::BG_SECONDARY);
+        .rect_filled(panel_rect, 0.0, palette.bg_secondary);
     ui.allocate_ui_with_layout(
         Vec2::new(ui.available_width(), 28.0),
         Layout::left_to_right(Align::Center),
@@ -2688,13 +2704,13 @@ fn render_properties_panel(ui: &mut Ui, state: &mut FrameTableState, session: &S
             header.strong("报文属性");
             if state.selected_indices.len() > 1 {
                 egui::Frame::new()
-                    .fill(ACCENT)
+                    .fill(palette.accent)
                     .corner_radius(egui::CornerRadius::same(8))
                     .inner_margin(egui::Margin::symmetric(5, 1))
                     .show(header, |ui| {
                         ui.label(
                             egui::RichText::new(state.selected_indices.len().to_string())
-                                .color(crate::theme::BG_PRIMARY)
+                                .color(palette.bg_primary)
                                 .strong(),
                         );
                     });
@@ -2704,10 +2720,10 @@ fn render_properties_panel(ui: &mut Ui, state: &mut FrameTableState, session: &S
                     header,
                     Lucide::X,
                     13.0,
-                    crate::theme::TEXT_SECONDARY,
+                    palette.text_secondary,
                     "关闭报文属性",
-                    crate::theme::BG_TERTIARY,
-                    egui::Stroke::new(1.0, crate::theme::BORDER),
+                    palette.bg_tertiary,
+                    egui::Stroke::new(1.0, palette.border),
                 )
                 .clicked()
                 {
@@ -2722,7 +2738,7 @@ fn render_properties_panel(ui: &mut Ui, state: &mut FrameTableState, session: &S
             egui::pos2(panel_rect.left(), header_bottom),
             egui::pos2(panel_rect.right(), header_bottom),
         ],
-        egui::Stroke::new(1.0, crate::theme::BORDER),
+        egui::Stroke::new(1.0, palette.border),
     );
 
     let content_height = ui.available_height().max(0.0);
@@ -2754,8 +2770,7 @@ fn render_properties_panel(ui: &mut Ui, state: &mut FrameTableState, session: &S
         Vec2::new(ui.available_width(), divider_height),
         Sense::drag(),
     );
-    ui.painter()
-        .rect_filled(divider_rect, 0.0, crate::theme::BORDER);
+    ui.painter().rect_filled(divider_rect, 0.0, palette.border);
     let divider_response = divider_response.on_hover_cursor(egui::CursorIcon::ResizeVertical);
     if divider_response.dragged() && split_space > 0.0 {
         let current_split = state.property_panel_split.unwrap_or(default_split);
@@ -2786,6 +2801,7 @@ fn render_properties(
     row: &FrameRow,
     previous_timestamp: Option<f64>,
 ) {
+    let palette = crate::theme::palette(ui.ctx());
     egui::ScrollArea::vertical()
         .id_salt("frame-properties-tree")
         .auto_shrink([false, false])
@@ -2832,7 +2848,7 @@ fn render_properties(
                     } else {
                         "CAN"
                     };
-                    let (foreground, background) = frame_type_badge_colors(&row.frame);
+                    let (foreground, background) = frame_type_badge_colors(&row.frame, palette);
                     render_property_badge(ui, "帧类型", frame_type, foreground, background);
                     if row.frame.is_fd {
                         render_property_value(
@@ -2879,19 +2895,23 @@ fn render_properties(
                 }
                 Ok(_) => {}
                 Err(error) => {
-                    ui.colored_label(ERROR, format!("DBC 解码失败：{error}"));
+                    ui.colored_label(palette.error, format!("DBC 解码失败：{error}"));
                 }
             }
         });
 }
 
 fn render_property_value(ui: &mut Ui, label: &str, value: &str) {
+    let palette = crate::theme::palette(ui.ctx());
     ui.allocate_ui_with_layout(
         Vec2::new((ui.available_width() - 12.0).max(0.0), 24.0),
         Layout::left_to_right(Align::Center),
         |row| {
             row.spacing_mut().item_spacing.x = 4.0;
-            row.add(egui::Label::new(egui::RichText::new(label).color(TEXT_SECONDARY)).truncate());
+            row.add(
+                egui::Label::new(egui::RichText::new(label).color(palette.text_secondary))
+                    .truncate(),
+            );
             row.with_layout(Layout::right_to_left(Align::Center), |value_ui| {
                 value_ui.add(egui::Label::new(egui::RichText::new(value).monospace()).truncate());
             });
@@ -2906,12 +2926,16 @@ fn render_property_badge(
     foreground: egui::Color32,
     background: egui::Color32,
 ) {
+    let palette = crate::theme::palette(ui.ctx());
     ui.allocate_ui_with_layout(
         Vec2::new((ui.available_width() - 12.0).max(0.0), 24.0),
         Layout::left_to_right(Align::Center),
         |row| {
             row.spacing_mut().item_spacing.x = 4.0;
-            row.add(egui::Label::new(egui::RichText::new(label).color(TEXT_SECONDARY)).truncate());
+            row.add(
+                egui::Label::new(egui::RichText::new(label).color(palette.text_secondary))
+                    .truncate(),
+            );
             row.with_layout(Layout::right_to_left(Align::Center), |value_ui| {
                 egui::Frame::new()
                     .fill(background)
@@ -2926,6 +2950,7 @@ fn render_property_badge(
 }
 
 fn render_property_data(ui: &mut Ui, state: &mut FrameTableState, row: &FrameRow) {
+    let palette = crate::theme::palette(ui.ctx());
     let bytes = row.frame.payload();
     ui.horizontal(|ui| {
         ui.label("数据");
@@ -2990,7 +3015,7 @@ fn render_property_data(ui: &mut Ui, state: &mut FrameTableState, row: &FrameRow
                     });
                     ui.add_space(2.0);
                     let (divider, _) = ui.allocate_exact_size(Vec2::new(1.0, 14.0), Sense::hover());
-                    ui.painter().rect_filled(divider, 0.0, crate::theme::BORDER);
+                    ui.painter().rect_filled(divider, 0.0, palette.border);
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 3.0;
                         for (column_index, value) in byte_row.iter().copied().enumerate() {
@@ -3003,13 +3028,13 @@ fn render_property_data(ui: &mut Ui, state: &mut FrameTableState, row: &FrameRow
                             };
                             ui.add_sized(
                                 Vec2::new(9.0, 21.0),
-                                egui::Label::new(
-                                    egui::RichText::new(character.to_string()).color(if selected {
-                                        ACCENT
+                                egui::Label::new(egui::RichText::new(character.to_string()).color(
+                                    if selected {
+                                        palette.accent
                                     } else {
-                                        TEXT_SECONDARY
-                                    }),
-                                ),
+                                        palette.text_secondary
+                                    },
+                                )),
                             );
                         }
                     });
@@ -4365,8 +4390,10 @@ mod tests {
                                                 false,
                                             );
                                         } else if *column == FrameColumn::Type {
-                                            let (foreground, background) =
-                                                frame_type_badge_colors(&frame);
+                                            let (foreground, background) = frame_type_badge_colors(
+                                                &frame,
+                                                crate::theme::palette(ui.ctx()),
+                                            );
                                             render_badge_cell(
                                                 ui,
                                                 width,
