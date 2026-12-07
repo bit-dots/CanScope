@@ -94,6 +94,19 @@ pub fn render(
         state.apply(canscope_app_core::Command::SetPanelRect { id, rect });
     }
 
+    let pointer_press_pos = root.ctx().input(|input| {
+        input
+            .pointer
+            .button_pressed(egui::PointerButton::Primary)
+            .then(|| input.pointer.interact_pos())
+            .flatten()
+    });
+    if let Some(pos) = pointer_press_pos
+        && let Some(panel_id) = panel_at_pointer(&root.ctx(), state, pos)
+    {
+        state.apply(canscope_app_core::Command::FocusPanel(panel_id));
+    }
+
     let mut z_ordered: Vec<_> = state
         .panels
         .iter()
@@ -295,9 +308,6 @@ pub fn render(
                         }
                         minimize_response.on_hover_text("最小化面板");
 
-                        if title_bar.clicked() {
-                            state.apply(canscope_app_core::Command::FocusPanel(panel_id));
-                        }
                         if title_bar.dragged() {
                             let delta = title_bar.drag_delta();
                             if let Some(target) = state.panel_mut(panel_id) {
@@ -728,6 +738,18 @@ fn raise_panel_layer(ctx: &egui::Context, id: PanelId, minimized: bool) {
     ctx.move_to_top(LayerId::new(Order::Middle, area_id));
 }
 
+fn panel_at_pointer(ctx: &egui::Context, state: &AppState, pos: Pos2) -> Option<PanelId> {
+    let layer_id = ctx.layer_id_at(pos)?;
+    if layer_id.order != Order::Middle {
+        return None;
+    }
+    state
+        .panels
+        .iter()
+        .find(|panel| panel.visible && !panel.minimized && panel_area_id(panel.id) == layer_id.id)
+        .map(|panel| panel.id)
+}
+
 fn workspace_rect(root: &Ui) -> PanelRect {
     let available = root.available_rect_before_wrap();
     PanelRect::new(
@@ -770,6 +792,96 @@ mod tests {
         assert_eq!(
             context.layer_id_at(Pos2::new(10.0, 10.0)),
             Some(LayerId::new(Order::Middle, panel_area_id(lower_panel)))
+        );
+    }
+
+    #[test]
+    fn clicking_an_exposed_panel_area_focuses_it() {
+        let context = egui::Context::default();
+        let mut state = AppState::default();
+        state.apply(canscope_app_core::Command::OpenPanel(PanelKind::Chart));
+        state.apply(canscope_app_core::Command::OpenPanel(
+            PanelKind::FrameMonitor,
+        ));
+        let chart_id = state
+            .panels
+            .iter()
+            .find(|panel| panel.kind == PanelKind::Chart)
+            .unwrap()
+            .id;
+        let monitor_id = state
+            .panels
+            .iter()
+            .find(|panel| panel.kind == PanelKind::FrameMonitor)
+            .unwrap()
+            .id;
+
+        let render_panels = |ui: &mut Ui| {
+            for (id, rect) in [
+                (
+                    chart_id,
+                    egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(100.0, 100.0)),
+                ),
+                (
+                    monitor_id,
+                    egui::Rect::from_min_size(Pos2::new(40.0, 40.0), egui::vec2(40.0, 40.0)),
+                ),
+            ] {
+                Area::new(panel_area_id(id))
+                    .fixed_pos(rect.min)
+                    .show(ui.ctx(), |ui| {
+                        ui.allocate_exact_size(rect.size(), Sense::hover());
+                    });
+            }
+        };
+        let screen_rect = egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(200.0, 200.0));
+        let mut output = context.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen_rect),
+                ..Default::default()
+            },
+            render_panels,
+        );
+        output.textures_delta.clear();
+
+        let clicked_pos = Pos2::new(10.0, 10.0);
+        let mut output = context.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen_rect),
+                ..Default::default()
+            },
+            render_panels,
+        );
+        output.textures_delta.clear();
+        assert_eq!(
+            context.layer_id_at(clicked_pos),
+            Some(LayerId::new(Order::Middle, panel_area_id(chart_id)))
+        );
+        let mut focused_panel = None;
+        let input = egui::RawInput {
+            screen_rect: Some(screen_rect),
+            events: vec![
+                egui::Event::PointerMoved(clicked_pos),
+                egui::Event::PointerButton {
+                    pos: clicked_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            ..Default::default()
+        };
+        let mut output = context.run_ui(input, |ui| {
+            focused_panel = panel_at_pointer(ui.ctx(), &state, clicked_pos);
+            render_panels(ui);
+        });
+        output.textures_delta.clear();
+
+        assert_eq!(focused_panel, Some(chart_id));
+        state.apply(canscope_app_core::Command::FocusPanel(chart_id));
+        assert!(
+            state.panel_mut(chart_id).unwrap().z > state.panel_mut(monitor_id).unwrap().z,
+            "Clicking an exposed area of the chart should bring it above the frame monitor"
         );
     }
 
