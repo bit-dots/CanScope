@@ -857,6 +857,7 @@ dependencies = [
  "parking_lot",
  "rfd 0.18.0",
  "serde_json",
+ "sysinfo",
  "thiserror 2.0.21",
  "tracing",
  "tracing-subscriber",
