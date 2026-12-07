@@ -98,9 +98,9 @@ pub struct CanScopeApp {
     project_error: Option<String>,
     runtime_log_filter: RuntimeLogFilter,
     statusbar_state: ui::statusbar::State,
-    system_memory: sysinfo::System,
     system_memory_updated_at: Instant,
     available_system_memory_bytes: Option<u64>,
+    system_memory_error: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -125,6 +125,13 @@ struct LoadedProject {
     path: PathBuf,
     project: ProjectConfig,
     parsed_dbcs: Vec<(PathBuf, Dbc)>,
+}
+
+fn sample_available_system_memory() -> (Option<u64>, Option<String>) {
+    match canscope_chartdata::available_system_memory_bytes() {
+        Ok(available) => (available, None),
+        Err(error) => (None, Some(error)),
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -283,9 +290,10 @@ impl CanScopeApp {
             (Some(_), error) => (error, true),
             (None, error) => (error, false),
         };
-        let mut system_memory = sysinfo::System::new();
-        system_memory.refresh_memory();
-        let available_system_memory_bytes = Some(system_memory.available_memory());
+        let (available_system_memory_bytes, system_memory_error) = sample_available_system_memory();
+        if let Some(error) = &system_memory_error {
+            tracing::warn!(error, "failed to query available system memory");
+        }
         let mut app = Self {
             screen,
             state,
@@ -329,9 +337,9 @@ impl CanScopeApp {
             project_error,
             runtime_log_filter,
             statusbar_state: ui::statusbar::State::default(),
-            system_memory,
             system_memory_updated_at: Instant::now(),
             available_system_memory_bytes,
+            system_memory_error,
         };
         app.begin_dbc_import(startup_dbc_paths);
         if let Some(path) = restore_path {
@@ -361,8 +369,14 @@ impl App for CanScopeApp {
         let frame_started = Instant::now();
         if self.screen == Screen::Workspace {
             if self.system_memory_updated_at.elapsed() >= Duration::from_secs(5) {
-                self.system_memory.refresh_memory();
-                self.available_system_memory_bytes = Some(self.system_memory.available_memory());
+                let (available, error) = sample_available_system_memory();
+                if let Some(error) = &error
+                    && self.system_memory_error.as_ref() != Some(error)
+                {
+                    tracing::warn!(error, "failed to query available system memory");
+                }
+                self.available_system_memory_bytes = available;
+                self.system_memory_error = error;
                 self.system_memory_updated_at = Instant::now();
             }
             root.ctx().request_repaint_after(Duration::from_secs(5));
