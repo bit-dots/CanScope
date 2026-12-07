@@ -24,6 +24,8 @@ use wgpu::TextureFormat;
 const LANE_SCROLLBAR_WIDTH: f32 = 8.0;
 const LANE_SCROLLBAR_GAP: f32 = 4.0;
 const LANE_SCROLLBAR_GUTTER: f32 = LANE_SCROLLBAR_WIDTH + LANE_SCROLLBAR_GAP;
+const LANE_TITLE_WIDTH: f32 = 16.0;
+const Y_AXIS_TICK_LABEL_INSET: f32 = 6.0;
 
 pub(crate) fn render_plot(
     ui: &mut Ui,
@@ -1016,6 +1018,15 @@ fn lane_axis_rect(layout: &layout::LaneLayout, lane: &layout::LaneRect) -> Rect 
     )
 }
 
+fn y_axis_tick_rect(axis: Rect) -> Rect {
+    let tick_left = axis.left() + Y_AXIS_TICK_LABEL_INSET;
+    let tick_right = (axis.right() - LANE_TITLE_WIDTH).max(tick_left);
+    Rect::from_min_max(
+        Pos2::new(tick_left, axis.top()),
+        Pos2::new(tick_right, axis.bottom()),
+    )
+}
+
 fn lane_axis_viewport(layout: &layout::LaneLayout) -> Rect {
     Rect::from_min_size(
         Pos2::new(layout.y_axis.0, layout.plot.1),
@@ -1186,8 +1197,11 @@ fn render_lane_titles(
         };
         let axis_rect = lane_axis_rect(lane_layout, lane);
         let title_rect = Rect::from_center_size(
-            Pos2::new(axis_rect.right() - 8.0, lane.y + lane.h * 0.5),
-            egui::vec2(16.0, lane.h),
+            Pos2::new(
+                axis_rect.right() - LANE_TITLE_WIDTH * 0.5,
+                lane.y + lane.h * 0.5,
+            ),
+            egui::vec2(LANE_TITLE_WIDTH, lane.h),
         )
         .intersect(axis_rect);
         let response = ui.interact(
@@ -1229,7 +1243,9 @@ fn create_y_axis_interactions(
         .filter_map(|lane| {
             let lane_scene = scene_lane_for(scene, &lane.key)?;
             let response = ui.interact(
-                lane_axis_rect(lane_layout, lane).intersect(lane_axis_viewport(lane_layout)),
+                y_axis_tick_rect(
+                    lane_axis_rect(lane_layout, lane).intersect(lane_axis_viewport(lane_layout)),
+                ),
                 ui.scope_id().with(("chart-y-axis", panel_id.0, &lane.key)),
                 Sense::drag(),
             );
@@ -1844,7 +1860,11 @@ mod tests {
             ui.scope_id().with("test-x-axis"),
             Sense::click_and_drag(),
         );
-        let y_response = ui.interact(y_axis, ui.scope_id().with("test-y-axis"), Sense::drag());
+        let y_response = ui.interact(
+            y_axis_tick_rect(y_axis),
+            ui.scope_id().with("test-y-axis"),
+            Sense::drag(),
+        );
         let y_axes = y_key
             .map(|key| {
                 vec![YAxisInteraction {
@@ -2198,6 +2218,34 @@ mod tests {
             .copied()
             .unwrap();
         assert!(range.1 - range.0 < 10.0);
+    }
+
+    #[test]
+    fn y_axis_title_area_wheel_does_not_zoom_the_axis() {
+        let (mut state, panel_id) = chart_state();
+        let key = SeriesKey {
+            bus_id: 0,
+            can_id: 1,
+            is_extended: false,
+            signal_name: "test".into(),
+        };
+        let mut harness = Harness::builder()
+            .allow_missing_glyphs()
+            .build_ui(|ui| show_view_input(ui, &mut state, panel_id, Some(&key)));
+
+        harness.hover_at(Pos2::new(240.0, 50.0));
+        harness.step();
+        harness.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, 60.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+            modifiers: egui::Modifiers::NONE,
+        });
+        harness.step();
+        drop(harness);
+
+        assert!(state.chart.as_ref().unwrap().view.y.0.get(&key).is_none());
     }
 
     #[test]
