@@ -12,10 +12,7 @@ use egui_lucide::Lucide;
 use crate::chart::renderer::{ChartRenderer, LodInstance};
 use crate::chart::scene::ChartScene;
 use crate::data::client::ChartDataClient;
-use crate::theme::{
-    ACCENT, BG_PRIMARY, BG_SECONDARY, BORDER, CHART_CYAN, CHART_ORANGE, OVERLAY_BG, TEXT_MUTED,
-    TEXT_PRIMARY, TEXT_SECONDARY, mono_font, sans_font, signal_color,
-};
+use crate::theme::{mono_font, sans_font, signal_color};
 use crate::ui::components;
 use crate::ui::sidebar::SidebarState;
 use canscope_chartdata::SeriesKey;
@@ -54,6 +51,7 @@ pub(crate) fn render_plot(
     panel_id: PanelId,
     playlist: &[PlaylistEntrySnapshot],
 ) {
+    let palette = crate::theme::palette(ui.ctx());
     let x_axis_height = 22.0;
     let area = (
         rect.left(),
@@ -218,19 +216,20 @@ pub(crate) fn render_plot(
         .map(|chart| chart.view.clone())
         .unwrap_or_default();
 
-    ui.painter().rect_filled(rect, 0.0, BG_PRIMARY);
-    ui.painter().rect_filled(plot_rect, 2.0, BG_PRIMARY);
+    ui.painter().rect_filled(rect, 0.0, palette.bg_primary);
+    ui.painter().rect_filled(plot_rect, 2.0, palette.bg_primary);
     ui.painter().rect_stroke(
         plot_rect,
         2.0,
-        egui::Stroke::new(1.0, BORDER),
+        egui::Stroke::new(1.0, palette.border),
         egui::StrokeKind::Inside,
     );
     let y_axis_rect = rect_from_geometry(lane_layout.y_axis);
-    ui.painter().rect_filled(y_axis_rect, 0.0, BG_PRIMARY);
+    ui.painter()
+        .rect_filled(y_axis_rect, 0.0, palette.bg_primary);
     ui.painter().line_segment(
         [y_axis_rect.left_top(), y_axis_rect.left_bottom()],
-        egui::Stroke::new(1.0, BORDER),
+        egui::Stroke::new(1.0, palette.border),
     );
     layout::draw_x_grid(
         ui,
@@ -243,7 +242,7 @@ pub(crate) fn render_plot(
     let plot_painter = ui.painter().with_clip_rect(plot_rect);
     let y_axis_label_height = ui
         .painter()
-        .layout_no_wrap("0.0".to_owned(), mono_font(10.0, 400), TEXT_MUTED)
+        .layout_no_wrap("0.0".to_owned(), mono_font(10.0, 400), palette.text_muted)
         .size()
         .y;
 
@@ -396,15 +395,20 @@ fn menu_icon_button<R>(
     active: bool,
     contents: impl FnOnce(&mut Ui) -> R,
 ) -> egui::Response {
+    let palette = crate::theme::palette(ui.ctx());
     let mut button = egui::Button::new("")
         .min_size(egui::vec2(28.0, 28.0))
         .corner_radius(egui::CornerRadius::same(4));
     if active {
-        let (active_fill, _, active_stroke) = active_toolbar_button_style();
+        let (active_fill, _, active_stroke) = active_toolbar_button_style(palette);
         button = button.fill(active_fill).stroke(active_stroke);
     }
     let (response, menu) = egui::containers::menu::MenuButton::from_button(button).ui(ui, contents);
-    let icon_color = if active { ACCENT } else { TEXT_SECONDARY };
+    let icon_color = if active {
+        palette.accent
+    } else {
+        palette.text_secondary
+    };
     let icon_rect = Rect::from_center_size(
         response.rect.left_center() + egui::vec2(8.5, 0.0),
         egui::vec2(14.0, 14.0),
@@ -426,21 +430,24 @@ fn menu_icon_button<R>(
     );
     ui.put(
         chevron_rect,
-        components::icon(chevron, 12.0).image().alt_text(""),
+        components::icon(ui, chevron, 12.0).image().alt_text(""),
     );
     response
 }
 
-fn active_toolbar_button_style() -> (egui::Color32, egui::Color32, egui::Stroke) {
+fn active_toolbar_button_style(
+    palette: &crate::theme::Palette,
+) -> (egui::Color32, egui::Color32, egui::Stroke) {
     (
-        BG_PRIMARY + ACCENT.linear_multiply(0.18),
-        BG_PRIMARY + ACCENT.linear_multiply(0.25),
-        egui::Stroke::new(1.0, BORDER + ACCENT.linear_multiply(0.35)),
+        palette.bg_primary + palette.accent.linear_multiply(0.18),
+        palette.bg_primary + palette.accent.linear_multiply(0.25),
+        egui::Stroke::new(1.0, palette.border + palette.accent.linear_multiply(0.35)),
     )
 }
 
 fn set_active_toolbar_visuals(ui: &mut Ui) {
-    let (active_fill, hovered_fill, active_stroke) = active_toolbar_button_style();
+    let palette = crate::theme::palette(ui.ctx());
+    let (active_fill, hovered_fill, active_stroke) = active_toolbar_button_style(palette);
     let widgets = &mut ui.visuals_mut().widgets;
     widgets.inactive.bg_fill = active_fill;
     widgets.inactive.bg_stroke = active_stroke;
@@ -458,10 +465,11 @@ pub(crate) fn render_toolbar(
     latest: f64,
     sidebar_state: &mut SidebarState,
 ) -> Option<Event> {
-    ui.painter().rect_filled(rect, 0.0, BG_SECONDARY);
+    let palette = crate::theme::palette(ui.ctx());
+    ui.painter().rect_filled(rect, 0.0, palette.bg_secondary);
     ui.painter().line_segment(
         [rect.left_bottom(), rect.right_bottom()],
-        egui::Stroke::new(1.0, BORDER),
+        egui::Stroke::new(1.0, palette.border),
     );
     let view = state
         .chart
@@ -835,6 +843,7 @@ impl ChartSettingsWindow {
     }
 
     fn render(&mut self, ctx: &egui::Context, id: Id) -> Option<ChartSettingsDraft> {
+        let palette = crate::theme::palette(ctx);
         if !self.open {
             return None;
         }
@@ -849,11 +858,11 @@ impl ChartSettingsWindow {
         let available = (ctx.content_rect().size() - egui::Vec2::splat(24.0)).max(egui::Vec2::ZERO);
         let size = egui::Vec2::new(640.0, 420.0).min(available);
         let modal_response = egui::Modal::new(id.with("modal"))
-            .backdrop_color(OVERLAY_BG)
+            .backdrop_color(palette.overlay_bg)
             .frame(
                 egui::Frame::new()
-                    .fill(BG_SECONDARY)
-                    .stroke(egui::Stroke::new(1.0, BORDER))
+                    .fill(palette.bg_secondary)
+                    .stroke(egui::Stroke::new(1.0, palette.border))
                     .corner_radius(egui::CornerRadius::same(8))
                     .inner_margin(egui::Margin::same(0)),
             )
@@ -870,10 +879,10 @@ impl ChartSettingsWindow {
                         header,
                         Lucide::X,
                         15.0,
-                        TEXT_SECONDARY,
+                        palette.text_secondary,
                         "关闭",
-                        crate::theme::BG_TERTIARY,
-                        egui::Stroke::new(1.0, BORDER),
+                        palette.bg_tertiary,
+                        egui::Stroke::new(1.0, palette.border),
                     )
                     .clicked()
                     {
@@ -893,7 +902,8 @@ impl ChartSettingsWindow {
                             nav.set_max_width(168.0);
                             nav.set_min_height(body_height);
                             nav.set_max_height(body_height);
-                            nav.painter().rect_filled(nav.max_rect(), 0.0, BG_PRIMARY);
+                            nav.painter()
+                                .rect_filled(nav.max_rect(), 0.0, palette.bg_primary);
                             nav.spacing_mut().item_spacing.y = 3.0;
                             nav.add_space(16.0);
                             nav.add_sized(
@@ -944,11 +954,12 @@ impl ChartSettingsWindow {
 }
 
 fn render_chart_settings_content(ui: &mut Ui, draft: &mut ChartSettingsDraft) {
+    let palette = crate::theme::palette(ui.ctx());
     ui.label(
         egui::RichText::new("游标")
             .size(15.0)
             .strong()
-            .color(TEXT_PRIMARY),
+            .color(palette.text_primary),
     );
     ui.add_space(18.0);
 
@@ -959,13 +970,13 @@ fn render_chart_settings_content(ui: &mut Ui, draft: &mut ChartSettingsDraft) {
             "游标放置或拖动时吸附到开始测量时选中信号在可视范围内最近的采样点；未选中时使用主信号。",
         )
         .font(sans_font(11.0, 400))
-        .color(TEXT_SECONDARY),
+        .color(palette.text_secondary),
     );
     ui.add_space(4.0);
     ui.label(
         egui::RichText::new("可视范围内没有采样点时，游标保留在用户放置的位置。")
             .font(sans_font(11.0, 400))
-            .color(crate::theme::TEXT_MUTED),
+            .color(palette.text_muted),
     );
 
     ui.add_space(28.0);
@@ -975,21 +986,23 @@ fn render_chart_settings_content(ui: &mut Ui, draft: &mut ChartSettingsDraft) {
         egui::RichText::new("坐标轴")
             .size(15.0)
             .strong()
-            .color(TEXT_PRIMARY),
+            .color(palette.text_primary),
     );
     ui.add_space(12.0);
     ui.add(egui::Slider::new(&mut draft.y_axis_viewport_width, 40.0..=160.0).text("Y 轴宽度"));
 }
 
 fn toolbar_separator(ui: &mut Ui) {
+    let palette = crate::theme::palette(ui.ctx());
     let (rect, _) = ui.allocate_exact_size(egui::vec2(1.0, 18.0), Sense::hover());
     ui.painter().line_segment(
         [rect.center_top(), rect.center_bottom()],
-        egui::Stroke::new(1.0, BORDER),
+        egui::Stroke::new(1.0, palette.border),
     );
 }
 
 fn toolbar_icon_button(ui: &mut Ui, icon: Lucide, tooltip: &str, active: bool) -> egui::Response {
+    let palette = crate::theme::palette(ui.ctx());
     ui.scope(|ui| {
         if active {
             set_active_toolbar_visuals(ui);
@@ -998,7 +1011,11 @@ fn toolbar_icon_button(ui: &mut Ui, icon: Lucide, tooltip: &str, active: bool) -
             ui,
             icon,
             14.0,
-            if active { ACCENT } else { TEXT_SECONDARY },
+            if active {
+                palette.accent
+            } else {
+                palette.text_secondary
+            },
             tooltip,
         )
     })
@@ -1013,10 +1030,11 @@ pub(crate) fn render_statusbar(
     latest: f64,
     playlist: &[PlaylistEntrySnapshot],
 ) {
-    ui.painter().rect_filled(rect, 0.0, BG_SECONDARY);
+    let palette = crate::theme::palette(ui.ctx());
+    ui.painter().rect_filled(rect, 0.0, palette.bg_secondary);
     ui.painter().line_segment(
         [rect.left_top(), rect.right_top()],
-        egui::Stroke::new(1.0, BORDER),
+        egui::Stroke::new(1.0, palette.border),
     );
 
     let Some(chart) = state.chart.as_ref() else {
@@ -1058,30 +1076,29 @@ pub(crate) fn render_statusbar(
     ui.scope_builder(egui::UiBuilder::new().max_rect(status_rect), |ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
         ui.horizontal(|ui| {
-            ui.label(egui::RichText::new("X:").color(TEXT_SECONDARY));
+            ui.label(egui::RichText::new("X:").color(palette.text_secondary));
             ui.label(
                 egui::RichText::new(x_label)
                     .font(mono_font(10.0, 400))
-                    .color(TEXT_PRIMARY),
+                    .color(palette.text_primary),
             );
             ui.separator();
-            ui.label(egui::RichText::new("信号值:").color(TEXT_SECONDARY));
-            ui.label(
-                egui::RichText::new(signal_label)
-                    .color(selected.map_or(TEXT_SECONDARY, |signal| signal_color(signal.color))),
-            );
+            ui.label(egui::RichText::new("信号值:").color(palette.text_secondary));
+            ui.label(egui::RichText::new(signal_label).color(
+                selected.map_or(palette.text_secondary, |signal| signal_color(signal.color)),
+            ));
             ui.label(
                 egui::RichText::new(value_label)
                     .font(mono_font(10.0, 400))
-                    .color(TEXT_PRIMARY),
+                    .color(palette.text_primary),
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.label(
                     egui::RichText::new(client.sample_count(&visible).to_string())
                         .font(mono_font(10.0, 400))
-                        .color(TEXT_PRIMARY),
+                        .color(palette.text_primary),
                 );
-                ui.label(egui::RichText::new("数据点:").color(TEXT_SECONDARY));
+                ui.label(egui::RichText::new("数据点:").color(palette.text_secondary));
             });
         });
     });
@@ -1241,18 +1258,19 @@ fn lane_scroll_wheel_area(layout: &layout::LaneLayout) -> Rect {
 }
 
 fn paint_lane_scrollbar(ui: &Ui, scrollbar: Option<LaneScrollbarPaint>) {
+    let palette = crate::theme::palette(ui.ctx());
     let Some(scrollbar) = scrollbar else {
         return;
     };
     let painter = ui.painter();
-    painter.rect_filled(scrollbar.track, 4.0, BORDER);
+    painter.rect_filled(scrollbar.track, 4.0, palette.border);
     painter.rect_filled(
         scrollbar.thumb,
         4.0,
         if scrollbar.active {
-            ACCENT
+            palette.accent
         } else {
-            TEXT_SECONDARY
+            palette.text_secondary
         },
     );
 }
@@ -1316,6 +1334,7 @@ fn render_lane_titles(
     signals: &[canscope_app_core::ChartSignalRef],
     primary: Option<&SeriesKey>,
 ) {
+    let palette = crate::theme::palette(ui.ctx());
     for lane in &lane_layout.lanes {
         let Some(signal) = signals.iter().find(|signal| signal.key == lane.key) else {
             continue;
@@ -1336,7 +1355,7 @@ fn render_lane_titles(
             Sense::click(),
         );
         let color = if primary == Some(&lane.key) {
-            ACCENT
+            palette.accent
         } else {
             signal_color(signal.color)
         };
@@ -1769,11 +1788,12 @@ fn paint_measurements(
     playlist: &[PlaylistEntrySnapshot],
     mode: XMeasurementMode,
 ) {
+    let palette = crate::theme::palette(ui.ctx());
     if mode == XMeasurementMode::Off || view.measurements.is_empty() {
         return;
     }
 
-    let colors = [CHART_CYAN, CHART_ORANGE];
+    let colors = [palette.chart_cyan, palette.chart_orange];
     let painter = ui.painter().with_clip_rect(plot);
     for (index, time) in view.measurements.iter().enumerate() {
         let x = layout::map_x(*time * 1000.0, scene.x_range, plot.left(), plot.width());
@@ -1813,7 +1833,7 @@ fn paint_measurements(
                 (view.measurements[1] - view.measurements[0]).abs()
             ),
             mono_font(11.0, 400),
-            TEXT_PRIMARY,
+            palette.text_primary,
         );
     }
     painter.text(
@@ -1821,7 +1841,7 @@ fn paint_measurements(
         Align2::LEFT_BOTTOM,
         "右键清除测量",
         mono_font(9.0, 400),
-        TEXT_SECONDARY,
+        palette.text_secondary,
     );
 }
 
@@ -1835,6 +1855,7 @@ fn paint_cursor(
     playlist: &[PlaylistEntrySnapshot],
     measurement_mode: XMeasurementMode,
 ) {
+    let palette = crate::theme::palette(ui.ctx());
     let Some(view) = state.chart.as_ref().map(|chart| &chart.view) else {
         return;
     };
@@ -1846,7 +1867,7 @@ fn paint_cursor(
     if measurement_mode != XMeasurementMode::Time {
         painter.line_segment(
             [egui::pos2(x, plot.top()), egui::pos2(x, plot.bottom())],
-            egui::Stroke::new(1.0, TEXT_PRIMARY),
+            egui::Stroke::new(1.0, palette.text_primary),
         );
     }
 
@@ -1889,23 +1910,24 @@ fn paint_cursor(
         plot.left_top() + egui::vec2(8.0, 8.0),
         egui::vec2((plot.width() - 16.0).clamp(0.0, 210.0), text_height + 8.0),
     );
-    painter.rect_filled(background, 3.0, OVERLAY_BG);
+    painter.rect_filled(background, 3.0, palette.overlay_bg);
     painter.text(
         background.left_top() + egui::vec2(5.0, 4.0),
         Align2::LEFT_TOP,
         text,
         mono_font(10.0, 400),
-        TEXT_SECONDARY,
+        palette.text_secondary,
     );
 }
 
 fn paint_query_error(ui: &mut Ui, rect: Rect, plot_rect: Rect) {
+    let palette = crate::theme::palette(ui.ctx());
     ui.painter().text(
         plot_rect.center(),
         Align2::CENTER_CENTER,
         "图表数据查询失败",
         sans_font(14.0, 400),
-        TEXT_PRIMARY,
+        palette.text_primary,
     );
     ui.advance_cursor_after_rect(rect);
 }
