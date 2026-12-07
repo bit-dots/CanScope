@@ -255,6 +255,8 @@ pub(crate) fn render_plot(
         let hide_bottom_tick_label = lane_layout.lanes.get(lane_index + 1).is_some_and(|next| {
             layout::y_axis_boundary_labels_overlap(lane_rect, next, y_axis_label_height)
         });
+        let hide_top_gridline = lane_index > 0;
+        let hide_bottom_gridline = lane_index + 1 < lane_layout.lanes.len();
         layout::draw_lane_grid(
             ui,
             lane_plot,
@@ -264,6 +266,8 @@ pub(crate) fn render_plot(
             lane_scene.y_range,
             view.grid_enabled,
             hide_bottom_tick_label,
+            hide_top_gridline,
+            hide_bottom_gridline,
         );
         let lane_painter = plot_painter.with_clip_rect(lane_plot);
         for series in &lane_scene.series {
@@ -336,6 +340,7 @@ pub(crate) fn render_plot(
         );
         ui.painter().add(egui::Shape::Callback(callback));
     }
+    layout::draw_lane_separators(ui, plot_rect, &lane_layout.lanes);
 
     if view.lanes == LaneMode::Overlay {
         render_signal_legend(
