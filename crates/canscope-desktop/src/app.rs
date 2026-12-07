@@ -78,8 +78,8 @@ pub struct CanScopeApp {
     file_dialog_receiver: Receiver<Result<Vec<PathBuf>, String>>,
     dbc_file_dialog_sender: Sender<Vec<PathBuf>>,
     dbc_file_dialog_receiver: Receiver<Vec<PathBuf>>,
-    new_project_dialog_sender: Sender<Option<PathBuf>>,
-    new_project_dialog_receiver: Receiver<Option<PathBuf>>,
+    new_project_folder_dialog_sender: Sender<Option<PathBuf>>,
+    new_project_folder_dialog_receiver: Receiver<Option<PathBuf>>,
     project_save_dialog_sender: Sender<Option<PathBuf>>,
     project_save_dialog_receiver: Receiver<Option<PathBuf>>,
     runtime_log_export_sender: Sender<Option<Result<PathBuf, String>>>,
@@ -93,6 +93,7 @@ pub struct CanScopeApp {
     ready_dbc_imports: VecDeque<(u64, PathBuf, Result<Dbc, String>)>,
     pending_project_switch: Option<PendingProjectSwitch>,
     pending_new_project_template: Option<ui::backstage::NewProjectTemplate>,
+    new_project_dialog_state: ui::new_project::State,
     allow_dirty_close: bool,
     recent_projects: Vec<RecentProjectEntry>,
     restoring_last_project: bool,
@@ -283,7 +284,8 @@ impl CanScopeApp {
         let (project_open_dialog_sender, project_open_dialog_receiver) = std::sync::mpsc::channel();
         let (dbc_file_dialog_sender, dbc_file_dialog_receiver) = std::sync::mpsc::channel();
         let (dbc_import_sender, dbc_import_receiver) = std::sync::mpsc::channel();
-        let (new_project_dialog_sender, new_project_dialog_receiver) = std::sync::mpsc::channel();
+        let (new_project_folder_dialog_sender, new_project_folder_dialog_receiver) =
+            std::sync::mpsc::channel();
         let (project_save_dialog_sender, project_save_dialog_receiver) = std::sync::mpsc::channel();
         let (runtime_log_export_sender, runtime_log_export_receiver) = std::sync::mpsc::channel();
         let available_signal_groups = collect_available_signal_groups(&session);
@@ -320,8 +322,8 @@ impl CanScopeApp {
             file_dialog_receiver,
             dbc_file_dialog_sender,
             dbc_file_dialog_receiver,
-            new_project_dialog_sender,
-            new_project_dialog_receiver,
+            new_project_folder_dialog_sender,
+            new_project_folder_dialog_receiver,
             project_save_dialog_sender,
             project_save_dialog_receiver,
             runtime_log_export_sender,
@@ -335,6 +337,7 @@ impl CanScopeApp {
             ready_dbc_imports: VecDeque::new(),
             pending_project_switch: None,
             pending_new_project_template: None,
+            new_project_dialog_state: ui::new_project::State::default(),
             allow_dirty_close: false,
             recent_projects,
             restoring_last_project,
@@ -362,7 +365,7 @@ impl App for CanScopeApp {
         self.poll_project_save_dialog_result();
         self.poll_runtime_log_export_result();
         self.poll_project_open_dialog_result();
-        self.poll_new_project_dialog_result();
+        self.poll_new_project_folder_dialog_result();
         if let Some(bench) = &self.bench
             && bench.complete()
         {
@@ -540,6 +543,27 @@ impl App for CanScopeApp {
                     self.apply_settings(settings);
                 }
                 ui::settings::SettingsAction::Cancel => self.settings_draft = None,
+            }
+        }
+        if let Some(action) = ui::new_project::render(
+            &root.ctx(),
+            &mut self.new_project_dialog_state,
+            self.pending_new_project_template,
+        ) {
+            match action {
+                ui::new_project::Action::Browse => self.open_new_project_folder_dialog(),
+                ui::new_project::Action::Create(path) if path.exists() => {
+                    self.new_project_dialog_state.error =
+                        Some("目标工程文件已存在，请更换工程名称或位置。".to_owned());
+                }
+                ui::new_project::Action::Create(path) => {
+                    self.new_project_dialog_state.open = false;
+                    self.create_new_project(path);
+                }
+                ui::new_project::Action::Cancel => {
+                    self.new_project_dialog_state.open = false;
+                    self.pending_new_project_template = None;
+                }
             }
         }
         if self.screen != Screen::Welcome
@@ -828,8 +852,14 @@ impl CanScopeApp {
         } else if self.state.session.project.dirty {
             self.pending_project_switch = Some(PendingProjectSwitch::New);
         } else {
-            self.open_new_project_file_dialog();
+            self.open_new_project_dialog();
         }
+    }
+
+    fn open_new_project_dialog(&mut self) {
+        self.pending_new_project_template.get_or_insert_default();
+        self.new_project_dialog_state
+            .begin(default_documents_directory());
     }
 
     fn request_close_project(&mut self) {
@@ -869,7 +899,7 @@ impl CanScopeApp {
 
     fn apply_pending_project_switch(&mut self) {
         match self.pending_project_switch.take() {
-            Some(PendingProjectSwitch::New) => self.open_new_project_file_dialog(),
+            Some(PendingProjectSwitch::New) => self.open_new_project_dialog(),
             Some(PendingProjectSwitch::Open(project)) => {
                 if self.session.snapshot().playback.state
                     == canscope_app_core::PlaybackStatus::Playing
@@ -900,30 +930,33 @@ impl CanScopeApp {
         }
     }
 
-    fn open_new_project_file_dialog(&self) {
-        let sender = self.new_project_dialog_sender.clone();
+    fn open_new_project_folder_dialog(&self) {
+        let sender = self.new_project_folder_dialog_sender.clone();
         let ctx = self.egui_ctx.clone();
+        let parent_folder = PathBuf::from(self.new_project_dialog_state.parent_folder.trim());
         std::thread::spawn(move || {
-            let path = rfd::FileDialog::new()
-                .add_filter("CanScope project", &["canscope"])
-                .set_file_name("未命名工程.canscope")
-                .save_file()
-                .map(with_project_extension);
+            let mut dialog = rfd::FileDialog::new().set_title("选择父文件夹");
+            if parent_folder.is_dir() {
+                dialog = dialog.set_directory(parent_folder);
+            }
+            let path = dialog.pick_folder();
             if sender.send(path).is_err() {
-                tracing::debug!("new project dialog result receiver closed");
+                tracing::debug!("new project folder dialog result receiver closed");
             }
             ctx.request_repaint();
         });
     }
 
-    fn poll_new_project_dialog_result(&mut self) {
+    fn poll_new_project_folder_dialog_result(&mut self) {
         loop {
-            match self.new_project_dialog_receiver.try_recv() {
-                Ok(Some(path)) => self.create_new_project(path),
-                Ok(None) => self.pending_new_project_template = None,
+            match self.new_project_folder_dialog_receiver.try_recv() {
+                Ok(Some(path)) => {
+                    self.new_project_dialog_state.parent_folder = path.display().to_string();
+                }
+                Ok(None) => {}
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => {
-                    tracing::error!("new project dialog channel disconnected");
+                    tracing::error!("new project folder dialog channel disconnected");
                     break;
                 }
             }
@@ -1862,6 +1895,18 @@ fn empty_project_for_path(path: &std::path::Path) -> ProjectConfig {
         playlist: Some(Vec::new()),
         ..ProjectConfig::default()
     }
+}
+
+fn default_documents_directory() -> String {
+    directories::UserDirs::new()
+        .map(|user_dirs| {
+            user_dirs
+                .document_dir()
+                .unwrap_or_else(|| user_dirs.home_dir())
+                .display()
+                .to_string()
+        })
+        .unwrap_or_default()
 }
 
 fn apply_new_project_template(state: &mut AppState, template: ui::backstage::NewProjectTemplate) {
