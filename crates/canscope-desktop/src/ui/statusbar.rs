@@ -13,6 +13,7 @@ const SYSTEM_MEMORY_WARNING_BYTES: u64 = 1024 * 1024 * 1024;
 pub struct State {
     logs_open: bool,
     notifications_open: bool,
+    notification_anchor: Option<Rect>,
     active_alerts: HashSet<&'static str>,
     notifications: VecDeque<Notification>,
 }
@@ -109,18 +110,22 @@ pub fn render(
                     "打开设置",
                     palette.text_secondary,
                     false,
-                ) {
+                )
+                .clicked()
+                {
                     events.push(Event::SettingsRequested);
                 }
                 ui.separator();
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if icon_button(
+                    let notification_button = icon_button(
                         ui,
                         Lucide::Bell,
                         &notification_label,
                         palette.text_secondary,
                         unread_count > 0,
-                    ) {
+                    );
+                    state.notification_anchor = Some(notification_button.rect);
+                    if notification_button.clicked() {
                         state.notifications_open = !state.notifications_open;
                         state.logs_open = false;
                         if state.notifications_open {
@@ -135,7 +140,9 @@ pub fn render(
                         "打开日志",
                         palette.text_secondary,
                         false,
-                    ) {
+                    )
+                    .clicked()
+                    {
                         state.logs_open = !state.logs_open;
                         state.notifications_open = false;
                     }
@@ -219,42 +226,164 @@ pub fn render(
     }
 
     if state.notifications_open {
-        egui::Window::new("通知")
-            .id(egui::Id::unique("notification-window"))
-            .default_size(Vec2::new(360.0, 220.0))
-            .open(&mut state.notifications_open)
-            .show(root.ctx(), |ui| {
-                let unread_count = state.notifications.iter().filter(|item| !item.read).count();
-                ui.horizontal(|ui| {
-                    ui.label(format!("{unread_count} 条未读"));
-                    if ui.button("清空").clicked() {
-                        state.notifications.clear();
-                    }
+        if let Some(anchor) = state.notification_anchor {
+            let content_rect = root.ctx().content_rect();
+            let popup_width = (content_rect.width() - 16.0).max(160.0).min(360.0);
+            let popup_height = (content_rect.height() - 48.0).max(120.0).min(520.0);
+            let mut dismissed_notification = None;
+            let area = egui::Area::new(egui::Id::unique("notification-popover"))
+                .order(egui::Order::Foreground)
+                .pivot(egui::Align2::RIGHT_BOTTOM)
+                .fixed_pos(egui::pos2(anchor.right(), anchor.top() - 8.0))
+                .show(root.ctx(), |ui| {
+                    ui.set_width(popup_width);
+                    egui::Frame::new()
+                        .fill(palette.bg_secondary)
+                        .stroke(Stroke::new(1.0, palette.border))
+                        .corner_radius(CornerRadius::same(4))
+                        .inner_margin(egui::Margin::ZERO)
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.add_space(8.0);
+                                ui.strong("通知");
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if icon_button(
+                                            ui,
+                                            Lucide::X,
+                                            "关闭通知中心",
+                                            palette.text_secondary,
+                                            false,
+                                        )
+                                        .clicked()
+                                        {
+                                            state.notifications_open = false;
+                                        }
+                                        if icon_button(
+                                            ui,
+                                            Lucide::Trash,
+                                            "清空通知",
+                                            palette.text_secondary,
+                                            false,
+                                        )
+                                        .clicked()
+                                        {
+                                            state.notifications.clear();
+                                        }
+                                    },
+                                );
+                            });
+                            ui.separator();
+                            egui::ScrollArea::vertical()
+                                .max_height(popup_height - 70.0)
+                                .show(ui, |ui| {
+                                    if state.notifications.is_empty() {
+                                        ui.vertical_centered(|ui| {
+                                            ui.add_space(20.0);
+                                            ui.colored_label(palette.text_secondary, "没有通知");
+                                            ui.add_space(20.0);
+                                        });
+                                    } else {
+                                        for index in (0..state.notifications.len()).rev() {
+                                            let notification = &state.notifications[index];
+                                            let (kind_label, color) = notification_style(
+                                                notification.kind,
+                                                notification.read,
+                                                palette,
+                                            );
+                                            egui::Frame::new()
+                                                .fill(if notification.read {
+                                                    palette.bg_secondary
+                                                } else {
+                                                    palette.bg_tertiary
+                                                })
+                                                .inner_margin(egui::Margin {
+                                                    left: 12,
+                                                    right: 4,
+                                                    top: 8,
+                                                    bottom: 8,
+                                                })
+                                                .show(ui, |ui| {
+                                                    ui.horizontal(|ui| {
+                                                        ui.colored_label(color, kind_label);
+                                                        ui.with_layout(
+                                                            egui::Layout::right_to_left(
+                                                                egui::Align::Center,
+                                                            ),
+                                                            |ui| {
+                                                                if icon_button(
+                                                                    ui,
+                                                                    Lucide::X,
+                                                                    "移除此通知",
+                                                                    palette.text_secondary,
+                                                                    false,
+                                                                )
+                                                                .clicked()
+                                                                {
+                                                                    dismissed_notification =
+                                                                        Some(index);
+                                                                }
+                                                            },
+                                                        );
+                                                    });
+                                                    ui.label(&notification.message);
+                                                });
+                                            ui.separator();
+                                        }
+                                    }
+                                });
+                            ui.separator();
+                            let unread_count = state
+                                .notifications
+                                .iter()
+                                .filter(|notification| !notification.read)
+                                .count();
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    ui.add_space(10.0);
+                                    ui.colored_label(
+                                        palette.text_secondary,
+                                        if unread_count == 0 {
+                                            "通知已读".to_owned()
+                                        } else {
+                                            format!("{unread_count} 条未读")
+                                        },
+                                    );
+                                },
+                            );
+                        });
                 });
-                ui.separator();
-                if state.notifications.is_empty() {
-                    ui.label("暂无通知");
-                } else {
-                    egui::ScrollArea::vertical().show(ui, |ui| {
-                        for notification in state.notifications.iter().rev() {
-                            let color = if notification.kind == "cache-critical" {
-                                palette.error
-                            } else if notification.read {
-                                palette.text_secondary
-                            } else {
-                                palette.warning
-                            };
-                            ui.colored_label(color, &notification.message);
-                        }
-                    });
-                }
-            });
+            if let Some(index) = dismissed_notification {
+                state.notifications.remove(index);
+            }
+            if root.ctx().input(|input| input.pointer.primary_clicked())
+                && let Some(pointer) = root.ctx().input(|input| input.pointer.latest_pos())
+                && !anchor.contains(pointer)
+                && !area.response.rect.contains(pointer)
+            {
+                state.notifications_open = false;
+            }
+            if root
+                .ctx()
+                .input(|input| input.key_pressed(egui::Key::Escape))
+            {
+                state.notifications_open = false;
+            }
+        }
     }
 
     events
 }
 
-fn icon_button(ui: &mut Ui, icon: Lucide, label: &str, color: egui::Color32, badge: bool) -> bool {
+fn icon_button(
+    ui: &mut Ui,
+    icon: Lucide,
+    label: &str,
+    color: egui::Color32,
+    badge: bool,
+) -> egui::Response {
     let palette = crate::theme::palette(ui.ctx());
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(24.0), Sense::click());
     if response.hovered() {
@@ -278,7 +407,21 @@ fn icon_button(ui: &mut Ui, icon: Lucide, label: &str, color: egui::Color32, bad
             .circle_filled(rect.right_bottom() - Vec2::splat(4.0), 2.5, palette.warning);
     }
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
-    response.on_hover_text(label).clicked()
+    response.on_hover_text(label)
+}
+
+fn notification_style(
+    kind: &str,
+    read: bool,
+    palette: &crate::theme::Palette,
+) -> (&'static str, egui::Color32) {
+    let (label, color) = match kind {
+        "cache-critical" => ("严重错误 · 缓存", palette.error),
+        "cache-warning" => ("警告 · 缓存", palette.warning),
+        "low-system-memory" => ("警告 · 系统", palette.warning),
+        _ => ("信息", palette.text_secondary),
+    };
+    (label, if read { palette.text_secondary } else { color })
 }
 
 fn format_memory(bytes: u64) -> String {
@@ -337,6 +480,7 @@ mod tests {
             );
         });
 
+        let bell_rect = harness.get_by_label("打开通知，2 条未读").rect();
         harness.get_by_label("打开通知，2 条未读").click();
         harness.run();
 
@@ -351,5 +495,11 @@ mod tests {
         );
         assert!(harness.query_by_label("缓存占用较高").is_some());
         assert!(harness.query_by_label("系统可用内存偏低").is_some());
+        assert!(harness.query_by_label("清空通知").is_some());
+        assert!(harness.query_by_label("关闭通知中心").is_some());
+        assert!(harness.query_by_label("通知已读").is_some());
+
+        let clear_rect = harness.get_by_label("清空通知").rect();
+        assert!(clear_rect.bottom() <= bell_rect.top());
     }
 }
