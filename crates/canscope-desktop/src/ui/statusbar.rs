@@ -8,14 +8,39 @@ use crate::logging::RuntimeLogFilter;
 use crate::ui::components;
 
 const SYSTEM_MEMORY_WARNING_BYTES: u64 = 1024 * 1024 * 1024;
+const LOG_PANEL_MIN_HEIGHT: f32 = 150.0;
+const LOG_PANEL_DEFAULT_HEIGHT: f32 = 280.0;
 
-#[derive(Default)]
 pub struct State {
     logs_open: bool,
+    log_height: f32,
+    log_search: String,
+    log_level_filter: String,
+    selected_log_id: Option<u64>,
+    log_follow_latest: bool,
+    log_clear_confirmation: bool,
     notifications_open: bool,
     notification_anchor: Option<Rect>,
     active_alerts: HashSet<&'static str>,
     notifications: VecDeque<Notification>,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            logs_open: false,
+            log_height: LOG_PANEL_DEFAULT_HEIGHT,
+            log_search: String::new(),
+            log_level_filter: "all".to_owned(),
+            selected_log_id: None,
+            log_follow_latest: true,
+            log_clear_confirmation: false,
+            notifications_open: false,
+            notification_anchor: None,
+            active_alerts: HashSet::new(),
+            notifications: VecDeque::new(),
+        }
+    }
 }
 
 struct Notification {
@@ -137,7 +162,11 @@ pub fn render(
                     if icon_button(
                         ui,
                         Lucide::FileText,
-                        "打开日志",
+                        if state.logs_open {
+                            "关闭日志"
+                        } else {
+                            "打开日志"
+                        },
                         palette.text_secondary,
                         false,
                     )
@@ -202,31 +231,9 @@ pub fn render(
         });
 
     if state.logs_open {
-        egui::Window::new("运行日志")
-            .id(egui::Id::unique("runtime-log-window"))
-            .default_size(Vec2::new(620.0, 320.0))
-            .open(&mut state.logs_open)
-            .show(root.ctx(), |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(format!("{} 条", logs.entries().len()));
-                    if ui.button("清空").clicked() {
-                        logs.clear();
-                    }
-                });
-                ui.separator();
-                let entries = logs.entries();
-                egui::ScrollArea::vertical()
-                    .stick_to_bottom(true)
-                    .show(ui, |ui| {
-                        if entries.is_empty() {
-                            ui.label("暂无日志");
-                        } else {
-                            for entry in entries {
-                                ui.label(entry);
-                            }
-                        }
-                    });
-            });
+        if render_log_panel(root, state, logs, palette) {
+            events.push(Event::ExportRuntimeLogsRequested);
+        }
     }
 
     if state.notifications_open {
@@ -381,6 +388,329 @@ pub fn render(
     events
 }
 
+fn render_log_panel(
+    root: &mut Ui,
+    state: &mut State,
+    logs: &RuntimeLogFilter,
+    palette: &crate::theme::Palette,
+) -> bool {
+    let entries = logs.entries();
+    let time_format = logs.time_format();
+    let relative_origin_ms = entries
+        .first()
+        .map(|entry| entry.timestamp_ms)
+        .unwrap_or_default();
+    let mut level_counts = [0usize; 5];
+    for entry in &entries {
+        let index = match entry.level.as_str() {
+            "error" => Some(0),
+            "warn" => Some(1),
+            "info" => Some(2),
+            "debug" => Some(3),
+            "trace" => Some(4),
+            _ => None,
+        };
+        if let Some(index) = index {
+            level_counts[index] += 1;
+        }
+    }
+    let search = state.log_search.trim().to_ascii_lowercase();
+    let filtered_entries = entries
+        .iter()
+        .filter(|entry| {
+            (state.log_level_filter == "all" || entry.level == state.log_level_filter)
+                && (search.is_empty()
+                    || entry.target.to_ascii_lowercase().contains(&search)
+                    || entry.message.to_ascii_lowercase().contains(&search)
+                    || entry.details.to_ascii_lowercase().contains(&search))
+        })
+        .collect::<Vec<_>>();
+    let selected_id = state
+        .selected_log_id
+        .filter(|id| filtered_entries.iter().any(|entry| entry.id == *id))
+        .or_else(|| filtered_entries.last().map(|entry| entry.id));
+    state.selected_log_id = selected_id;
+
+    let max_height = (root.ctx().content_rect().height() * 0.65).max(LOG_PANEL_MIN_HEIGHT);
+    state.log_height = state.log_height.clamp(LOG_PANEL_MIN_HEIGHT, max_height);
+    if state.log_clear_confirmation
+        && root
+            .ctx()
+            .input(|input| input.key_pressed(egui::Key::Escape))
+    {
+        state.log_clear_confirmation = false;
+    }
+    let mut export_requested = false;
+    egui::Panel::bottom("runtime-log-panel")
+        .exact_size(state.log_height)
+        .show(root, |ui| {
+            let rect = ui.max_rect();
+            ui.painter().rect_filled(rect, 0.0, palette.bg_secondary);
+            ui.painter().line_segment(
+                [rect.left_top(), rect.right_top()],
+                Stroke::new(1.0, palette.border),
+            );
+            let resize_rect = Rect::from_min_size(rect.min, Vec2::new(rect.width(), 6.0));
+            let resize = ui.interact(
+                resize_rect,
+                ui.make_persistent_id("runtime-log-panel-resize"),
+                Sense::drag(),
+            );
+            if resize.hovered() || resize.dragged() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
+            }
+            if resize.dragged() {
+                state.log_height = (state.log_height - resize.drag_delta().y)
+                    .clamp(LOG_PANEL_MIN_HEIGHT, max_height);
+                ui.ctx().request_repaint();
+            }
+            ui.painter().line_segment(
+                [
+                    egui::pos2(rect.center().x - 18.0, rect.top() + 3.0),
+                    egui::pos2(rect.center().x + 18.0, rect.top() + 3.0),
+                ],
+                Stroke::new(if resize.hovered() { 2.0 } else { 1.0 }, palette.border),
+            );
+            ui.add_space(7.0);
+            ui.horizontal(|ui| {
+                ui.add_space(8.0);
+                ui.strong("运行日志");
+                ui.colored_label(
+                    palette.text_secondary,
+                    format!(
+                        "{} / {} 条（上限 {}）",
+                        filtered_entries.len(),
+                        entries.len(),
+                        logs.max_rows()
+                    ),
+                );
+                if ui.available_width() > 900.0 {
+                    for (label, count, level) in [
+                        ("错", level_counts[0], "error"),
+                        ("警", level_counts[1], "warn"),
+                        ("信", level_counts[2], "info"),
+                        ("调", level_counts[3], "debug"),
+                        ("迹", level_counts[4], "trace"),
+                    ] {
+                        ui.colored_label(
+                            log_level_color(level, palette),
+                            format!("{label} {count}"),
+                        );
+                    }
+                }
+                ui.add_sized(
+                    [190.0, 24.0],
+                    egui::TextEdit::singleline(&mut state.log_search).hint_text("搜索来源或内容"),
+                );
+                egui::ComboBox::from_label("日志等级")
+                    .selected_text(log_level_name(&state.log_level_filter))
+                    .width(100.0)
+                    .show_ui(ui, |ui| {
+                        for level in ["all", "error", "warn", "info", "debug", "trace"] {
+                            ui.selectable_value(
+                                &mut state.log_level_filter,
+                                level.to_owned(),
+                                log_level_name(level),
+                            );
+                        }
+                    });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if icon_button(ui, Lucide::X, "关闭日志", palette.text_secondary, false)
+                        .clicked()
+                    {
+                        state.logs_open = false;
+                    }
+                    if state.log_clear_confirmation {
+                        if ui.button("确认清空").clicked() {
+                            logs.clear();
+                            state.selected_log_id = None;
+                            state.log_clear_confirmation = false;
+                        }
+                        if ui.button("取消").clicked() {
+                            state.log_clear_confirmation = false;
+                        }
+                    } else if ui.button("清空").clicked() {
+                        state.log_clear_confirmation = true;
+                    }
+                    if ui.button("导出 CSV").clicked() {
+                        export_requested = true;
+                    }
+                    if ui
+                        .selectable_label(state.log_follow_latest, "跟随最新")
+                        .clicked()
+                    {
+                        state.log_follow_latest = !state.log_follow_latest;
+                    }
+                });
+            });
+            ui.separator();
+
+            let body_rect = ui.available_rect_before_wrap();
+            let detail_width = if body_rect.width() > 720.0 {
+                300.0
+            } else {
+                0.0
+            };
+            let list_rect = Rect::from_min_max(
+                body_rect.min,
+                egui::pos2(body_rect.right() - detail_width, body_rect.bottom()),
+            );
+            ui.scope_builder(egui::UiBuilder::new().max_rect(list_rect), |list_ui| {
+                if filtered_entries.is_empty() {
+                    list_ui.centered_and_justified(|ui| {
+                        ui.colored_label(
+                            palette.text_secondary,
+                            if entries.is_empty() {
+                                "暂无日志"
+                            } else {
+                                "没有符合条件的日志"
+                            },
+                        );
+                    });
+                } else {
+                    egui::ScrollArea::vertical()
+                        .id_salt("runtime-log-list")
+                        .stick_to_bottom(state.log_follow_latest)
+                        .show_rows(list_ui, 24.0, filtered_entries.len(), |ui, row_range| {
+                            for index in row_range {
+                                let entry = filtered_entries[index];
+                                let selected = Some(entry.id) == state.selected_log_id;
+                                let (row_rect, response) = ui.allocate_exact_size(
+                                    Vec2::new(ui.available_width(), 24.0),
+                                    Sense::click(),
+                                );
+                                let row_fill = if selected {
+                                    palette.bg_tertiary
+                                } else if response.hovered() {
+                                    palette.bg_tertiary
+                                } else {
+                                    palette.bg_secondary
+                                };
+                                ui.painter().rect_filled(row_rect, 0.0, row_fill);
+                                if response.clicked() {
+                                    state.selected_log_id = Some(entry.id);
+                                    state.log_follow_latest = false;
+                                }
+                                ui.scope_builder(
+                                    egui::UiBuilder::new()
+                                        .max_rect(row_rect.shrink2(Vec2::new(8.0, 2.0))),
+                                    |row_ui| {
+                                        row_ui.horizontal(|ui| {
+                                            ui.add_sized(
+                                                [150.0, 20.0],
+                                                egui::Label::new(
+                                                    egui::RichText::new(format_log_timestamp(
+                                                        entry.timestamp_ms,
+                                                        relative_origin_ms,
+                                                        &time_format,
+                                                    ))
+                                                    .font(crate::theme::mono_font(11.0, 400))
+                                                    .color(palette.text_secondary),
+                                                ),
+                                            );
+                                            ui.add_sized(
+                                                [54.0, 20.0],
+                                                egui::Label::new(
+                                                    egui::RichText::new(log_level_name(
+                                                        &entry.level,
+                                                    ))
+                                                    .color(log_level_color(&entry.level, palette)),
+                                                ),
+                                            );
+                                            ui.add_sized(
+                                                [140.0, 20.0],
+                                                egui::Label::new(
+                                                    egui::RichText::new(&entry.target)
+                                                        .color(palette.text_secondary),
+                                                ),
+                                            );
+                                            ui.add(
+                                                egui::Label::new(format!(
+                                                    "{} {}",
+                                                    entry.message, entry.details
+                                                ))
+                                                .truncate(),
+                                            );
+                                        });
+                                    },
+                                );
+                            }
+                        });
+                }
+            });
+            if detail_width > 0.0 {
+                let detail_rect = Rect::from_min_max(
+                    egui::pos2(body_rect.right() - detail_width, body_rect.top()),
+                    body_rect.right_bottom(),
+                );
+                ui.painter().line_segment(
+                    [detail_rect.left_top(), detail_rect.left_bottom()],
+                    Stroke::new(1.0, palette.border),
+                );
+                ui.scope_builder(
+                    egui::UiBuilder::new().max_rect(detail_rect.shrink2(Vec2::splat(10.0))),
+                    |detail_ui| {
+                        if let Some(entry) =
+                            selected_id.and_then(|id| entries.iter().find(|entry| entry.id == id))
+                        {
+                            detail_ui.strong(log_level_name(&entry.level));
+                            detail_ui.label(&entry.target);
+                            detail_ui.separator();
+                            detail_ui.label(&entry.message);
+                            if !entry.details.is_empty() {
+                                detail_ui.separator();
+                                detail_ui.label(&entry.details);
+                            }
+                        } else {
+                            detail_ui.colored_label(palette.text_secondary, "选择一条日志查看详情");
+                        }
+                    },
+                );
+            }
+        });
+    export_requested
+}
+
+fn log_level_name(level: &str) -> &'static str {
+    match level {
+        "all" => "全部等级",
+        "error" => "错误",
+        "warn" => "警告",
+        "info" => "信息",
+        "debug" => "调试",
+        "trace" => "跟踪",
+        _ => "其他",
+    }
+}
+
+fn log_level_color(level: &str, palette: &crate::theme::Palette) -> egui::Color32 {
+    match level {
+        "error" => palette.error,
+        "warn" => palette.warning,
+        _ => palette.text_secondary,
+    }
+}
+
+fn format_log_timestamp(timestamp_ms: u64, base_ms: u64, format: &str) -> String {
+    if format == "relative" {
+        let elapsed_ms = timestamp_ms.saturating_sub(base_ms);
+        let total_seconds = elapsed_ms / 1000;
+        return format!(
+            "{:02}:{:02}:{:02}.{:03}",
+            total_seconds / 3600,
+            total_seconds / 60 % 60,
+            total_seconds % 60,
+            elapsed_ms % 1000
+        );
+    }
+    use chrono::TimeZone;
+    chrono::Local
+        .timestamp_millis_opt(timestamp_ms.min(i64::MAX as u64) as i64)
+        .single()
+        .map(|timestamp| timestamp.format("%Y-%m-%d %H:%M:%S").to_string())
+        .unwrap_or_else(|| "-".to_owned())
+}
+
 fn icon_button(
     ui: &mut Ui,
     icon: Lucide,
@@ -441,7 +771,21 @@ fn format_memory(bytes: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use canscope_app_core::LogSettings;
     use egui_kittest::{Harness, kittest::Queryable};
+    use std::cell::Cell;
+    use tracing_subscriber::prelude::*;
+
+    fn add_test_logs(logs: &RuntimeLogFilter) {
+        logs.update(&LogSettings::default());
+        tracing::dispatcher::with_default(
+            &tracing::Dispatch::new(tracing_subscriber::registry().with(logs.clone())),
+            || {
+                tracing::info!("needle message");
+                tracing::warn!("other message");
+            },
+        );
+    }
 
     #[test]
     fn settings_button_requests_settings() {
@@ -527,5 +871,77 @@ mod tests {
         assert!(harness.query_by_label("系统内存状态未知").is_some());
         assert!(harness.query_by_label("系统可用内存偏低").is_none());
         assert!(state.borrow().notifications.is_empty());
+    }
+
+    #[test]
+    fn log_panel_filters_entries_and_reserves_workspace_height() {
+        let logs = RuntimeLogFilter::default();
+        add_test_logs(&logs);
+        let state = std::cell::RefCell::new(State {
+            logs_open: true,
+            log_search: "needle".to_owned(),
+            ..State::default()
+        });
+        let remaining_height = Cell::new(0.0);
+        let mut harness = Harness::builder().allow_missing_glyphs().build_ui(|ui| {
+            render(
+                ui,
+                &mut state.borrow_mut(),
+                PlaybackStatus::Stopped,
+                false,
+                0,
+                512 * 1024 * 1024,
+                Some(4 * 1024 * 1024 * 1024),
+                &logs,
+            );
+            remaining_height.set(ui.available_height());
+        });
+
+        assert!(harness.query_by_label("needle message").is_some());
+        assert!(harness.query_by_label("other message").is_none());
+        assert!(remaining_height.get() < 350.0);
+
+        state.borrow_mut().log_search.clear();
+        state.borrow_mut().log_level_filter = "warn".to_owned();
+        harness.run();
+        assert!(harness.query_by_label("needle message").is_none());
+        assert!(harness.query_by_label("other message").is_some());
+
+        harness.get_by_label("清空").click();
+        harness.run();
+        harness.get_by_label("确认清空").click();
+        harness.run();
+        assert!(harness.query_by_label("暂无日志").is_some());
+
+        state.borrow_mut().logs_open = false;
+        harness.run();
+        assert!(remaining_height.get() > 350.0);
+    }
+
+    #[test]
+    fn log_panel_export_button_requests_csv_export() {
+        let logs = RuntimeLogFilter::default();
+        let state = std::cell::RefCell::new(State {
+            logs_open: true,
+            ..State::default()
+        });
+        let events = std::cell::RefCell::new(Vec::new());
+        let mut harness = Harness::builder().allow_missing_glyphs().build_ui(|ui| {
+            events.borrow_mut().extend(render(
+                ui,
+                &mut state.borrow_mut(),
+                PlaybackStatus::Stopped,
+                false,
+                0,
+                512 * 1024 * 1024,
+                Some(4 * 1024 * 1024 * 1024),
+                &logs,
+            ));
+        });
+
+        harness.get_by_label("导出 CSV").click();
+        harness.run();
+
+        assert!(events.borrow().contains(&Event::ExportRuntimeLogsRequested));
     }
 }
