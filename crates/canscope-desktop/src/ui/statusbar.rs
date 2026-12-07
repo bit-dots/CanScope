@@ -4,7 +4,6 @@ use egui_lucide::Lucide;
 use canscope_app_core::{Event, PlaylistEntrySnapshot, TimeFormat, format_chart_time};
 
 use crate::data::client::ChartDataClient;
-use crate::theme::{self, SUCCESS};
 use crate::ui::components;
 
 pub fn render(
@@ -14,30 +13,31 @@ pub fn render(
     client: &ChartDataClient,
     playlist: &[PlaylistEntrySnapshot],
 ) -> Vec<Event> {
+    let palette = crate::theme::palette(root.ctx());
     let mut events = Vec::new();
     let info = client.session_info();
     egui::Panel::bottom("statusbar")
         .exact_size(24.0)
         .show(root, |ui| {
             ui.painter()
-                .rect_filled(ui.max_rect(), 0.0, theme::BG_SECONDARY);
+                .rect_filled(ui.max_rect(), 0.0, palette.bg_secondary);
             ui.horizontal(|ui| {
                 let (rect, response) = ui.allocate_exact_size(Vec2::splat(24.0), Sense::click());
                 if response.hovered() {
                     ui.painter()
-                        .rect_filled(rect, CornerRadius::same(3), theme::BG_TERTIARY);
+                        .rect_filled(rect, CornerRadius::same(3), palette.bg_tertiary);
                 }
                 if response.has_focus() {
                     ui.painter().rect_stroke(
                         rect.expand(1.0),
                         CornerRadius::same(3),
-                        Stroke::new(2.0, theme::FOCUS_RING),
+                        Stroke::new(2.0, palette.focus_ring),
                         egui::StrokeKind::Inside,
                     );
                 }
                 ui.put(
                     Rect::from_center_size(rect.center(), Vec2::splat(14.0)),
-                    components::icon_with_color(Lucide::Settings, 14.0, theme::TEXT_SECONDARY),
+                    components::icon_with_color(Lucide::Settings, 14.0, palette.text_secondary),
                 );
                 response.widget_info(|| {
                     egui::WidgetInfo::labeled(egui::Role::Button, true, "打开设置")
@@ -46,7 +46,7 @@ pub fn render(
                     events.push(Event::SettingsRequested);
                 }
                 ui.separator();
-                ui.colored_label(SUCCESS, "准备就绪");
+                ui.colored_label(palette.success, "准备就绪");
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.label(format!(
                         "缓存 {} KB",
