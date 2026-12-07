@@ -174,6 +174,7 @@ pub enum Event {
     OpenProjectRequested,
     SaveProjectRequested,
     SaveProjectAsRequested,
+    ExportRuntimeLogsRequested,
     SettingsRequested,
     SettingsChanged,
     FrameFilterChanged(FrameFilter),
