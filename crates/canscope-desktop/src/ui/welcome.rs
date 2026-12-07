@@ -56,6 +56,7 @@ pub fn render(
     restoring_last_project: bool,
     project_error: Option<&str>,
 ) -> Vec<WelcomeAction> {
+    let palette = crate::theme::palette(root.ctx());
     let mut actions = Vec::new();
     egui_extras::install_image_loaders(root.ctx());
     let page_size = root.available_size_before_wrap();
@@ -68,7 +69,7 @@ pub fn render(
     };
 
     egui::Frame::NONE
-        .fill(theme::BG_PRIMARY)
+        .fill(palette.bg_primary)
         .show(root, |page| {
             page.set_min_size(page_size);
             page.spacing_mut().item_spacing = Vec2::ZERO;
@@ -97,6 +98,7 @@ fn render_header(
     horizontal_padding: f32,
     actions: &mut Vec<WelcomeAction>,
 ) {
+    let palette = crate::theme::palette(ui.ctx());
     let (header_rect, _) =
         ui.allocate_exact_size(Vec2::new(width, HEADER_HEIGHT), egui::Sense::hover());
     let mut header = ui.new_child(
@@ -113,7 +115,7 @@ fn render_header(
     header.label(
         RichText::new("CanScope")
             .font(theme::sans_font(BRAND_FONT_SIZE, 600))
-            .color(theme::TEXT_PRIMARY),
+            .color(palette.text_primary),
     );
     header.with_layout(Layout::right_to_left(Align::Center), |ui| {
         ui.add_space(horizontal_padding);
@@ -121,10 +123,10 @@ fn render_header(
             ui,
             Lucide::Settings,
             17.0,
-            theme::TEXT_SECONDARY,
+            palette.text_secondary,
             "全局设置",
-            theme::BG_SECONDARY,
-            Stroke::new(1.0, theme::BORDER),
+            palette.bg_secondary,
+            Stroke::new(1.0, palette.border),
         )
         .clicked()
         {
@@ -257,24 +259,25 @@ fn render_start(
     actions: &mut Vec<WelcomeAction>,
     show_restore_setting: bool,
 ) {
+    let palette = crate::theme::palette(ui.ctx());
     let action_width = width.min(START_ACTION_WIDTH);
     ui.label(
         RichText::new("CAN 总线回放与分析")
             .font(theme::sans_font(PRODUCT_LABEL_FONT_SIZE, 400))
-            .color(theme::TEXT_SECONDARY),
+            .color(palette.text_secondary),
     );
     ui.add_space(18.0);
     ui.label(
         RichText::new("启动")
             .font(theme::sans_font(START_TITLE_FONT_SIZE, 600))
-            .color(theme::TEXT_PRIMARY),
+            .color(palette.text_primary),
     );
     ui.add_space(14.0);
     ui.add(
         egui::Label::new(
             RichText::new("创建一个新工程，或打开已有工程继续分析 CAN 数据。")
                 .font(theme::sans_font(BODY_FONT_SIZE, 400))
-                .color(theme::TEXT_SECONDARY),
+                .color(palette.text_secondary),
         )
         .wrap(),
     );
@@ -286,7 +289,7 @@ fn render_start(
             ui.label(
                 RichText::new("正在恢复上次工程…")
                     .font(theme::sans_font(SECONDARY_FONT_SIZE, 400))
-                    .color(theme::TEXT_SECONDARY),
+                    .color(palette.text_secondary),
             );
         });
         ui.add_space(12.0);
@@ -357,9 +360,10 @@ fn render_restore_setting(
 }
 
 fn render_error(ui: &mut Ui, width: f32, error: &str, actions: &mut Vec<WelcomeAction>) {
+    let palette = crate::theme::palette(ui.ctx());
     egui::Frame::new()
-        .fill(theme::ERROR.gamma_multiply(0.10))
-        .stroke(Stroke::new(1.0, theme::ERROR.gamma_multiply(0.35)))
+        .fill(palette.error.gamma_multiply(0.10))
+        .stroke(Stroke::new(1.0, palette.error.gamma_multiply(0.35)))
         .corner_radius(CornerRadius::same(4))
         .inner_margin(egui::Margin::symmetric(12, 10))
         .show(ui, |ui| {
@@ -372,7 +376,7 @@ fn render_error(ui: &mut Ui, width: f32, error: &str, actions: &mut Vec<WelcomeA
                         ui.label(
                             RichText::new(error)
                                 .font(theme::sans_font(SECONDARY_FONT_SIZE, 400))
-                                .color(theme::ERROR),
+                                .color(palette.error),
                         );
                     },
                 );
@@ -380,7 +384,7 @@ fn render_error(ui: &mut Ui, width: f32, error: &str, actions: &mut Vec<WelcomeA
                     ui,
                     Lucide::X,
                     14.0,
-                    theme::ERROR,
+                    palette.error,
                     "关闭错误信息",
                 )
                 .clicked()
@@ -399,13 +403,14 @@ fn render_recent_column(
     actions: &mut Vec<WelcomeAction>,
     show_divider: bool,
 ) {
+    let palette = crate::theme::palette(ui.ctx());
     if show_divider {
         let rect = ui.available_rect_before_wrap();
         let inset = (height * 0.12).min(48.0);
         ui.painter().vline(
             rect.left(),
             (rect.top() + inset)..=(rect.bottom() - inset),
-            Stroke::new(1.0, theme::BORDER),
+            Stroke::new(1.0, palette.border),
         );
     }
     let left_padding = if show_divider {
@@ -429,6 +434,7 @@ fn render_recent_content(
     recent_projects: &[RecentProjectEntry],
     actions: &mut Vec<WelcomeAction>,
 ) {
+    let palette = crate::theme::palette(ui.ctx());
     let rows_height = if recent_projects.is_empty() {
         RECENT_EMPTY_HEIGHT
     } else {
@@ -443,27 +449,27 @@ fn render_recent_content(
             ui.label(
                 RichText::new("最近工程")
                     .font(theme::sans_font(SECTION_TITLE_FONT_SIZE, 600))
-                    .color(theme::TEXT_SECONDARY),
+                    .color(palette.text_secondary),
             );
             ui.add_space(6.0);
             ui.label(
                 RichText::new("快速回到最近使用的工作")
                     .font(theme::sans_font(SECONDARY_FONT_SIZE, 400))
-                    .color(theme::TEXT_SECONDARY.gamma_multiply(0.75)),
+                    .color(palette.text_secondary.gamma_multiply(0.75)),
             );
         });
         if !recent_projects.is_empty() {
             ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
                 egui::Frame::new()
-                    .fill(theme::BG_SECONDARY)
-                    .stroke(Stroke::new(1.0, theme::BORDER))
+                    .fill(palette.bg_secondary)
+                    .stroke(Stroke::new(1.0, palette.border))
                     .corner_radius(CornerRadius::same(12))
                     .inner_margin(egui::Margin::symmetric(6, 3))
                     .show(ui, |ui| {
                         ui.label(
                             RichText::new(recent_projects.len().to_string())
                                 .font(theme::mono_font(META_FONT_SIZE, 400))
-                                .color(theme::TEXT_SECONDARY),
+                                .color(palette.text_secondary),
                         );
                     });
             });
@@ -487,14 +493,15 @@ fn render_recent_content(
 }
 
 fn render_recent_empty(ui: &mut Ui) {
+    let palette = crate::theme::palette(ui.ctx());
     let width = ui.available_width();
     ui.allocate_ui_with_layout(
         Vec2::new(width, RECENT_EMPTY_HEIGHT),
         Layout::left_to_right(Align::Center),
         |ui| {
             egui::Frame::new()
-                .fill(theme::BG_SECONDARY.gamma_multiply(0.55))
-                .stroke(Stroke::new(1.0, theme::BORDER))
+                .fill(palette.bg_secondary.gamma_multiply(0.55))
+                .stroke(Stroke::new(1.0, palette.border))
                 .corner_radius(CornerRadius::same(6))
                 .inner_margin(egui::Margin::symmetric(14, 0))
                 .show(ui, |ui| {
@@ -503,13 +510,13 @@ fn render_recent_empty(ui: &mut Ui) {
                         ui.add(components::icon_with_color(
                             Lucide::Clock3,
                             20.0,
-                            theme::TEXT_SECONDARY.gamma_multiply(0.75),
+                            palette.text_secondary.gamma_multiply(0.75),
                         ));
                         ui.add_space(12.0);
                         ui.label(
                             RichText::new("最近打开的工程会显示在这里")
                                 .font(theme::sans_font(SECONDARY_FONT_SIZE, 400))
-                                .color(theme::TEXT_SECONDARY),
+                                .color(palette.text_secondary),
                         );
                     });
                 });
@@ -518,6 +525,7 @@ fn render_recent_empty(ui: &mut Ui) {
 }
 
 fn render_recent_item(ui: &mut Ui, entry: &RecentProjectEntry, actions: &mut Vec<WelcomeAction>) {
+    let palette = crate::theme::palette(ui.ctx());
     let width = ui.available_width();
     let (row_rect, _) =
         ui.allocate_exact_size(Vec2::new(width, RECENT_ROW_HEIGHT), egui::Sense::hover());
@@ -529,7 +537,7 @@ fn render_recent_item(ui: &mut Ui, entry: &RecentProjectEntry, actions: &mut Vec
     });
     if pointer_over {
         ui.painter()
-            .rect_filled(row_rect, CornerRadius::same(6), theme::BG_TERTIARY);
+            .rect_filled(row_rect, CornerRadius::same(6), palette.bg_tertiary);
     }
 
     let main_rect = Rect::from_min_size(
@@ -546,17 +554,17 @@ fn render_recent_item(ui: &mut Ui, entry: &RecentProjectEntry, actions: &mut Vec
     main.painter().rect_filled(
         icon_slot,
         CornerRadius::same(6),
-        theme::ACCENT.gamma_multiply(0.12),
+        palette.accent.gamma_multiply(0.12),
     );
     main.painter().rect_stroke(
         icon_slot,
         CornerRadius::same(6),
-        Stroke::new(1.0, theme::ACCENT.gamma_multiply(0.18)),
+        Stroke::new(1.0, palette.accent.gamma_multiply(0.18)),
         egui::StrokeKind::Inside,
     );
     main.put(
         Rect::from_center_size(icon_slot.center(), Vec2::splat(17.0)),
-        components::icon_with_color(Lucide::FolderOpen, 17.0, theme::ACCENT_HOVER),
+        components::icon_with_color(Lucide::FolderOpen, 17.0, palette.accent_hover),
     );
     main.add_space(12.0);
 
@@ -570,7 +578,7 @@ fn render_recent_item(ui: &mut Ui, entry: &RecentProjectEntry, actions: &mut Vec
                 egui::Label::new(
                     RichText::new(&entry.name)
                         .font(theme::sans_font(BODY_FONT_SIZE, 500))
-                        .color(theme::TEXT_PRIMARY),
+                        .color(palette.text_primary),
                 )
                 .truncate(),
             );
@@ -580,7 +588,7 @@ fn render_recent_item(ui: &mut Ui, entry: &RecentProjectEntry, actions: &mut Vec
                     egui::Label::new(
                         RichText::new(recent_timestamp(&entry.opened_at))
                             .font(theme::sans_font(META_FONT_SIZE, 400))
-                            .color(theme::TEXT_SECONDARY),
+                            .color(palette.text_secondary),
                     )
                     .truncate(),
                 );
@@ -589,7 +597,7 @@ fn render_recent_item(ui: &mut Ui, entry: &RecentProjectEntry, actions: &mut Vec
                     egui::Label::new(
                         RichText::new(shortened_path(&entry.path))
                             .font(theme::mono_font(PATH_FONT_SIZE, 400))
-                            .color(theme::TEXT_SECONDARY.gamma_multiply(0.7)),
+                            .color(palette.text_secondary.gamma_multiply(0.7)),
                     )
                     .truncate(),
                 );
@@ -604,7 +612,9 @@ fn render_recent_item(ui: &mut Ui, entry: &RecentProjectEntry, actions: &mut Vec
         components::icon_with_color(
             Lucide::ArrowUpRight,
             16.0,
-            theme::TEXT_SECONDARY.gamma_multiply(if pointer_over { 0.8 } else { 0.0 }),
+            palette
+                .text_secondary
+                .gamma_multiply(if pointer_over { 0.8 } else { 0.0 }),
         ),
     );
     let response = ui.interact(
@@ -619,7 +629,7 @@ fn render_recent_item(ui: &mut Ui, entry: &RecentProjectEntry, actions: &mut Vec
         ui.painter().rect_stroke(
             main_rect.expand(2.0),
             CornerRadius::same(6),
-            Stroke::new(2.0, theme::FOCUS_RING),
+            Stroke::new(2.0, palette.focus_ring),
             egui::StrokeKind::Inside,
         );
     }
@@ -633,14 +643,16 @@ fn render_recent_item(ui: &mut Ui, entry: &RecentProjectEntry, actions: &mut Vec
             .max_rect(remove_rect)
             .layout(Layout::left_to_right(Align::Center)),
     );
-    let remove_color = theme::TEXT_SECONDARY.gamma_multiply(if pointer_over { 0.7 } else { 0.0 });
+    let remove_color = palette
+        .text_secondary
+        .gamma_multiply(if pointer_over { 0.7 } else { 0.0 });
     if components::icon_button_ghost_with_color(
         &mut remove_ui,
         Lucide::X,
         15.0,
         remove_color,
         &format!("从最近工程中移除 {}", entry.name),
-        theme::ERROR.gamma_multiply(0.12),
+        palette.error.gamma_multiply(0.12),
         Stroke::NONE,
     )
     .clicked()
@@ -671,12 +683,13 @@ fn shortened_path(path: &str) -> String {
 }
 
 fn render_footer(ui: &mut Ui, width: f32, horizontal_padding: f32) {
+    let palette = crate::theme::palette(ui.ctx());
     let (footer_rect, _) =
         ui.allocate_exact_size(Vec2::new(width, FOOTER_HEIGHT), egui::Sense::hover());
     ui.painter().hline(
         footer_rect.left()..=footer_rect.right(),
         footer_rect.top(),
-        Stroke::new(1.0, theme::BORDER.gamma_multiply(0.65)),
+        Stroke::new(1.0, palette.border.gamma_multiply(0.65)),
     );
     let mut footer = ui.new_child(
         egui::UiBuilder::new()
@@ -688,30 +701,31 @@ fn render_footer(ui: &mut Ui, width: f32, horizontal_padding: f32) {
     footer.label(
         RichText::new("快捷键")
             .font(theme::sans_font(META_FONT_SIZE, 400))
-            .color(theme::TEXT_SECONDARY),
+            .color(palette.text_secondary),
     );
     render_shortcut(&mut footer, "新建工程", "N");
     render_shortcut(&mut footer, "打开工程", "O");
 }
 
 fn render_shortcut(ui: &mut Ui, label: &str, key: &str) {
+    let palette = crate::theme::palette(ui.ctx());
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
         ui.label(
             RichText::new(label)
                 .font(theme::sans_font(META_FONT_SIZE, 400))
-                .color(theme::TEXT_SECONDARY),
+                .color(palette.text_secondary),
         );
         egui::Frame::new()
-            .fill(theme::BG_TERTIARY)
-            .stroke(Stroke::new(1.0, theme::BORDER))
+            .fill(palette.bg_tertiary)
+            .stroke(Stroke::new(1.0, palette.border))
             .corner_radius(CornerRadius::same(3))
             .inner_margin(egui::Margin::symmetric(6, 2))
             .show(ui, |ui| {
                 ui.label(
                     RichText::new(format!("{}+{key}", modifier_key()))
                         .font(theme::mono_font(SHORTCUT_FONT_SIZE, 400))
-                        .color(theme::TEXT_SECONDARY),
+                        .color(palette.text_secondary),
                 );
             });
     });
