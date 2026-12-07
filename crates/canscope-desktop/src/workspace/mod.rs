@@ -8,8 +8,10 @@ use crate::ui::frame_table::FrameTableState;
 use crate::ui::playback::PlaybackPanelState;
 use crate::ui::resource::ResourcePanelState;
 use crate::ui::sidebar::SidebarState;
-use canscope_app_core::{AppState, ChartSignalRef, Event, PanelKind, PanelRect, SnapState};
-use egui::{Align2, Area, Id, Pos2, Sense, Ui};
+use canscope_app_core::{
+    AppState, ChartSignalRef, Event, PanelId, PanelKind, PanelRect, SnapState,
+};
+use egui::{Align2, Area, Id, LayerId, Order, Pos2, Sense, Ui};
 use egui_lucide::Lucide;
 
 use geometry::{
@@ -99,6 +101,9 @@ pub fn render(
         .cloned()
         .collect();
     z_ordered.sort_by_key(|panel| panel.z);
+    if let Some(top_panel) = z_ordered.last() {
+        raise_panel_layer(&root.ctx(), top_panel.id, top_panel.minimized);
+    }
     let playback_snapshot = state.session.playback.clone();
     let playback_mode = session.playback_mode();
     let loop_scope = session.loop_scope();
@@ -120,7 +125,7 @@ pub fn render(
                 ),
                 egui::vec2(132.0, 28.0),
             );
-            Area::new(Id::unique(("minimized", panel.id.0)))
+            Area::new(minimized_panel_area_id(panel.id))
                 .fixed_pos(strip_rect.min)
                 .show(root, |ui| {
                     let response = ui.add_sized(strip_rect.size(), egui::Button::new(&panel.title));
@@ -139,8 +144,9 @@ pub fn render(
         let title = panel.title.clone();
         let panel_id = panel.id;
         let min_size = panel.min_size;
+        let area_id = panel_area_id(panel_id);
 
-        Area::new(Id::unique(("panel", panel_id.0)))
+        Area::new(area_id)
             .fixed_pos(rect.min)
             .constrain(false)
             .show(root, |ui| {
@@ -705,6 +711,23 @@ fn app_rect_to_egui(rect: PanelRect) -> egui::Rect {
     )
 }
 
+fn panel_area_id(id: PanelId) -> Id {
+    Id::unique(("panel", id.0))
+}
+
+fn minimized_panel_area_id(id: PanelId) -> Id {
+    Id::unique(("minimized", id.0))
+}
+
+fn raise_panel_layer(ctx: &egui::Context, id: PanelId, minimized: bool) {
+    let area_id = if minimized {
+        minimized_panel_area_id(id)
+    } else {
+        panel_area_id(id)
+    };
+    ctx.move_to_top(LayerId::new(Order::Middle, area_id));
+}
+
 fn workspace_rect(root: &Ui) -> PanelRect {
     let available = root.available_rect_before_wrap();
     PanelRect::new(
@@ -719,6 +742,36 @@ fn workspace_rect(root: &Ui) -> PanelRect {
 mod tests {
     use super::*;
     use egui_kittest::Harness;
+
+    #[test]
+    fn panel_area_layers_follow_z_order() {
+        let context = egui::Context::default();
+        let lower_panel = PanelId(1);
+        let upper_panel = PanelId(2);
+        let render_panels = |panels: &[PanelId], raise: Option<PanelId>| {
+            let mut output = context.run_ui(egui::RawInput::default(), |ui| {
+                if let Some(id) = raise {
+                    raise_panel_layer(ui.ctx(), id, false);
+                }
+                for id in panels {
+                    Area::new(panel_area_id(*id))
+                        .fixed_pos(Pos2::ZERO)
+                        .show(ui.ctx(), |ui| {
+                            ui.allocate_exact_size(egui::vec2(100.0, 100.0), Sense::hover());
+                        });
+                }
+            });
+            output.textures_delta.clear();
+        };
+
+        render_panels(&[lower_panel, upper_panel], None);
+        render_panels(&[upper_panel, lower_panel], Some(lower_panel));
+
+        assert_eq!(
+            context.layer_id_at(Pos2::new(10.0, 10.0)),
+            Some(LayerId::new(Order::Middle, panel_area_id(lower_panel)))
+        );
+    }
 
     #[test]
     fn workspace_rect_excludes_reserved_top_and_bottom_panels() {
