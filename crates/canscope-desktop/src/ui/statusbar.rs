@@ -192,6 +192,10 @@ pub fn render(
                                 "系统可用内存 {}，低于 1 GB",
                                 format_memory(available_memory_bytes.unwrap_or_default())
                             ));
+                    } else if available_memory_bytes.is_none() {
+                        ui.separator();
+                        ui.colored_label(palette.text_secondary, "系统内存状态未知")
+                            .on_hover_text("当前无法获取系统可用内存，暂不判断内存压力");
                     }
                 });
             });
@@ -501,5 +505,27 @@ mod tests {
 
         let clear_rect = harness.get_by_label("清空通知").rect();
         assert!(clear_rect.bottom() <= bell_rect.top());
+    }
+
+    #[test]
+    fn unavailable_memory_sample_does_not_create_low_memory_warning() {
+        let logs = RuntimeLogFilter::default();
+        let state = std::cell::RefCell::new(State::default());
+        let harness = Harness::builder().allow_missing_glyphs().build_ui(|ui| {
+            render(
+                ui,
+                &mut state.borrow_mut(),
+                PlaybackStatus::Stopped,
+                false,
+                0,
+                512 * 1024 * 1024,
+                None,
+                &logs,
+            );
+        });
+
+        assert!(harness.query_by_label("系统内存状态未知").is_some());
+        assert!(harness.query_by_label("系统可用内存偏低").is_none());
+        assert!(state.borrow().notifications.is_empty());
     }
 }
