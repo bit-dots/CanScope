@@ -71,13 +71,14 @@ pub fn render_with_state(
     resource_panel_state: &mut ResourcePanelState,
     project_loaded: bool,
 ) -> Vec<Event> {
+    let palette = crate::theme::palette(root.ctx());
     let mut events = Vec::new();
     egui::Panel::top("ribbon")
         .exact_size(RIBBON_HEIGHT)
         .show(root, |ui| {
             let width = ui.available_width();
             ui.painter()
-                .rect_filled(ui.max_rect(), 0.0, theme::BG_SECONDARY);
+                .rect_filled(ui.max_rect(), 0.0, palette.bg_secondary);
 
             let content_tab = if project_loaded {
                 ribbon_state.active_tab
@@ -100,7 +101,7 @@ pub fn render_with_state(
             ui.painter().hline(
                 ui.max_rect().x_range(),
                 divider_y,
-                Stroke::new(1.0, theme::BORDER),
+                Stroke::new(1.0, palette.border),
             );
 
             ui.allocate_ui_with_layout(
@@ -108,7 +109,7 @@ pub fn render_with_state(
                 Layout::left_to_right(Align::Center),
                 |ui| {
                     ui.painter()
-                        .rect_filled(ui.max_rect(), 0.0, theme::BG_TERTIARY);
+                        .rect_filled(ui.max_rect(), 0.0, palette.bg_tertiary);
                     egui::ScrollArea::horizontal()
                         .id_salt("ribbon-content")
                         .auto_shrink([false, false])
@@ -131,13 +132,14 @@ pub fn render_with_state(
             ui.painter().hline(
                 ui.max_rect().x_range(),
                 ui.max_rect().bottom(),
-                Stroke::new(1.0, theme::BORDER),
+                Stroke::new(1.0, palette.border),
             );
         });
     events
 }
 
 fn render_tab(ui: &mut Ui, tab: RibbonTab, ribbon_state: &mut RibbonState, project_loaded: bool) {
+    let palette = crate::theme::palette(ui.ctx());
     let label = tab.label();
     let width = match tab {
         RibbonTab::Calibration | RibbonTab::Acquisition => 58.0,
@@ -148,19 +150,19 @@ fn render_tab(ui: &mut Ui, tab: RibbonTab, ribbon_state: &mut RibbonState, proje
         || (tab == RibbonTab::File && (ribbon_state.backstage.open || !project_loaded));
     if selected || response.hovered() {
         ui.painter()
-            .rect_filled(rect, CornerRadius::same(4), theme::BG_TERTIARY);
+            .rect_filled(rect, CornerRadius::same(4), palette.bg_tertiary);
     }
 
     let color = if tab == RibbonTab::File {
         if response.hovered() {
-            theme::ACCENT_HOVER
+            palette.accent_hover
         } else {
-            theme::ACCENT
+            palette.accent
         }
     } else if selected || response.hovered() {
-        theme::TEXT_PRIMARY
+        palette.text_primary
     } else {
-        theme::TEXT_SECONDARY
+        palette.text_secondary
     };
     ui.painter().text(
         rect.center(),
@@ -184,14 +186,14 @@ fn render_tab(ui: &mut Ui, tab: RibbonTab, ribbon_state: &mut RibbonState, proje
                 egui::pos2(rect.right() - 8.0, rect.bottom()),
             ),
             CornerRadius::same(1),
-            theme::ACCENT,
+            palette.accent,
         );
     }
     if response.has_focus() {
         ui.painter().rect_stroke(
             rect.shrink(2.0),
             CornerRadius::same(4),
-            Stroke::new(2.0, theme::FOCUS_RING),
+            Stroke::new(2.0, palette.focus_ring),
             egui::StrokeKind::Inside,
         );
     }
@@ -219,6 +221,7 @@ fn render_tab_content(
     resource_panel_state: &mut ResourcePanelState,
     events: &mut Vec<Event>,
 ) {
+    let palette = crate::theme::palette(ui.ctx());
     match tab {
         RibbonTab::File => {
             group(ui, "工程", |ui| {
@@ -341,7 +344,7 @@ fn render_tab_content(
                     ui.label(
                         RichText::new(text)
                             .font(theme::sans_font(13.0, 400))
-                            .color(theme::TEXT_SECONDARY),
+                            .color(palette.text_secondary),
                     );
                 },
             );
@@ -350,6 +353,7 @@ fn render_tab_content(
 }
 
 fn group(ui: &mut Ui, label: &str, add_buttons: impl FnOnce(&mut Ui)) {
+    let palette = crate::theme::palette(ui.ctx());
     ui.vertical(|ui| {
         let buttons = ui.horizontal(|ui| add_buttons(ui));
         ui.add_space(2.0);
@@ -360,7 +364,7 @@ fn group(ui: &mut Ui, label: &str, add_buttons: impl FnOnce(&mut Ui)) {
                 ui.label(
                     RichText::new(label)
                         .font(theme::sans_font(11.0, 600))
-                        .color(theme::TEXT_SECONDARY),
+                        .color(palette.text_secondary),
                 );
             },
         );
@@ -371,7 +375,7 @@ fn group(ui: &mut Ui, label: &str, add_buttons: impl FnOnce(&mut Ui)) {
     ui.painter().vline(
         separator_rect.center().x,
         separator_rect.y_range(),
-        Stroke::new(1.0, theme::BORDER),
+        Stroke::new(1.0, palette.border),
     );
     ui.add_space(4.0);
 }
@@ -383,19 +387,20 @@ fn ribbon_button(
     enabled: bool,
     tooltip: &str,
 ) -> egui::Response {
+    let palette = crate::theme::palette(ui.ctx());
     ui.add_enabled_ui(enabled, |ui| {
         let text_color = if enabled {
-            theme::TEXT_SECONDARY
+            palette.text_secondary
         } else {
-            theme::TEXT_MUTED
+            palette.text_muted
         };
         let visuals = &mut ui.visuals_mut().widgets;
         visuals.inactive.weak_bg_fill = egui::Color32::TRANSPARENT;
         visuals.inactive.bg_stroke = Stroke::NONE;
-        visuals.hovered.weak_bg_fill = theme::BG_SECONDARY;
-        visuals.hovered.bg_stroke = Stroke::new(1.0, theme::BORDER);
-        visuals.active.weak_bg_fill = theme::BG_PRIMARY;
-        visuals.active.bg_stroke = Stroke::new(1.0, theme::BORDER);
+        visuals.hovered.weak_bg_fill = palette.bg_secondary;
+        visuals.hovered.bg_stroke = Stroke::new(1.0, palette.border);
+        visuals.active.weak_bg_fill = palette.bg_primary;
+        visuals.active.bg_stroke = Stroke::new(1.0, palette.border);
         let response = ui.add_sized(
             GROUP_BUTTON_SIZE,
             egui::Button::new("")
@@ -420,7 +425,7 @@ fn ribbon_button(
             ui.painter().rect_stroke(
                 response.rect.expand(2.0),
                 CornerRadius::same(4),
-                Stroke::new(2.0, theme::FOCUS_RING),
+                Stroke::new(2.0, palette.focus_ring),
                 egui::StrokeKind::Inside,
             );
         }
