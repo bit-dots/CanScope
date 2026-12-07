@@ -39,6 +39,7 @@ pub struct SessionRuntime {
     project_loading: bool,
     project_seek_after_index: Option<f64>,
     cache_full_policy: CacheFullPolicy,
+    cache_limit_bytes: u64,
 }
 
 #[derive(Clone)]
@@ -316,6 +317,7 @@ impl Default for SessionRuntime {
             project_loading: false,
             project_seek_after_index: None,
             cache_full_policy: CacheFullPolicy::default(),
+            cache_limit_bytes: 512 * 1024 * 1024,
         }
     }
 }
@@ -814,6 +816,10 @@ impl SessionRuntime {
         &self.frame_log
     }
 
+    pub fn cache_limit_bytes(&self) -> u64 {
+        self.cache_limit_bytes
+    }
+
     pub fn clear_frame_log(&mut self) {
         self.frame_log.clear();
     }
@@ -830,6 +836,7 @@ impl SessionRuntime {
         self.store.read().set_budget(chartdata_limit.max(1));
         self.frame_log.set_limit(frame_log_limit);
         self.cache_full_policy = CacheFullPolicy::from_setting(&settings.full_policy);
+        self.cache_limit_bytes = total_limit;
     }
 
     pub fn decode_frame_signals(
@@ -1277,6 +1284,7 @@ mod tests {
             runtime.store.read().session_info().budget_bytes,
             12 * 1024 * 1024
         );
+        assert_eq!(runtime.cache_limit_bytes(), 16 * 1024 * 1024);
         assert_eq!(runtime.frame_log.limit, 16_384);
         assert!(matches!(
             runtime.cache_full_policy,
