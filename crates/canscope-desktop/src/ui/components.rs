@@ -1,10 +1,6 @@
 use egui::{CornerRadius, Response, Ui, WidgetText};
 use egui_lucide::{Lucide, LucideIcon};
 
-use crate::theme::{
-    ACCENT, ACCENT_HOVER, BG_SECONDARY, BG_TERTIARY, ERROR, FOCUS_RING, TEXT_PRIMARY,
-};
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[allow(dead_code)]
 pub enum ButtonSize {
@@ -65,7 +61,13 @@ pub fn button_with_icon(
     text: impl Into<WidgetText>,
     variant: ButtonVariant,
 ) -> Response {
-    button_impl(ui, Some(icon(icon_id, 18.0).image()), text, variant, None)
+    button_impl(
+        ui,
+        Some(icon(ui, icon_id, 18.0).image()),
+        text,
+        variant,
+        None,
+    )
 }
 
 pub fn button_with_icon_sized(
@@ -75,10 +77,11 @@ pub fn button_with_icon_sized(
     variant: ButtonVariant,
     size: egui::Vec2,
 ) -> Response {
+    let palette = crate::theme::palette(ui.ctx());
     let icon_color = if variant == ButtonVariant::WelcomePrimary {
-        crate::theme::ACCENT_FOREGROUND
+        palette.accent_foreground
     } else {
-        TEXT_PRIMARY
+        palette.text_primary
     };
     button_impl(
         ui,
@@ -96,9 +99,10 @@ fn button_impl(
     variant: ButtonVariant,
     size: Option<egui::Vec2>,
 ) -> Response {
+    let palette = crate::theme::palette(ui.ctx());
     let text = text.into();
     let text = if variant == ButtonVariant::WelcomePrimary {
-        text.color(crate::theme::ACCENT_FOREGROUND)
+        text.color(palette.accent_foreground)
     } else {
         text
     };
@@ -121,28 +125,36 @@ fn button_impl(
 
     button = match variant {
         ButtonVariant::Muted => button
-            .fill(BG_TERTIARY)
+            .fill(palette.bg_tertiary)
             .stroke(egui::Stroke::NONE)
             .sense(egui::Sense::click()),
-        ButtonVariant::Default => button.fill(BG_TERTIARY).stroke(egui::Stroke::NONE),
-        ButtonVariant::Accent => button.fill(ACCENT).stroke(egui::Stroke::NONE),
+        ButtonVariant::Default => button.fill(palette.bg_tertiary).stroke(egui::Stroke::NONE),
+        ButtonVariant::Accent => button.fill(palette.accent).stroke(egui::Stroke::NONE),
         ButtonVariant::Toggle => button
-            .fill(ACCENT)
-            .stroke(egui::Stroke::new(1.0, ACCENT_HOVER))
+            .fill(palette.accent)
+            .stroke(egui::Stroke::new(1.0, palette.accent_hover))
             .sense(egui::Sense::click()),
         ButtonVariant::Icon => button
-            .fill(BG_SECONDARY)
+            .fill(palette.bg_secondary)
             .stroke(egui::Stroke::NONE)
             .min_size(egui::vec2(28.0, 28.0)),
-        ButtonVariant::Danger => button.fill(ERROR).stroke(egui::Stroke::NONE),
+        ButtonVariant::Danger => button.fill(palette.error).stroke(egui::Stroke::NONE),
         ButtonVariant::WelcomePrimary => button
-            .fill(if hovered { ACCENT_HOVER } else { ACCENT })
+            .fill(if hovered {
+                palette.accent_hover
+            } else {
+                palette.accent
+            })
             .stroke(egui::Stroke::NONE)
             .min_size(egui::vec2(0.0, 46.0))
             .corner_radius(CornerRadius::same(6)),
         ButtonVariant::WelcomeSecondary => button
-            .fill(if hovered { BG_TERTIARY } else { BG_SECONDARY })
-            .stroke(egui::Stroke::new(1.0, crate::theme::BORDER))
+            .fill(if hovered {
+                palette.bg_tertiary
+            } else {
+                palette.bg_secondary
+            })
+            .stroke(egui::Stroke::new(1.0, palette.border))
             .min_size(egui::vec2(0.0, 46.0))
             .corner_radius(CornerRadius::same(6)),
     };
@@ -164,15 +176,17 @@ fn button_impl(
         ui.painter().rect_stroke(
             response.rect.expand(2.0),
             CornerRadius::same(radius),
-            egui::Stroke::new(2.0, FOCUS_RING),
+            egui::Stroke::new(2.0, palette.focus_ring),
             egui::StrokeKind::Inside,
         );
     }
     response
 }
 
-pub fn icon(icon: Lucide, size: f32) -> LucideIcon {
-    icon.size(size).color(TEXT_PRIMARY).stroke_width(2.0)
+pub fn icon(ui: &Ui, icon: Lucide, size: f32) -> LucideIcon {
+    icon.size(size)
+        .color(crate::theme::palette(ui.ctx()).text_primary)
+        .stroke_width(2.0)
 }
 
 #[allow(dead_code)]
@@ -181,10 +195,11 @@ pub fn icon_with_color(icon: Lucide, size: f32, color: egui::Color32) -> LucideI
 }
 
 pub fn icon_button(ui: &mut Ui, icon: Lucide, size: f32, tooltip: &str, enabled: bool) -> Response {
+    let palette = crate::theme::palette(ui.ctx());
     let icon = if enabled {
-        icon_with_color(icon, size, TEXT_PRIMARY)
+        icon_with_color(icon, size, palette.text_primary)
     } else {
-        icon_with_color(icon, size, crate::theme::TEXT_MUTED)
+        icon_with_color(icon, size, palette.text_muted)
     };
     icon_button_image(ui, icon, size, tooltip, enabled)
 }
@@ -208,6 +223,7 @@ pub fn icon_button_ghost_with_color(
     hover_fill: egui::Color32,
     hover_stroke: egui::Stroke,
 ) -> Response {
+    let palette = crate::theme::palette(ui.ctx());
     ui.scope(|ui| {
         let visuals = &mut ui.visuals_mut().widgets;
         visuals.inactive.bg_fill = egui::Color32::TRANSPARENT;
@@ -226,7 +242,7 @@ pub fn icon_button_ghost_with_color(
             ui.painter().rect_stroke(
                 response.rect.expand(2.0),
                 CornerRadius::same(4),
-                egui::Stroke::new(2.0, FOCUS_RING),
+                egui::Stroke::new(2.0, palette.focus_ring),
                 egui::StrokeKind::Inside,
             );
         }
@@ -253,6 +269,7 @@ fn icon_button_image(
 }
 
 pub fn text_input(ui: &mut Ui, value: &mut String, hint: &str, state: InputState) -> Response {
+    let palette = crate::theme::palette(ui.ctx());
     let edit = egui::TextEdit::singleline(value)
         .hint_text(hint)
         .desired_width(f32::INFINITY);
@@ -261,9 +278,9 @@ pub fn text_input(ui: &mut Ui, value: &mut String, hint: &str, state: InputState
     }
     let response = ui.add(edit);
     let border = match state {
-        InputState::Error => ERROR,
-        InputState::Focused => ACCENT,
-        _ => crate::theme::BORDER,
+        InputState::Error => palette.error,
+        InputState::Focused => palette.accent,
+        _ => palette.border,
     };
     ui.painter().rect_stroke(
         response.rect,
@@ -275,7 +292,7 @@ pub fn text_input(ui: &mut Ui, value: &mut String, hint: &str, state: InputState
         ui.painter().rect_stroke(
             response.rect.expand(2.0),
             CornerRadius::same(3),
-            egui::Stroke::new(2.0, FOCUS_RING),
+            egui::Stroke::new(2.0, palette.focus_ring),
             egui::StrokeKind::Outside,
         );
     }
@@ -284,7 +301,7 @@ pub fn text_input(ui: &mut Ui, value: &mut String, hint: &str, state: InputState
 
 pub fn search_input(ui: &mut Ui, value: &mut String, hint: &str, state: InputState) -> Response {
     ui.horizontal(|ui| {
-        ui.add(icon(Lucide::Search, 16.0));
+        ui.add(icon(ui, Lucide::Search, 16.0));
         text_input(ui, value, hint, state)
     })
     .response
@@ -303,10 +320,15 @@ pub fn radio(ui: &mut Ui, selected: &mut bool, text: &str, enabled: bool) -> Res
 }
 
 pub fn switch(ui: &mut Ui, enabled: &mut bool, text: &str) -> Response {
+    let palette = crate::theme::palette(ui.ctx());
     ui.horizontal(|ui| {
         let (track_rect, response) =
             ui.allocate_exact_size(egui::vec2(32.0, 18.0), egui::Sense::click());
-        let track_color = if *enabled { ACCENT } else { BG_TERTIARY };
+        let track_color = if *enabled {
+            palette.accent
+        } else {
+            palette.bg_tertiary
+        };
         ui.painter()
             .rect_filled(track_rect, CornerRadius::same(9), track_color);
         let knob_x = if *enabled {
@@ -317,7 +339,7 @@ pub fn switch(ui: &mut Ui, enabled: &mut bool, text: &str) -> Response {
         ui.painter().circle_filled(
             egui::pos2(knob_x, track_rect.center().y),
             7.0,
-            crate::theme::TEXT_PRIMARY,
+            palette.text_primary,
         );
         let label_response = ui.add(egui::Label::new(text).sense(egui::Sense::click()));
         if response.clicked() || label_response.clicked() {
@@ -350,6 +372,7 @@ pub fn combo_box(
 }
 
 pub fn segmented_tabs(ui: &mut Ui, tabs: &[&str], active: &mut usize) {
+    let palette = crate::theme::palette(ui.ctx());
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
         for (index, label) in tabs.iter().enumerate() {
@@ -357,7 +380,7 @@ pub fn segmented_tabs(ui: &mut Ui, tabs: &[&str], active: &mut usize) {
             let galley = ui.painter().layout_no_wrap(
                 (*label).to_owned(),
                 crate::theme::sans_font(13.0, 500),
-                TEXT_PRIMARY,
+                palette.text_primary,
             );
             let size = egui::vec2(galley.size().x + 16.0, 32.0);
             let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
@@ -370,12 +393,12 @@ pub fn segmented_tabs(ui: &mut Ui, tabs: &[&str], active: &mut usize) {
                         sw: 0,
                         se: 0,
                     },
-                    BG_TERTIARY,
+                    palette.bg_tertiary,
                 );
                 ui.painter().hline(
                     rect.left()..=rect.right(),
                     rect.bottom() - 1.0,
-                    egui::Stroke::new(2.0, ACCENT),
+                    egui::Stroke::new(2.0, palette.accent),
                 );
             }
             let response = ui.put(
@@ -384,9 +407,9 @@ pub fn segmented_tabs(ui: &mut Ui, tabs: &[&str], active: &mut usize) {
                     egui::RichText::new(*label)
                         .font(crate::theme::sans_font(13.0, 500))
                         .color(if selected {
-                            TEXT_PRIMARY
+                            palette.text_primary
                         } else {
-                            crate::theme::TEXT_SECONDARY
+                            palette.text_secondary
                         }),
                 )
                 .halign(egui::Align::Center)
@@ -400,9 +423,10 @@ pub fn segmented_tabs(ui: &mut Ui, tabs: &[&str], active: &mut usize) {
 }
 
 pub fn toolbar(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui)) {
+    let palette = crate::theme::palette(ui.ctx());
     egui::Frame::NONE
-        .fill(BG_SECONDARY)
-        .stroke(egui::Stroke::new(1.0, crate::theme::BORDER))
+        .fill(palette.bg_secondary)
+        .stroke(egui::Stroke::new(1.0, palette.border))
         .show(ui, |ui| {
             ui.set_min_height(crate::theme::TOOLBAR_HEIGHT);
             ui.horizontal_centered(add_contents);
@@ -410,9 +434,10 @@ pub fn toolbar(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui)) {
 }
 
 pub fn filter_bar(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui)) {
+    let palette = crate::theme::palette(ui.ctx());
     egui::Frame::NONE
-        .fill(BG_SECONDARY)
-        .stroke(egui::Stroke::new(1.0, crate::theme::BORDER))
+        .fill(palette.bg_secondary)
+        .stroke(egui::Stroke::new(1.0, palette.border))
         .show(ui, |ui| {
             ui.set_min_height(crate::theme::FILTER_BAR_HEIGHT);
             ui.horizontal_centered(add_contents);
@@ -420,9 +445,10 @@ pub fn filter_bar(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui)) {
 }
 
 pub fn status_bar(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui)) {
+    let palette = crate::theme::palette(ui.ctx());
     egui::Frame::NONE
-        .fill(BG_SECONDARY)
-        .stroke(egui::Stroke::new(1.0, crate::theme::BORDER))
+        .fill(palette.bg_secondary)
+        .stroke(egui::Stroke::new(1.0, palette.border))
         .show(ui, |ui| {
             ui.set_min_height(crate::theme::STATUS_BAR_HEIGHT);
             ui.horizontal_centered(add_contents);
@@ -430,14 +456,15 @@ pub fn status_bar(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui)) {
 }
 
 pub fn badge(ui: &mut Ui, kind: BadgeKind, text: &str) -> Response {
+    let palette = crate::theme::palette(ui.ctx());
     let (fill, foreground) = match kind {
         BadgeKind::Can | BadgeKind::CanFd | BadgeKind::Brs => {
-            (crate::theme::BG_TERTIARY, crate::theme::TEXT_PRIMARY)
+            (palette.bg_tertiary, palette.text_primary)
         }
-        BadgeKind::Rx => (crate::theme::SUCCESS, crate::theme::ACCENT_FOREGROUND),
-        BadgeKind::Tx => (crate::theme::ACCENT, crate::theme::ACCENT_FOREGROUND),
-        BadgeKind::Error => (crate::theme::ERROR, crate::theme::ACCENT_FOREGROUND),
-        BadgeKind::Success => (crate::theme::SUCCESS, crate::theme::ACCENT_FOREGROUND),
+        BadgeKind::Rx => (palette.success, palette.accent_foreground),
+        BadgeKind::Tx => (palette.accent, palette.accent_foreground),
+        BadgeKind::Error => (palette.error, palette.accent_foreground),
+        BadgeKind::Success => (palette.success, palette.accent_foreground),
     };
     egui::Frame::new()
         .fill(fill)
@@ -455,19 +482,20 @@ pub fn badge(ui: &mut Ui, kind: BadgeKind, text: &str) -> Response {
 }
 
 pub fn table_header(ui: &mut Ui, text: &str, width: f32) -> Response {
+    let palette = crate::theme::palette(ui.ctx());
     let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 32.0), egui::Sense::click());
-    ui.painter().rect_filled(rect, 0.0, BG_SECONDARY);
+    ui.painter().rect_filled(rect, 0.0, palette.bg_secondary);
     ui.painter().hline(
         rect.left()..=rect.right(),
         rect.bottom(),
-        egui::Stroke::new(2.0, crate::theme::BORDER),
+        egui::Stroke::new(2.0, palette.border),
     );
     ui.painter().text(
         rect.left_center() + egui::vec2(12.0, 0.0),
         egui::Align2::LEFT_CENTER,
         text,
         crate::theme::sans_font(13.0, 600),
-        crate::theme::TEXT_PRIMARY,
+        palette.text_primary,
     );
     response
 }
@@ -478,6 +506,7 @@ pub fn table_row(
     selected: bool,
     add_contents: impl FnOnce(&mut Ui),
 ) -> Response {
+    let palette = crate::theme::palette(ui.ctx());
     let rect = ui.available_rect_before_wrap();
     let row_rect = egui::Rect::from_min_size(rect.left_top(), egui::vec2(rect.width(), height));
     let (allocated_rect, _) = ui.allocate_exact_size(row_rect.size(), egui::Sense::hover());
@@ -488,11 +517,11 @@ pub fn table_row(
             .is_some_and(|pointer_pos| allocated_rect.contains(pointer_pos))
     });
     let fill = if selected {
-        crate::theme::ACCENT.gamma_multiply(0.10)
+        palette.accent.gamma_multiply(0.10)
     } else if pointer_over {
-        BG_TERTIARY
+        palette.bg_tertiary
     } else {
-        crate::theme::BG_PRIMARY
+        palette.bg_primary
     };
     ui.painter().rect_filled(allocated_rect, 0.0, fill);
     let mut row_ui = ui.new_child(
@@ -515,16 +544,17 @@ pub fn dialog(
     add_contents: impl FnOnce(&mut Ui),
     add_actions: impl FnOnce(&mut Ui, &mut bool),
 ) {
+    let palette = crate::theme::palette(ctx);
     if !*open {
         return;
     }
 
     let response = egui::Modal::new(id)
-        .backdrop_color(crate::theme::OVERLAY_BG)
+        .backdrop_color(palette.overlay_bg)
         .frame(
             egui::Frame::new()
-                .fill(BG_SECONDARY)
-                .stroke(egui::Stroke::new(1.0, crate::theme::BORDER))
+                .fill(palette.bg_secondary)
+                .stroke(egui::Stroke::new(1.0, palette.border))
                 .corner_radius(CornerRadius::same(6))
                 .inner_margin(egui::Margin::same(0)),
         )
@@ -574,6 +604,7 @@ pub fn context_menu(
     open: &mut bool,
     items: &[ContextMenuItem],
 ) -> Option<usize> {
+    let palette = crate::theme::palette(ctx);
     if !*open {
         return None;
     }
@@ -588,8 +619,8 @@ pub fn context_menu(
         .constrain(true)
         .show(ctx, |ui| {
             egui::Frame::popup(ctx.global_style().as_ref())
-                .fill(BG_TERTIARY)
-                .stroke(egui::Stroke::new(1.0, crate::theme::BORDER))
+                .fill(palette.bg_tertiary)
+                .stroke(egui::Stroke::new(1.0, palette.border))
                 .inner_margin(egui::Margin::same(4))
                 .corner_radius(CornerRadius::same(6))
                 .show(ui, |ui| {
@@ -601,7 +632,7 @@ pub fn context_menu(
                         }
                         ui.horizontal(|ui| {
                             if let Some(icon) = item.icon {
-                                ui.add(icon_with_color(icon, 16.0, crate::theme::TEXT_SECONDARY));
+                                ui.add(icon_with_color(icon, 16.0, palette.text_secondary));
                             }
                             let response = ui.add_enabled(
                                 item.enabled,
@@ -635,6 +666,7 @@ struct ToastState {
 
 #[allow(dead_code)]
 pub fn toast(ctx: &egui::Context, id: egui::Id, kind: ToastKind, message: &str) {
+    let palette = crate::theme::palette(ctx);
     const DISPLAY_SECONDS: f64 = 3.0;
     let state_id = id.with("toast-state");
     let now = ctx.input(|input| input.time);
@@ -658,18 +690,18 @@ pub fn toast(ctx: &egui::Context, id: egui::Id, kind: ToastKind, message: &str) 
     ));
 
     let color = match kind {
-        ToastKind::Info => crate::theme::ACCENT,
-        ToastKind::Success => crate::theme::SUCCESS,
-        ToastKind::Warning => crate::theme::WARNING,
-        ToastKind::Error => ERROR,
+        ToastKind::Info => palette.accent,
+        ToastKind::Success => palette.success,
+        ToastKind::Warning => palette.warning,
+        ToastKind::Error => palette.error,
     };
     egui::Area::new(id)
         .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-12.0, -12.0))
         .order(egui::Order::Foreground)
         .show(ctx, |ui| {
             egui::Frame::popup(ctx.global_style().as_ref())
-                .fill(BG_SECONDARY)
-                .stroke(egui::Stroke::new(1.0, crate::theme::BORDER))
+                .fill(palette.bg_secondary)
+                .stroke(egui::Stroke::new(1.0, palette.border))
                 .corner_radius(CornerRadius::same(6))
                 .inner_margin(egui::Margin::same(10))
                 .show(ui, |ui| {
@@ -687,6 +719,7 @@ pub fn toast(ctx: &egui::Context, id: egui::Id, kind: ToastKind, message: &str) 
 }
 
 pub fn render_gallery(ui: &mut Ui) {
+    let palette = crate::theme::palette(ui.ctx());
     ui.heading("UI 组件 Gallery");
     ui.add_space(8.0);
 
@@ -699,7 +732,7 @@ pub fn render_gallery(ui: &mut Ui) {
         button(ui, "Danger", ButtonVariant::Danger);
         button(ui, "Welcome Primary", ButtonVariant::WelcomePrimary);
         button(ui, "Welcome Secondary", ButtonVariant::WelcomeSecondary);
-        if ui.add(icon(Lucide::X, 16.0)).clicked() {}
+        if ui.add(icon(ui, Lucide::X, 16.0)).clicked() {}
     });
 
     ui.add_space(12.0);
@@ -770,9 +803,9 @@ pub fn render_gallery(ui: &mut Ui) {
     ui.add_space(12.0);
     ui.label("状态色");
     ui.horizontal(|ui| {
-        ui.colored_label(crate::theme::SUCCESS, "Success");
-        ui.colored_label(crate::theme::WARNING, "Warning");
-        ui.colored_label(crate::theme::ERROR, "Error");
+        ui.colored_label(palette.success, "Success");
+        ui.colored_label(palette.warning, "Warning");
+        ui.colored_label(palette.error, "Error");
     });
 
     ui.add_space(12.0);
@@ -805,9 +838,11 @@ mod tests {
 
     #[test]
     fn icon_helper_defaults_to_lucide_stroke_and_size() {
-        let icon = icon(Lucide::X, 16.0);
-        assert_eq!(icon.icon_id(), Lucide::X);
-        assert!(icon.svg().contains("stroke-width=\"2\""));
+        let _harness = Harness::builder().allow_missing_glyphs().build_ui(|ui| {
+            let icon = super::icon(ui, Lucide::X, 16.0);
+            assert_eq!(icon.icon_id(), Lucide::X);
+            assert!(icon.svg().contains("stroke-width=\"2\""));
+        });
     }
 
     #[test]
@@ -824,7 +859,7 @@ mod tests {
                         15.0,
                         egui::Color32::TRANSPARENT,
                         "移除",
-                        ERROR.gamma_multiply(0.12),
+                        crate::theme::palette(ui.ctx()).error.gamma_multiply(0.12),
                         egui::Stroke::NONE,
                     )
                     .rect,
