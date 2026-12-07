@@ -1,7 +1,6 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-use crate::theme::{ERROR, WARNING};
 use canscope_app_core::{
     AppState, ChannelBinding, Command, DbcCommand, DbcConflictPolicy, DbcResource, Event,
     PlaybackStatus,
@@ -125,17 +124,18 @@ pub fn render_dialogs(
     resource_nodes: &HashMap<PathBuf, &[String]>,
     error: Option<&str>,
 ) -> Vec<Event> {
+    let palette = crate::theme::palette(ctx);
     let mut events = Vec::new();
     if panel_state.channel_dialog_open {
         let mut close_dialog = false;
         let settings_was_open = panel_state.channel_settings_open;
         let modal_response =
             egui::Modal::new(egui::Id::unique(egui::IdSalt::new("channel-config-modal")))
-                .backdrop_color(crate::theme::OVERLAY_BG)
+                .backdrop_color(palette.overlay_bg)
                 .frame(
                     egui::Frame::new()
-                        .fill(crate::theme::BG_SECONDARY)
-                        .stroke(egui::Stroke::new(1.0, crate::theme::BORDER))
+                        .fill(palette.bg_secondary)
+                        .stroke(egui::Stroke::new(1.0, palette.border))
                         .corner_radius(egui::CornerRadius::same(6))
                         .inner_margin(egui::Margin::same(0)),
                 )
@@ -175,11 +175,11 @@ pub fn render_dialogs(
         let modal_response = egui::Modal::new(egui::Id::unique(egui::IdSalt::new(
             "database-manager-modal",
         )))
-        .backdrop_color(crate::theme::OVERLAY_BG)
+        .backdrop_color(palette.overlay_bg)
         .frame(
             egui::Frame::new()
-                .fill(crate::theme::BG_SECONDARY)
-                .stroke(egui::Stroke::new(1.0, crate::theme::BORDER))
+                .fill(palette.bg_secondary)
+                .stroke(egui::Stroke::new(1.0, palette.border))
                 .corner_radius(egui::CornerRadius::same(10))
                 .inner_margin(egui::Margin::same(0)),
         )
@@ -233,12 +233,13 @@ fn sync_channel_draft(
 }
 
 fn render_edit_status(ui: &mut Ui, state: &AppState, error: Option<&str>) {
+    let palette = crate::theme::palette(ui.ctx());
     if let Some(error) = error {
-        ui.colored_label(ERROR, error);
+        ui.colored_label(palette.error, error);
         ui.separator();
     }
     if state.session.playback.state != PlaybackStatus::Stopped {
-        ui.colored_label(WARNING, "停止回放后才能修改 DBC 资源或通道配置。");
+        ui.colored_label(palette.warning, "停止回放后才能修改 DBC 资源或通道配置。");
     }
 }
 
