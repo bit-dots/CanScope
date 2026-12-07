@@ -1576,7 +1576,6 @@ fn handle_measurement_input(context: MeasurementInputContext<'_>) -> bool {
         .ctx()
         .data(|data| data.get_temp::<Option<usize>>(drag_id))
         .flatten();
-
     if response.secondary_clicked() {
         state.apply(Command::ClearMeasurements { panel: panel_id });
         ui.ctx()
@@ -1620,6 +1619,19 @@ fn handle_measurement_input(context: MeasurementInputContext<'_>) -> bool {
             .data_mut(|data| data.insert_temp(drag_id, None::<usize>));
     }
 
+    if active_drag.is_some() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+    } else if mode != XMeasurementMode::Off
+        && response.hovered()
+        && response.hover_pos().is_some_and(|pointer| {
+            state.chart.as_ref().is_some_and(|chart| {
+                nearest_measurement_index(plot, x_range_ms, &chart.view.measurements, pointer.x)
+                    .is_some()
+            })
+        })
+    {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+    }
     if response.clicked_by(egui::PointerButton::Primary)
         && active_drag.is_none()
         && mode != XMeasurementMode::Off
@@ -2708,6 +2720,45 @@ mod tests {
         let view = &state.chart.as_ref().unwrap().view;
         assert!((view.measurements[0] - 96.0).abs() < 1e-5);
         assert!(matches!(view.x, XView::FollowLatest { .. }));
+    }
+
+    #[test]
+    fn measurement_cursor_icon_changes_for_hover_and_drag() {
+        let (mut state, panel_id) = chart_state();
+        state.chart.as_mut().unwrap().view.measurements.push(90.0);
+        let (client, _) = chart_client_with_sample();
+        let mut harness = Harness::builder().allow_missing_glyphs().build_ui(|ui| {
+            show_measurement_input(
+                ui,
+                &mut state,
+                &client,
+                panel_id,
+                XMeasurementMode::DeltaTime,
+                None,
+            )
+        });
+        let start = Pos2::new(100.0, 50.0);
+        let end = Pos2::new(120.0, 50.0);
+
+        harness.hover_at(start);
+        harness.run();
+        assert_eq!(
+            harness.output().platform_output.cursor_icon,
+            egui::CursorIcon::Grab
+        );
+
+        harness.drag_at(start);
+        harness.run();
+        harness.hover_at(end);
+        harness.run();
+        assert_eq!(
+            harness.output().platform_output.cursor_icon,
+            egui::CursorIcon::Grabbing
+        );
+
+        harness.drop_at(end);
+        harness.run();
+        drop(harness);
     }
 
     #[test]
