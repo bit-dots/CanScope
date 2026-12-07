@@ -41,6 +41,7 @@ impl FrameTableSettingsWindow {
     }
 
     pub fn render(&mut self, ctx: &Context, settings: &mut FrameSettings, has_dbc: bool) {
+        let palette = crate::theme::palette(ctx);
         if !self.open {
             return;
         }
@@ -57,11 +58,11 @@ impl FrameTableSettingsWindow {
         let modal_response = egui::Modal::new(egui::Id::unique(egui::IdSalt::new(
             "frame-table-settings-modal",
         )))
-        .backdrop_color(crate::theme::OVERLAY_BG)
+        .backdrop_color(palette.overlay_bg)
         .frame(
             egui::Frame::new()
-                .fill(crate::theme::BG_SECONDARY)
-                .stroke(egui::Stroke::new(1.0, crate::theme::BORDER))
+                .fill(palette.bg_secondary)
+                .stroke(egui::Stroke::new(1.0, palette.border))
                 .corner_radius(egui::CornerRadius::same(8))
                 .inner_margin(egui::Margin::same(0)),
         )
@@ -78,10 +79,10 @@ impl FrameTableSettingsWindow {
                     ui,
                     egui_lucide::Lucide::X,
                     15.0,
-                    crate::theme::TEXT_SECONDARY,
+                    palette.text_secondary,
                     "关闭",
-                    crate::theme::BG_TERTIARY,
-                    egui::Stroke::new(1.0, crate::theme::BORDER),
+                    palette.bg_tertiary,
+                    egui::Stroke::new(1.0, palette.border),
                 )
                 .clicked()
                 {
@@ -102,7 +103,7 @@ impl FrameTableSettingsWindow {
                         nav.set_min_height(body_height);
                         nav.set_max_height(body_height);
                         nav.painter()
-                            .rect_filled(nav.max_rect(), 0.0, crate::theme::BG_PRIMARY);
+                            .rect_filled(nav.max_rect(), 0.0, palette.bg_primary);
                         nav.spacing_mut().item_spacing.y = 3.0;
                         nav.add_space(16.0);
                         for (item, label) in [
@@ -187,6 +188,7 @@ fn render_category(
     has_dbc: bool,
     width: f32,
 ) {
+    let palette = crate::theme::palette(ui.ctx());
     let title = match category {
         Category::Columns => "显示列",
         Category::Time => "时间显示",
@@ -197,7 +199,7 @@ fn render_category(
         egui::RichText::new(title)
             .size(15.0)
             .strong()
-            .color(crate::theme::TEXT_PRIMARY),
+            .color(palette.text_primary),
     );
     ui.add_space(18.0);
 
@@ -312,6 +314,7 @@ fn render_toggle_row(
     title: &str,
     description: &str,
 ) {
+    let palette = crate::theme::palette(ui.ctx());
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 44.0), Sense::click());
     response.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, *value, title));
     if response.clicked() {
@@ -320,21 +323,21 @@ fn render_toggle_row(
 
     let painter = ui.painter();
     if response.hovered() {
-        painter.rect_filled(rect, 5.0, crate::theme::BG_TERTIARY);
+        painter.rect_filled(rect, 5.0, palette.bg_tertiary);
     }
     painter.text(
         Pos2::new(rect.left() + 6.0, rect.top() + 6.0),
         Align2::LEFT_TOP,
         title,
         crate::theme::sans_font(13.0, 400),
-        crate::theme::TEXT_PRIMARY,
+        palette.text_primary,
     );
     painter.text(
         Pos2::new(rect.left() + 6.0, rect.top() + 24.0),
         Align2::LEFT_TOP,
         description,
         crate::theme::sans_font(11.0, 400),
-        crate::theme::TEXT_SECONDARY,
+        palette.text_secondary,
     );
 
     let switch = egui::Rect::from_min_size(
@@ -345,9 +348,9 @@ fn render_toggle_row(
         switch,
         10.0,
         if *value {
-            crate::theme::ACCENT
+            palette.accent
         } else {
-            crate::theme::BORDER
+            palette.border
         },
     );
     painter.circle_filled(
@@ -360,7 +363,7 @@ fn render_toggle_row(
             switch.center().y,
         ),
         8.0,
-        crate::theme::TEXT_PRIMARY,
+        palette.text_primary,
     );
 }
 
