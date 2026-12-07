@@ -90,6 +90,7 @@ fn file_range_timeline(
     enabled: bool,
     panel_state: &mut PlaybackPanelState,
 ) -> Option<(f64, f64)> {
+    let palette = crate::theme::palette(ui.ctx());
     let original = (start, end);
     let mut values = panel_state
         .range_preview
@@ -130,11 +131,11 @@ fn file_range_timeline(
     let end_x = range_handle_x(rect, duration, values.1);
     let track_rect = Rect::from_min_max(pos2(left, center.y - 3.0), pos2(right, center.y + 3.0));
     let painter = ui.painter();
-    painter.rect_filled(track_rect, 3.0, crate::theme::BG_TERTIARY);
+    painter.rect_filled(track_rect, 3.0, palette.bg_tertiary);
     painter.rect_filled(
         Rect::from_min_max(pos2(start_x, center.y - 3.0), pos2(end_x, center.y + 3.0)),
         3.0,
-        crate::theme::ACCENT.gamma_multiply(0.45),
+        palette.accent.gamma_multiply(0.45),
     );
     if let Some(played_until) = played_until {
         let played_x = range_handle_x(rect, duration, played_until.clamp(values.0, values.1));
@@ -145,20 +146,12 @@ fn file_range_timeline(
                     pos2(played_x, center.y + 3.0),
                 ),
                 3.0,
-                crate::theme::SUCCESS,
+                palette.success,
             );
         }
     }
-    painter.circle_filled(
-        pos2(start_x, center.y),
-        RANGE_HANDLE_RADIUS,
-        crate::theme::ACCENT,
-    );
-    painter.circle_filled(
-        pos2(end_x, center.y),
-        RANGE_HANDLE_RADIUS,
-        crate::theme::ACCENT,
-    );
+    painter.circle_filled(pos2(start_x, center.y), RANGE_HANDLE_RADIUS, palette.accent);
+    painter.circle_filled(pos2(end_x, center.y), RANGE_HANDLE_RADIUS, palette.accent);
     if response.hovered() || response.dragged() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
     }
@@ -168,13 +161,13 @@ fn file_range_timeline(
         ui.label(
             egui::RichText::new(format_timeline_time(values.0, timestamp_origin, start_time))
                 .font(crate::theme::mono_font(10.0, 400))
-                .color(crate::theme::TEXT_MUTED),
+                .color(palette.text_muted),
         );
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.label(
                 egui::RichText::new(format_timeline_time(values.1, timestamp_origin, start_time))
                     .font(crate::theme::mono_font(10.0, 400))
-                    .color(crate::theme::TEXT_MUTED),
+                    .color(palette.text_muted),
             );
         });
     });
@@ -355,11 +348,12 @@ pub fn render(
 }
 
 fn playback_separator(ui: &mut Ui, width: f32) {
+    let palette = crate::theme::palette(ui.ctx());
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 1.0), Sense::hover());
     ui.painter().hline(
         rect.x_range(),
         rect.center().y,
-        Stroke::new(1.0, crate::theme::BORDER),
+        Stroke::new(1.0, palette.border),
     );
 }
 
@@ -375,6 +369,7 @@ fn render_toolbar(
     playlist_mutable: bool,
     events: &mut Vec<Event>,
 ) {
+    let palette = crate::theme::palette(ui.ctx());
     let mut speed = playback.speed;
     ui.allocate_ui_with_layout(
         Vec2::new(ui.available_width(), 40.0),
@@ -388,7 +383,7 @@ fn render_toolbar(
                 "上一帧",
                 playback.state != PlaybackStatus::Playing && has_source,
                 false,
-                crate::theme::TEXT_SECONDARY,
+                palette.text_secondary,
             )
             .clicked()
             {
@@ -403,9 +398,9 @@ fn render_toolbar(
                 has_source,
                 playing,
                 if playing {
-                    crate::theme::ACCENT
+                    palette.accent
                 } else {
-                    crate::theme::SUCCESS
+                    palette.success
                 },
             )
             .clicked()
@@ -424,7 +419,7 @@ fn render_toolbar(
                 "下一帧",
                 playback.state != PlaybackStatus::Playing && has_source,
                 false,
-                crate::theme::TEXT_SECONDARY,
+                palette.text_secondary,
             )
             .clicked()
             {
@@ -437,7 +432,7 @@ fn render_toolbar(
                 "停止",
                 playback.state != PlaybackStatus::Stopped,
                 false,
-                crate::theme::TEXT_SECONDARY,
+                palette.text_secondary,
             )
             .clicked()
             {
@@ -460,9 +455,9 @@ fn render_toolbar(
                 has_source,
                 playback.loop_enabled,
                 if playback.loop_enabled {
-                    crate::theme::ACCENT
+                    palette.accent
                 } else {
-                    crate::theme::TEXT_SECONDARY
+                    palette.text_secondary
                 },
             )
             .clicked()
@@ -479,7 +474,7 @@ fn render_toolbar(
                 "添加文件",
                 playlist_mutable,
                 false,
-                crate::theme::TEXT_SECONDARY,
+                palette.text_secondary,
             )
             .clicked()
             {
@@ -493,7 +488,7 @@ fn render_toolbar(
                 "添加文件夹",
                 playlist_mutable,
                 false,
-                crate::theme::TEXT_SECONDARY,
+                palette.text_secondary,
             )
             .clicked()
             {
@@ -507,7 +502,7 @@ fn render_toolbar(
                 "移除选中文件",
                 playlist_mutable && !panel_state.selected_entries.is_empty(),
                 false,
-                crate::theme::TEXT_SECONDARY,
+                palette.text_secondary,
             )
             .clicked()
             {
@@ -525,7 +520,7 @@ fn render_toolbar(
                 "清空列表",
                 playlist_mutable && !playlist_entries.is_empty(),
                 false,
-                crate::theme::TEXT_SECONDARY,
+                palette.text_secondary,
             )
             .clicked()
             {
@@ -543,7 +538,7 @@ fn render_toolbar(
                 "回放设置",
                 true,
                 false,
-                crate::theme::TEXT_SECONDARY,
+                palette.text_secondary,
             )
             .clicked()
             {
@@ -564,17 +559,18 @@ fn toolbar_icon_button(
     selected: bool,
     color: egui::Color32,
 ) -> egui::Response {
+    let palette = crate::theme::palette(ui.ctx());
     ui.scope(|ui| {
         let widgets = &mut ui.visuals_mut().widgets;
         widgets.inactive.bg_fill = egui::Color32::TRANSPARENT;
         widgets.inactive.weak_bg_fill = egui::Color32::TRANSPARENT;
         widgets.inactive.bg_stroke = Stroke::NONE;
-        widgets.hovered.bg_fill = crate::theme::BG_TERTIARY;
-        widgets.hovered.weak_bg_fill = crate::theme::BG_TERTIARY;
-        widgets.hovered.bg_stroke = Stroke::new(1.0, crate::theme::BORDER);
-        widgets.active.bg_fill = crate::theme::BG_TERTIARY;
-        widgets.active.weak_bg_fill = crate::theme::BG_TERTIARY;
-        widgets.active.bg_stroke = Stroke::new(1.0, crate::theme::BORDER);
+        widgets.hovered.bg_fill = palette.bg_tertiary;
+        widgets.hovered.weak_bg_fill = palette.bg_tertiary;
+        widgets.hovered.bg_stroke = Stroke::new(1.0, palette.border);
+        widgets.active.bg_fill = palette.bg_tertiary;
+        widgets.active.weak_bg_fill = palette.bg_tertiary;
+        widgets.active.bg_stroke = Stroke::new(1.0, palette.border);
         let response = ui.add_enabled(
             enabled,
             egui::Button::image(crate::ui::components::icon_with_color(icon, 14.0, color).image())
@@ -592,11 +588,11 @@ fn toolbar_icon_button(
 }
 
 fn speed_menu_button(ui: &mut Ui, current_speed: f64, next_speed: &mut f64) {
+    let palette = crate::theme::palette(ui.ctx());
     let button = egui::Button::image(
-        crate::ui::components::icon_with_color(Lucide::Gauge, 14.0, crate::theme::TEXT_SECONDARY)
-            .image(),
+        crate::ui::components::icon_with_color(Lucide::Gauge, 14.0, palette.text_secondary).image(),
     )
-    .right_text(crate::ui::components::icon(Lucide::ChevronDown, 10.0).image())
+    .right_text(crate::ui::components::icon(ui, Lucide::ChevronDown, 10.0).image())
     .min_size(Vec2::new(36.0, 28.0))
     .corner_radius(4.0)
     .frame_when_inactive(false);
@@ -610,13 +606,14 @@ fn speed_menu_button(ui: &mut Ui, current_speed: f64, next_speed: &mut f64) {
 }
 
 fn toolbar_separator(ui: &mut Ui) {
+    let palette = crate::theme::palette(ui.ctx());
     let (rect, _) = ui.allocate_exact_size(Vec2::new(5.0, 20.0), Sense::hover());
     ui.painter().line_segment(
         [
             pos2(rect.center().x, rect.top()),
             pos2(rect.center().x, rect.bottom()),
         ],
-        Stroke::new(1.0, crate::theme::BORDER),
+        Stroke::new(1.0, palette.border),
     );
 }
 
@@ -630,6 +627,7 @@ fn render_playlist_header(
     state: &mut AppState,
     events: &mut Vec<Event>,
 ) {
+    let palette = crate::theme::palette(ui.ctx());
     let mut all_enabled =
         !playlist_entries.is_empty() && playlist_entries.iter().all(|entry| entry.enabled);
     ui.allocate_ui_with_layout(
@@ -639,7 +637,7 @@ fn render_playlist_header(
             header.spacing_mut().item_spacing.x = 0.0;
             header
                 .painter()
-                .rect_filled(header.max_rect(), 0.0, crate::theme::BG_SECONDARY);
+                .rect_filled(header.max_rect(), 0.0, palette.bg_secondary);
             header.allocate_ui_with_layout(
                 Vec2::new(40.0, 30.0),
                 Layout::centered_and_justified(egui::Direction::LeftToRight),
@@ -676,7 +674,7 @@ fn render_playlist_header(
                     cell.label(
                         egui::RichText::new("文件名")
                             .font(crate::theme::sans_font(12.0, 600))
-                            .color(crate::theme::TEXT_MUTED),
+                            .color(palette.text_muted),
                     );
                 },
             );
@@ -687,7 +685,7 @@ fn render_playlist_header(
                     cell.label(
                         egui::RichText::new("时间轴")
                             .font(crate::theme::sans_font(12.0, 600))
-                            .color(crate::theme::TEXT_MUTED),
+                            .color(palette.text_muted),
                     );
                 },
             );
@@ -700,7 +698,7 @@ fn render_playlist_header(
                         pos2(x, header.max_rect().top()),
                         pos2(x, header.max_rect().bottom()),
                     ],
-                    Stroke::new(1.0, crate::theme::BORDER),
+                    Stroke::new(1.0, palette.border),
                 );
             }
         },
@@ -708,34 +706,35 @@ fn render_playlist_header(
 }
 
 fn render_empty_playlist(ui: &mut Ui) {
+    let palette = crate::theme::palette(ui.ctx());
     ui.centered_and_justified(|ui| {
         ui.vertical_centered(|ui| {
             ui.label(
                 egui::RichText::new("暂无回放文件")
                     .font(crate::theme::sans_font(13.0, 400))
-                    .color(crate::theme::TEXT_MUTED),
+                    .color(palette.text_muted),
             );
             ui.horizontal(|line| {
                 line.label(
                     egui::RichText::new("点击工具栏")
                         .font(crate::theme::sans_font(13.0, 400))
-                        .color(crate::theme::TEXT_MUTED),
+                        .color(palette.text_muted),
                 );
                 line.add(crate::ui::components::icon_with_color(
                     Lucide::FilePlusCorner,
                     12.0,
-                    crate::theme::TEXT_MUTED,
+                    palette.text_muted,
                 ));
                 line.label(
                     egui::RichText::new("添加 CAN 日志文件")
                         .font(crate::theme::sans_font(13.0, 400))
-                        .color(crate::theme::TEXT_MUTED),
+                        .color(palette.text_muted),
                 );
             });
             ui.label(
                 egui::RichText::new("支持 ASC / CSV 格式")
                     .font(crate::theme::sans_font(13.0, 400))
-                    .color(crate::theme::TEXT_MUTED),
+                    .color(palette.text_muted),
             );
         });
     });
@@ -756,6 +755,7 @@ fn render_playlist_row(
     total_entries: usize,
     events: &mut Vec<Event>,
 ) -> Rect {
+    let palette = crate::theme::palette(ui.ctx());
     const ROW_HEIGHT: f32 = 56.0;
     let selected = panel_state.selected_entries.contains(&index);
     let playing = playback.state == PlaybackStatus::Playing && entry.current;
@@ -770,7 +770,7 @@ fn render_playlist_row(
             row.spacing_mut().item_spacing.x = 0.0;
             let row_rect = row.max_rect();
             let row_fill = if playing {
-                crate::theme::SUCCESS.gamma_multiply(0.10)
+                palette.success.gamma_multiply(0.10)
             } else if selected {
                 row.visuals().selection.bg_fill.gamma_multiply(0.14)
             } else {
@@ -782,21 +782,21 @@ fn render_playlist_row(
                     pos2(row_rect.left(), row_rect.bottom()),
                     pos2(row_rect.right(), row_rect.bottom()),
                 ],
-                Stroke::new(1.0, crate::theme::BORDER.gamma_multiply(0.6)),
+                Stroke::new(1.0, palette.border.gamma_multiply(0.6)),
             );
             row.painter().line_segment(
                 [
                     pos2(row_rect.left() + 40.0, row_rect.top()),
                     pos2(row_rect.left() + 40.0, row_rect.bottom()),
                 ],
-                Stroke::new(1.0, crate::theme::BORDER.gamma_multiply(0.3)),
+                Stroke::new(1.0, palette.border.gamma_multiply(0.3)),
             );
             row.painter().line_segment(
                 [
                     pos2(row_rect.left() + 40.0 + name_width, row_rect.top()),
                     pos2(row_rect.left() + 40.0 + name_width, row_rect.bottom()),
                 ],
-                Stroke::new(1.0, crate::theme::BORDER.gamma_multiply(0.3)),
+                Stroke::new(1.0, palette.border.gamma_multiply(0.3)),
             );
 
             row.allocate_ui_with_layout(
@@ -829,9 +829,9 @@ fn render_playlist_row(
                     cell.horizontal(|line| {
                         line.add_space(10.0);
                         let filename_color = if playing {
-                            crate::theme::SUCCESS
+                            palette.success
                         } else {
-                            crate::theme::TEXT_PRIMARY
+                            palette.text_primary
                         };
                         let name_response = line.add_sized(
                             Vec2::new((name_width - 48.0).max(80.0), 20.0),
@@ -853,7 +853,7 @@ fn render_playlist_row(
                             "配置来源通道到逻辑通道的映射",
                             playlist_mutable,
                             false,
-                            crate::theme::TEXT_MUTED,
+                            palette.text_muted,
                         )
                         .clicked();
                     });
@@ -870,7 +870,7 @@ fn render_playlist_row(
                             "{duration} · {frame_count} 帧 · {start_time}"
                         ))
                         .font(crate::theme::sans_font(11.0, 400))
-                        .color(crate::theme::TEXT_MUTED),
+                        .color(palette.text_muted),
                     );
                 },
             );
@@ -1048,6 +1048,7 @@ fn render_footer(
     events: &mut Vec<Event>,
     state: &mut AppState,
 ) {
+    let palette = crate::theme::palette(ui.ctx());
     let width = ui.available_width();
     ui.allocate_ui_with_layout(
         Vec2::new(width, PLAYBACK_FOOTER_HEIGHT),
@@ -1055,7 +1056,7 @@ fn render_footer(
         |footer| {
             footer
                 .painter()
-                .rect_filled(footer.max_rect(), 0.0, crate::theme::BG_SECONDARY);
+                .rect_filled(footer.max_rect(), 0.0, palette.bg_secondary);
             footer.add_space(6.0);
             footer.horizontal(|line| {
                 line.add_space(10.0);
@@ -1084,7 +1085,7 @@ fn render_footer(
                             .unwrap_or_else(|| playback.current_time.unwrap_or(0.0)),
                     ))
                     .font(crate::theme::mono_font(11.0, 400))
-                    .color(crate::theme::TEXT_PRIMARY),
+                    .color(palette.text_primary),
                 );
                 line.with_layout(Layout::right_to_left(Align::Center), |summary| {
                     let enabled_count = playlist_entries
@@ -1098,7 +1099,7 @@ fn render_footer(
                             playlist_entries.len()
                         ))
                         .font(crate::theme::sans_font(11.0, 400))
-                        .color(crate::theme::TEXT_MUTED),
+                        .color(palette.text_muted),
                     );
                 });
                 line.add_space(10.0);
@@ -1115,6 +1116,7 @@ fn render_global_timeline(
     current_time: f64,
     panel_state: &mut PlaybackPanelState,
 ) -> Option<f64> {
+    let palette = crate::theme::palette(ui.ctx());
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 14.0), Sense::click_and_drag());
     let duration = duration.unwrap_or(0.0);
     let current_time = current_time.clamp(0.0, duration);
@@ -1136,7 +1138,7 @@ fn render_global_timeline(
         painter.rect_filled(
             Rect::from_center_size(center, Vec2::new(rect.width(), 5.0)),
             3.0,
-            crate::theme::BG_TERTIARY,
+            palette.bg_tertiary,
         );
     }
     if duration > 0.0 {
@@ -1147,13 +1149,13 @@ fn render_global_timeline(
                 pos2(track.left() + track.width() * progress, track.bottom()),
             ),
             2.0,
-            crate::theme::ACCENT,
+            palette.accent,
         );
         if response.hovered() || response.dragged() {
             painter.circle_filled(
                 pos2(track.left() + track.width() * progress, center.y),
                 5.0,
-                crate::theme::ACCENT,
+                palette.accent,
             );
         }
         let _ = response.clone().on_hover_text(format_time(seek_time));
@@ -1176,19 +1178,20 @@ fn settings_option(
     label: &str,
     description: &str,
 ) -> bool {
+    let palette = crate::theme::palette(ui.ctx());
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 48.0), Sense::click());
     response
         .widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, selected, label));
     let painter = ui.painter();
     if selected {
-        painter.rect_filled(rect, 4.0, crate::theme::BG_TERTIARY);
+        painter.rect_filled(rect, 4.0, palette.bg_tertiary);
         painter.rect_filled(
             Rect::from_min_max(rect.min, pos2(rect.left() + 2.0, rect.bottom())),
             0.0,
-            crate::theme::ACCENT,
+            palette.accent,
         );
     } else if response.hovered() {
-        painter.rect_filled(rect, 4.0, crate::theme::BG_TERTIARY);
+        painter.rect_filled(rect, 4.0, palette.bg_tertiary);
     }
     let center = pos2(rect.left() + 18.0, rect.top() + 17.0);
     painter.circle_stroke(
@@ -1197,28 +1200,28 @@ fn settings_option(
         Stroke::new(
             1.0,
             if selected {
-                crate::theme::ACCENT
+                palette.accent
             } else {
-                crate::theme::TEXT_MUTED
+                palette.text_muted
             },
         ),
     );
     if selected {
-        painter.circle_filled(center, 3.5, crate::theme::ACCENT);
+        painter.circle_filled(center, 3.5, palette.accent);
     }
     painter.text(
         pos2(rect.left() + 36.0, rect.top() + 7.0),
         Align2::LEFT_TOP,
         label,
         crate::theme::sans_font(13.0, 400),
-        crate::theme::TEXT_PRIMARY,
+        palette.text_primary,
     );
     painter.text(
         pos2(rect.left() + 36.0, rect.top() + 26.0),
         Align2::LEFT_TOP,
         description,
         crate::theme::sans_font(11.0, 400),
-        crate::theme::TEXT_MUTED,
+        palette.text_muted,
     );
     response.clicked()
 }
@@ -1229,6 +1232,7 @@ fn render_settings_modal(
     panel_state: &mut PlaybackPanelState,
     events: &mut Vec<Event>,
 ) {
+    let palette = crate::theme::palette(ctx);
     if !panel_state.settings_open {
         return;
     }
@@ -1244,11 +1248,11 @@ fn render_settings_modal(
     let response = egui::Modal::new(egui::Id::unique(egui::IdSalt::new(
         "playback-settings-modal",
     )))
-    .backdrop_color(crate::theme::OVERLAY_BG)
+    .backdrop_color(palette.overlay_bg)
     .frame(
         egui::Frame::new()
-            .fill(crate::theme::BG_SECONDARY)
-            .stroke(Stroke::new(1.0, crate::theme::BORDER))
+            .fill(palette.bg_secondary)
+            .stroke(Stroke::new(1.0, palette.border))
             .corner_radius(egui::CornerRadius::same(8))
             .inner_margin(egui::Margin::same(0)),
     )
@@ -1266,7 +1270,7 @@ fn render_settings_modal(
                 "关闭",
                 true,
                 false,
-                crate::theme::TEXT_SECONDARY,
+                palette.text_secondary,
             )
             .clicked()
             {
@@ -1283,7 +1287,7 @@ fn render_settings_modal(
                 Layout::top_down(Align::Min),
                 |nav| {
                     nav.painter()
-                        .rect_filled(nav.max_rect(), 0.0, crate::theme::BG_PRIMARY);
+                        .rect_filled(nav.max_rect(), 0.0, palette.bg_primary);
                     nav.add_space(16.0);
                     for (category, label) in [
                         (PlaybackSettingsCategory::PlaybackMode, "播放模式"),
@@ -1363,7 +1367,7 @@ fn render_settings_modal(
                             content.label(
                                 egui::RichText::new("开启工具栏循环播放后，此范围优先于播放模式。")
                                     .font(crate::theme::sans_font(11.0, 400))
-                                    .color(crate::theme::TEXT_MUTED),
+                                    .color(palette.text_muted),
                             );
                         }
                     }
@@ -1409,6 +1413,7 @@ fn render_mapping_modal(
     playlist_mutable: bool,
     events: &mut Vec<Event>,
 ) {
+    let palette = crate::theme::palette(ctx);
     let Some(index) = panel_state.mapping_entry else {
         return;
     };
@@ -1423,11 +1428,11 @@ fn render_mapping_modal(
     let response = egui::Modal::new(egui::Id::unique(egui::IdSalt::new(
         "playback-channel-mapping-modal",
     )))
-    .backdrop_color(crate::theme::OVERLAY_BG)
+    .backdrop_color(palette.overlay_bg)
     .frame(
         egui::Frame::new()
-            .fill(crate::theme::BG_SECONDARY)
-            .stroke(Stroke::new(1.0, crate::theme::BORDER))
+            .fill(palette.bg_secondary)
+            .stroke(Stroke::new(1.0, palette.border))
             .corner_radius(egui::CornerRadius::same(8))
             .inner_margin(egui::Margin::same(0)),
     )
