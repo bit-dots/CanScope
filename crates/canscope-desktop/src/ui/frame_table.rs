@@ -2055,27 +2055,27 @@ fn render_statusbar(
             if state.table_paused {
                 status.label(
                     egui::RichText::new("已暂停")
-                        .font(sans_font(10.5, 400))
+                        .font(sans_font(11.0, 400))
                         .color(palette.accent),
                 );
             }
             if source_mode && state.table_paused {
                 status.label(
                     egui::RichText::new("已冻结当前源过滤结果；筛选变更在继续后生效")
-                        .font(sans_font(10.5, 400))
+                        .font(sans_font(11.0, 400))
                         .color(palette.accent),
                 );
             }
             if let Some(error) = &state.source_error {
                 status.label(
                     egui::RichText::new(format!("源查询失败：{error}"))
-                        .font(sans_font(10.5, 400))
+                        .font(sans_font(11.0, 400))
                         .color(palette.error),
                 );
             } else if source_mode && state.requested_source_page.is_some() {
                 status.label(
                     egui::RichText::new("正在查询源报文…")
-                        .font(sans_font(10.5, 400))
+                        .font(sans_font(11.0, 400))
                         .color(palette.text_secondary),
                 );
             } else if total == 0 && !source_mode {
@@ -2083,14 +2083,14 @@ fn render_statusbar(
                     LoadState::Indexing { indexed_frames } => {
                         status.label(
                             egui::RichText::new(format!("正在索引：{indexed_frames} 帧"))
-                                .font(sans_font(10.5, 400))
+                                .font(sans_font(11.0, 400))
                                 .color(palette.text_secondary),
                         );
                     }
                     LoadState::Error { message } => {
                         status.label(
                             egui::RichText::new(message)
-                                .font(sans_font(10.5, 400))
+                                .font(sans_font(11.0, 400))
                                 .color(palette.error),
                         );
                     }
@@ -2101,7 +2101,7 @@ fn render_statusbar(
                 let current = state.search_result_index.map_or(0, |index| index + 1);
                 status.label(
                     egui::RichText::new(format!("查找 {current}/{}", state.search_matches.len()))
-                        .font(sans_font(10.5, 400))
+                        .font(sans_font(11.0, 400))
                         .color(palette.text_secondary),
                 );
             }
@@ -2152,7 +2152,11 @@ fn render_statusbar(
                     .on_hover_text("当前报文缓存中的接收帧");
                 let cache_estimate = status.horizontal(|label| {
                     label.spacing_mut().item_spacing.x = 2.0;
-                    label.label(egui::RichText::new("缓存估算:").color(palette.text_secondary));
+                    label.label(
+                        egui::RichText::new("缓存估算:")
+                            .font(sans_font(11.0, 400))
+                            .color(palette.text_secondary),
+                    );
                     label.label(
                         egui::RichText::new(format!("{cache_mb:.1} MB"))
                             .font(mono_font(11.0, 400))
