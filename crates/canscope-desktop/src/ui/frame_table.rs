@@ -2150,7 +2150,7 @@ fn render_statusbar(
                             .color(palette.text_secondary),
                     )
                     .on_hover_text("当前报文缓存中的接收帧");
-                let cache_estimate = status.horizontal(|label| {
+                let cache_estimate = status.horizontal_centered(|label| {
                     label.spacing_mut().item_spacing.x = 2.0;
                     label.label(
                         egui::RichText::new("缓存估算:")
@@ -3998,7 +3998,8 @@ mod tests {
         let mut transmitted = frame(0.1, 0x101);
         transmitted.frame.is_tx = true;
         log.append_test_row(transmitted);
-        let state = FrameTableState::default();
+        let mut state = FrameTableState::default();
+        state.table_paused = true;
         let app_state = AppState::default();
         let session = SessionRuntime::default();
         let statusbar_rect = std::cell::Cell::new(None);
@@ -4034,6 +4035,21 @@ mod tests {
             (cache_label.center().y - cache_value.center().y).abs() < 1.0,
             "cache label and value should share a vertical center: {cache_label:?} vs {cache_value:?}"
         );
+        for label in [
+            "已暂停",
+            "2 / 2",
+            "Err: 1",
+            "TX: 1",
+            "RX: 1",
+            "缓存估算:",
+            "0.0 MB",
+        ] {
+            let rect = harness.get_by_label(label).rect();
+            assert!(
+                (rect.center().y - statusbar_rect.center().y).abs() < 1.0,
+                "{label} should be centered within the statusbar: {rect:?} vs {statusbar_rect:?}"
+            );
+        }
         harness.get_by_label("RX: 1");
         harness.get_by_label("TX: 1");
         harness.get_by_label("Err: 1");
