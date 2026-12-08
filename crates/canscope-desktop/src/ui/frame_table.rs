@@ -1180,7 +1180,7 @@ pub fn render(
         state.table_paused,
         source_mode,
     );
-    let table_height = (ui.available_height() - 22.0).max(0.0);
+    let table_height = (ui.available_height() - 24.0).max(0.0);
     ui.allocate_ui_with_layout(
         Vec2::new(ui.available_width(), table_height),
         Layout::left_to_right(Align::Min),
@@ -2036,7 +2036,7 @@ fn render_statusbar(
     display_total: usize,
 ) {
     let palette = crate::theme::palette(ui.ctx());
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 22.0), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 24.0), Sense::hover());
     ui.painter().rect_filled(rect, 0.0, palette.bg_secondary);
     ui.painter().line_segment(
         [rect.left_top(), rect.right_top()],
@@ -2146,12 +2146,17 @@ fn render_statusbar(
                             .color(palette.text_secondary),
                     )
                     .on_hover_text("当前报文缓存中的接收帧");
-                status
-                    .label(
-                        egui::RichText::new(format!("缓存估算: {cache_mb:.1} MB"))
+                let cache_estimate = status.horizontal(|label| {
+                    label.spacing_mut().item_spacing.x = 2.0;
+                    label.label(egui::RichText::new("缓存估算:").color(palette.text_secondary));
+                    label.label(
+                        egui::RichText::new(format!("{cache_mb:.1} MB"))
                             .font(mono_font(11.0, 400))
                             .color(palette.text_secondary),
-                    )
+                    );
+                });
+                cache_estimate
+                    .response
                     .on_hover_text("报文缓存与曲线缓存的近似内存占用");
             });
         },
@@ -3984,14 +3989,19 @@ mod tests {
         let app_state = AppState::default();
         let session = SessionRuntime::default();
         let harness = Harness::builder()
-            .with_size([900.0, 22.0])
+            .with_size([900.0, 24.0])
             .allow_missing_glyphs()
             .with_accessibility_check(false)
             .build_ui(|ui| {
                 render_statusbar(ui, &state, &app_state, &session, &log, false, 2, 2);
             });
 
-        harness.get_by_label("缓存估算: 0.0 MB");
+        let cache_label = harness.get_by_label("缓存估算:").rect();
+        let cache_value = harness.get_by_label("0.0 MB").rect();
+        assert!(
+            (cache_label.center().y - cache_value.center().y).abs() < 1.0,
+            "cache label and value should share a vertical center: {cache_label:?} vs {cache_value:?}"
+        );
         harness.get_by_label("RX: 1");
         harness.get_by_label("TX: 1");
         harness.get_by_label("Err: 1");
