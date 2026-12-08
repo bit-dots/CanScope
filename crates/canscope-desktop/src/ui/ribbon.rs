@@ -1,5 +1,5 @@
 use canscope_app_core::{
-    AppState, Command, Event, LoadState, PanelKind, PlaybackCommand, PlaybackStatus,
+    AppState, Command, Event, LoadState, PanelKind, PlaybackCommand, PlaybackStatus, WorkMode,
 };
 use egui::{Align, Align2, CornerRadius, Layout, Rect, RichText, Sense, Stroke, Ui, Vec2};
 use egui_lucide::Lucide;
@@ -279,7 +279,23 @@ fn render_tab_content(
             let is_playing = state.session.playback.state == PlaybackStatus::Playing;
             let is_stopped = state.session.playback.state == PlaybackStatus::Stopped;
             group(ui, "连接 / 测量", |ui| {
-                ribbon_button(ui, Lucide::Radio, "在线", false, "在线采集暂未接入");
+                let offline = state.work_mode == WorkMode::Offline;
+                ribbon_button_with_active(
+                    ui,
+                    Lucide::WifiOff,
+                    "离线分析",
+                    true,
+                    offline,
+                    "当前工作模式：离线分析（使用本地 ASC 文件）",
+                );
+                ribbon_button_with_active(
+                    ui,
+                    Lucide::Radio,
+                    "在线采集",
+                    false,
+                    false,
+                    "在线采集功能开发中",
+                );
                 if ribbon_button(
                     ui,
                     Lucide::Play,
@@ -387,9 +403,22 @@ fn ribbon_button(
     enabled: bool,
     tooltip: &str,
 ) -> egui::Response {
+    ribbon_button_with_active(ui, icon, label, enabled, false, tooltip)
+}
+
+fn ribbon_button_with_active(
+    ui: &mut Ui,
+    icon: Lucide,
+    label: &str,
+    enabled: bool,
+    active: bool,
+    tooltip: &str,
+) -> egui::Response {
     let palette = crate::theme::palette(ui.ctx());
     ui.add_enabled_ui(enabled, |ui| {
-        let text_color = if enabled {
+        let text_color = if active {
+            palette.text_primary
+        } else if enabled {
             palette.text_secondary
         } else {
             palette.text_muted
@@ -421,6 +450,16 @@ fn ribbon_button(
             theme::sans_font(11.0, 400),
             text_color,
         );
+        if active {
+            ui.painter().rect_filled(
+                Rect::from_min_max(
+                    egui::pos2(response.rect.left() + 8.0, response.rect.bottom() - 2.0),
+                    egui::pos2(response.rect.right() - 8.0, response.rect.bottom()),
+                ),
+                CornerRadius::same(1),
+                palette.accent,
+            );
+        }
         if response.has_focus() {
             ui.painter().rect_stroke(
                 response.rect.expand(2.0),
@@ -449,7 +488,7 @@ mod tests {
             render_with_state(ui, &mut state, &mut ribbon, &mut resource_panel, true);
         });
 
-        let first = harness.get_by_label("在线").rect();
+        let first = harness.get_by_label("离线分析").rect();
         let last = harness.get_by_label("停止").rect();
         let caption = harness.get_by_label("连接 / 测量").rect();
         let button_group_center = (first.left() + last.right()) / 2.0;
@@ -458,6 +497,23 @@ mod tests {
             (caption.center().x - button_group_center).abs() <= 1.0,
             "Ribbon group caption should be horizontally centered below its buttons"
         );
+    }
+
+    #[test]
+    fn analysis_tab_shows_work_modes_and_online_remains_disabled() {
+        let mut state = AppState::default();
+        let mut ribbon = RibbonState::default();
+        let mut resource_panel = ResourcePanelState::default();
+        let mut harness = Harness::builder().allow_missing_glyphs().build_ui(|ui| {
+            render_with_state(ui, &mut state, &mut ribbon, &mut resource_panel, true);
+        });
+
+        harness.get_by_label("离线分析");
+        harness.get_by_label("在线采集").click();
+        harness.run();
+        drop(harness);
+
+        assert_eq!(state.work_mode, WorkMode::Offline);
     }
 
     #[test]
