@@ -9,8 +9,7 @@ use crate::ui::playback::PlaybackPanelState;
 use crate::ui::resource::ResourcePanelState;
 use crate::ui::sidebar::SidebarState;
 use canscope_app_core::{
-    AppState, ChartSignalRef, Event, PanelId, PanelKind, PanelRect, PanelSize, PanelWindow,
-    SnapState,
+    AppState, ChartSignalRef, Event, PanelId, PanelKind, PanelRect, SnapState,
 };
 use egui::{Align2, Area, Id, LayerId, Order, Pos2, Sense, Ui};
 use egui_lucide::Lucide;
@@ -76,16 +75,15 @@ pub fn render(
             }
             continue;
         }
-        let min_size = panel_min_size(panel);
         let width = panel
             .rect
             .width
-            .max(min_size.width)
+            .max(panel.min_size.width)
             .min(workspace_rect.width);
         let height = panel
             .rect
             .height
-            .max(min_size.height)
+            .max(panel.min_size.height)
             .min(workspace_rect.height);
         let clamped = constrain_title_bar_visibility(
             PanelRect::new(panel.rect.x, panel.rect.y, width, height),
@@ -142,7 +140,7 @@ pub fn render(
         let rect = app_rect_to_egui(panel.rect);
         let title = panel.title.clone();
         let panel_id = panel.id;
-        let min_size = panel_min_size(&panel);
+        let min_size = panel.min_size;
         let area_id = panel_area_id(panel_id);
 
         Area::new(area_id)
@@ -706,14 +704,6 @@ fn app_rect_to_egui(rect: PanelRect) -> egui::Rect {
     )
 }
 
-fn panel_min_size(panel: &PanelWindow) -> PanelSize {
-    let mut min_size = panel.min_size;
-    if panel.kind == PanelKind::Playback {
-        min_size.height = min_size.height.max(160.0);
-    }
-    min_size
-}
-
 fn set_panel_clip(ui: &mut Ui, panel: egui::Rect, workspace: PanelRect) {
     ui.set_clip_rect(panel.intersect(app_rect_to_egui(workspace)));
 }
@@ -906,15 +896,6 @@ mod tests {
         harness.run();
 
         assert!(clicked.get());
-    }
-
-    #[test]
-    fn restored_playback_panel_minimum_height_fits_fixed_controls() {
-        let mut state = AppState::default();
-        state.apply(canscope_app_core::Command::OpenPanel(PanelKind::Playback));
-        state.panels[0].min_size.height = 150.0;
-
-        assert_eq!(panel_min_size(&state.panels[0]).height, 160.0);
     }
 
     #[test]
