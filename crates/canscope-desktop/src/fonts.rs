@@ -87,7 +87,51 @@ pub fn load_font_definitions() -> FontDefinitions {
         cjk_medium,
     );
 
+    register_cjk_families(&mut fonts, cjk_regular, cjk_medium);
+
     fonts
+}
+
+/// Register `Noto Sans SC 400/500` as named families.
+///
+/// Strings that mix CJK and Latin (e.g. "缓存估算: 0.0 MB") must use a single
+/// font face: epaint gives every `TextFormat` section its own baseline, so a
+/// sans label followed by a mono value drifts vertically. Noto Sans SC covers
+/// Latin too, which lets such a string share one baseline.
+fn register_cjk_families(fonts: &mut FontDefinitions, cjk_regular: bool, cjk_medium: bool) {
+    let available: Vec<&str> = [
+        ("Noto Sans SC 400", cjk_regular),
+        ("Noto Sans SC 500", cjk_medium),
+    ]
+    .into_iter()
+    .filter_map(|(name, present)| present.then_some(name))
+    .collect();
+
+    let fallback = fonts
+        .families
+        .get(&FontFamily::Proportional)
+        .cloned()
+        .unwrap_or_default();
+
+    for preferred in ["Noto Sans SC 400", "Noto Sans SC 500"] {
+        let mut chain = available
+            .iter()
+            .copied()
+            .find(|name| *name == preferred)
+            .or_else(|| available.first().copied())
+            .map(|name| vec![name.to_string()])
+            .unwrap_or_else(|| fallback.clone());
+        if !available.is_empty() {
+            for name in &fallback {
+                if !chain.contains(name) {
+                    chain.push(name.clone());
+                }
+            }
+        }
+        fonts
+            .families
+            .insert(FontFamily::Name(Arc::from(preferred)), chain);
+    }
 }
 
 fn register_weight_families(
@@ -215,6 +259,21 @@ mod tests {
                 });
             });
         harness.run();
+    }
+
+    #[test]
+    fn cjk_named_families_are_registered() {
+        let fonts = load_font_definitions();
+        for name in ["Noto Sans SC 400", "Noto Sans SC 500"] {
+            let chain = fonts
+                .families
+                .get(&FontFamily::Name(Arc::from(name)))
+                .unwrap_or_else(|| panic!("{name} family should be registered"));
+            assert!(
+                chain.iter().any(|font| font.starts_with("Noto Sans SC")),
+                "{name} should lead with a bundled CJK font: {chain:?}"
+            );
+        }
     }
 
     #[test]
