@@ -508,6 +508,7 @@ impl App for CanScopeApp {
                 &mut self.statusbar_state,
                 self.session.snapshot().playback.state,
                 source_loaded,
+                self.state.work_mode,
                 cache_usage_bytes,
                 self.session.cache_limit_bytes(),
                 self.available_system_memory_bytes,
