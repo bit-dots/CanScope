@@ -111,28 +111,121 @@ pub fn resize(
     )
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SnapTarget {
+    #[default]
     Floating,
     Left,
     Right,
     Top,
     Bottom,
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
 }
 
 pub fn snap_zone(pointer_x: f32, pointer_y: f32, workspace: PanelRect) -> SnapTarget {
-    const EDGE: f32 = 24.0;
-    if pointer_x <= workspace.x + EDGE {
-        SnapTarget::Left
-    } else if pointer_x >= workspace.x + workspace.width - EDGE {
-        SnapTarget::Right
-    } else if pointer_y <= workspace.y + EDGE {
-        SnapTarget::Top
-    } else if pointer_y >= workspace.y + workspace.height - EDGE {
-        SnapTarget::Bottom
-    } else {
-        SnapTarget::Floating
+    const HORIZONTAL_EDGE: f32 = 10.0;
+    const VERTICAL_EDGE: f32 = 5.0;
+    let near_left = pointer_x < workspace.x + HORIZONTAL_EDGE;
+    let near_right = pointer_x > workspace.x + workspace.width - HORIZONTAL_EDGE;
+    let near_top = pointer_y < workspace.y + VERTICAL_EDGE;
+    let near_bottom = pointer_y > workspace.y + workspace.height - VERTICAL_EDGE;
+
+    match (near_left, near_right, near_top, near_bottom) {
+        (true, _, true, _) => SnapTarget::TopLeft,
+        (_, true, true, _) => SnapTarget::TopRight,
+        (true, _, _, true) => SnapTarget::BottomLeft,
+        (_, true, _, true) => SnapTarget::BottomRight,
+        (true, _, _, _) => SnapTarget::Left,
+        (_, true, _, _) => SnapTarget::Right,
+        (_, _, true, _) => SnapTarget::Top,
+        (_, _, _, true) => SnapTarget::Bottom,
+        _ => SnapTarget::Floating,
     }
+}
+
+pub fn resolve_snap_target(
+    current: Option<SnapTarget>,
+    pointer_x: f32,
+    pointer_y: f32,
+    workspace: PanelRect,
+) -> SnapTarget {
+    let next = snap_zone(pointer_x, pointer_y, workspace);
+    let Some(current) = current else {
+        return next;
+    };
+
+    if next == SnapTarget::Floating {
+        return if snap_zone_contains_with_hysteresis(current, pointer_x, pointer_y, workspace) {
+            current
+        } else {
+            SnapTarget::Floating
+        };
+    }
+
+    if is_adjacent_corner_side(current, next)
+        && snap_zone_contains_with_hysteresis(current, pointer_x, pointer_y, workspace)
+    {
+        current
+    } else {
+        next
+    }
+}
+
+fn snap_zone_contains_with_hysteresis(
+    target: SnapTarget,
+    pointer_x: f32,
+    pointer_y: f32,
+    workspace: PanelRect,
+) -> bool {
+    const HYSTERESIS: f32 = 12.0;
+    const HORIZONTAL_EDGE: f32 = 10.0;
+    const VERTICAL_EDGE: f32 = 5.0;
+    let left = workspace.x;
+    let right = workspace.x + workspace.width;
+    let top = workspace.y;
+    let bottom = workspace.y + workspace.height;
+
+    let x_range = match target {
+        SnapTarget::Left | SnapTarget::TopLeft | SnapTarget::BottomLeft => {
+            left - HYSTERESIS..=left + HORIZONTAL_EDGE + HYSTERESIS
+        }
+        SnapTarget::Right | SnapTarget::TopRight | SnapTarget::BottomRight => {
+            right - HORIZONTAL_EDGE - HYSTERESIS..=right + HYSTERESIS
+        }
+        SnapTarget::Top | SnapTarget::Bottom => left - HYSTERESIS..=right + HYSTERESIS,
+        SnapTarget::Floating => return false,
+    };
+    let y_range = match target {
+        SnapTarget::Top | SnapTarget::TopLeft | SnapTarget::TopRight => {
+            top - HYSTERESIS..=top + VERTICAL_EDGE + HYSTERESIS
+        }
+        SnapTarget::Bottom | SnapTarget::BottomLeft | SnapTarget::BottomRight => {
+            bottom - VERTICAL_EDGE - HYSTERESIS..=bottom + HYSTERESIS
+        }
+        SnapTarget::Left | SnapTarget::Right => top - HYSTERESIS..=bottom + HYSTERESIS,
+        SnapTarget::Floating => return false,
+    };
+
+    x_range.contains(&pointer_x) && y_range.contains(&pointer_y)
+}
+
+fn is_adjacent_corner_side(corner: SnapTarget, side: SnapTarget) -> bool {
+    matches!(
+        (corner, side),
+        (SnapTarget::TopLeft, SnapTarget::Top | SnapTarget::Left)
+            | (SnapTarget::TopRight, SnapTarget::Top | SnapTarget::Right)
+            | (
+                SnapTarget::BottomLeft,
+                SnapTarget::Bottom | SnapTarget::Left
+            )
+            | (
+                SnapTarget::BottomRight,
+                SnapTarget::Bottom | SnapTarget::Right
+            )
+    )
 }
 
 pub fn apply_snap(rect: PanelRect, snap: SnapState, workspace: PanelRect) -> PanelRect {
@@ -160,6 +253,30 @@ pub fn apply_snap(rect: PanelRect, snap: SnapState, workspace: PanelRect) -> Pan
             workspace.x,
             workspace.y + workspace.height * 0.5,
             workspace.width,
+            workspace.height * 0.5,
+        ),
+        SnapState::TopLeft => PanelRect::new(
+            workspace.x,
+            workspace.y,
+            workspace.width * 0.5,
+            workspace.height * 0.5,
+        ),
+        SnapState::TopRight => PanelRect::new(
+            workspace.x + workspace.width * 0.5,
+            workspace.y,
+            workspace.width * 0.5,
+            workspace.height * 0.5,
+        ),
+        SnapState::BottomLeft => PanelRect::new(
+            workspace.x,
+            workspace.y + workspace.height * 0.5,
+            workspace.width * 0.5,
+            workspace.height * 0.5,
+        ),
+        SnapState::BottomRight => PanelRect::new(
+            workspace.x + workspace.width * 0.5,
+            workspace.y + workspace.height * 0.5,
+            workspace.width * 0.5,
             workspace.height * 0.5,
         ),
         SnapState::Floating => rect,
@@ -248,11 +365,104 @@ mod tests {
     }
 
     #[test]
-    fn snap_zone_detects_edges() {
+    fn snap_zone_detects_all_eight_directions_with_legacy_thresholds() {
         let workspace = workspace();
         assert_eq!(snap_zone(5.0, 300.0, workspace), SnapTarget::Left);
         assert_eq!(snap_zone(995.0, 300.0, workspace), SnapTarget::Right);
-        assert_eq!(snap_zone(500.0, 5.0, workspace), SnapTarget::Top);
-        assert_eq!(snap_zone(500.0, 695.0, workspace), SnapTarget::Bottom);
+        assert_eq!(snap_zone(500.0, 4.0, workspace), SnapTarget::Top);
+        assert_eq!(snap_zone(500.0, 696.0, workspace), SnapTarget::Bottom);
+        assert_eq!(snap_zone(5.0, 4.0, workspace), SnapTarget::TopLeft);
+        assert_eq!(snap_zone(995.0, 4.0, workspace), SnapTarget::TopRight);
+        assert_eq!(snap_zone(5.0, 696.0, workspace), SnapTarget::BottomLeft);
+        assert_eq!(snap_zone(995.0, 696.0, workspace), SnapTarget::BottomRight);
+        assert_eq!(snap_zone(10.0, 300.0, workspace), SnapTarget::Floating);
+        assert_eq!(snap_zone(500.0, 5.0, workspace), SnapTarget::Floating);
+        assert_eq!(snap_zone(-1.0, 300.0, workspace), SnapTarget::Left);
+        assert_eq!(snap_zone(1001.0, 300.0, workspace), SnapTarget::Right);
+        assert_eq!(snap_zone(500.0, -1.0, workspace), SnapTarget::Top);
+        assert_eq!(snap_zone(500.0, 701.0, workspace), SnapTarget::Bottom);
+        assert_eq!(snap_zone(-1.0, -1.0, workspace), SnapTarget::TopLeft);
+        assert_eq!(snap_zone(1001.0, -1.0, workspace), SnapTarget::TopRight);
+        assert_eq!(snap_zone(-1.0, 701.0, workspace), SnapTarget::BottomLeft);
+        assert_eq!(snap_zone(1001.0, 701.0, workspace), SnapTarget::BottomRight);
+    }
+
+    #[test]
+    fn snap_zones_continue_across_all_workspace_edges() {
+        let workspace = workspace();
+        let cases = [
+            (SnapTarget::Left, -6.0, 300.0),
+            (SnapTarget::Right, 1006.0, 300.0),
+            (SnapTarget::Top, 500.0, -3.0),
+            (SnapTarget::Bottom, 500.0, 703.0),
+            (SnapTarget::TopLeft, -6.0, -3.0),
+            (SnapTarget::TopRight, 1006.0, -3.0),
+            (SnapTarget::BottomLeft, -6.0, 703.0),
+            (SnapTarget::BottomRight, 1006.0, 703.0),
+        ];
+
+        for (target, pointer_x, pointer_y) in cases {
+            assert_eq!(
+                resolve_snap_target(None, pointer_x, pointer_y, workspace),
+                target
+            );
+            assert_eq!(
+                resolve_snap_target(Some(target), pointer_x, pointer_y, workspace),
+                target
+            );
+        }
+    }
+
+    #[test]
+    fn snap_candidate_cancels_and_switches_with_hysteresis() {
+        let workspace = workspace();
+
+        assert_eq!(
+            resolve_snap_target(Some(SnapTarget::Left), 30.0, 300.0, workspace),
+            SnapTarget::Floating
+        );
+        assert_eq!(
+            resolve_snap_target(Some(SnapTarget::TopLeft), 5.0, 12.0, workspace),
+            SnapTarget::TopLeft
+        );
+        assert_eq!(
+            resolve_snap_target(Some(SnapTarget::TopLeft), 5.0, 18.0, workspace),
+            SnapTarget::Left
+        );
+        assert_eq!(
+            resolve_snap_target(Some(SnapTarget::Top), 5.0, 4.0, workspace),
+            SnapTarget::TopLeft
+        );
+        assert_eq!(
+            resolve_snap_target(Some(SnapTarget::TopLeft), -20.0, 4.0, workspace),
+            SnapTarget::TopLeft
+        );
+    }
+
+    #[test]
+    fn corner_snap_rects_cover_one_quadrant() {
+        let workspace = workspace();
+        let expected = [
+            (SnapState::TopLeft, PanelRect::new(0.0, 0.0, 500.0, 350.0)),
+            (
+                SnapState::TopRight,
+                PanelRect::new(500.0, 0.0, 500.0, 350.0),
+            ),
+            (
+                SnapState::BottomLeft,
+                PanelRect::new(0.0, 350.0, 500.0, 350.0),
+            ),
+            (
+                SnapState::BottomRight,
+                PanelRect::new(500.0, 350.0, 500.0, 350.0),
+            ),
+        ];
+
+        for (snap, expected_rect) in expected {
+            assert_eq!(
+                apply_snap(PanelRect::default(), snap, workspace),
+                expected_rect
+            );
+        }
     }
 }
