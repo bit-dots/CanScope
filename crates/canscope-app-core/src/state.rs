@@ -174,7 +174,7 @@ impl AppState {
                                 320.0
                             },
                             height: if kind == PanelKind::Playback {
-                                160.0
+                                150.0
                             } else {
                                 240.0
                             },
