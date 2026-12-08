@@ -1,8 +1,8 @@
-use egui::{CornerRadius, Rect, Sense, Stroke, Ui, Vec2};
+use egui::{CornerRadius, Rect, RichText, Sense, Stroke, Ui, Vec2};
 use egui_lucide::Lucide;
 use std::collections::{HashSet, VecDeque};
 
-use canscope_app_core::{Event, PlaybackStatus};
+use canscope_app_core::{Event, PlaybackStatus, WorkMode};
 
 use crate::logging::RuntimeLogFilter;
 use crate::ui::components;
@@ -54,6 +54,7 @@ pub fn render(
     state: &mut State,
     playback_state: PlaybackStatus,
     source_loaded: bool,
+    work_mode: WorkMode,
     cache_usage_bytes: u64,
     cache_limit_bytes: u64,
     available_memory_bytes: Option<u64>,
@@ -141,6 +142,28 @@ pub fn render(
                     events.push(Event::SettingsRequested);
                 }
                 ui.separator();
+                let (mode_icon, mode_label, mode_tooltip) = match work_mode {
+                    WorkMode::Offline => (
+                        Lucide::WifiOff,
+                        "离线分析",
+                        "当前工作模式：离线分析。在线采集功能开发中",
+                    ),
+                    WorkMode::Online => (Lucide::Radio, "在线采集", "当前工作模式：在线采集"),
+                };
+                ui.horizontal(|ui| {
+                    ui.add(components::icon_with_color(
+                        mode_icon,
+                        13.0,
+                        palette.text_secondary,
+                    ));
+                    ui.label(
+                        RichText::new(mode_label)
+                            .font(crate::theme::sans_font(11.0, 400))
+                            .color(palette.text_secondary),
+                    );
+                })
+                .response
+                .on_hover_text(mode_tooltip);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let notification_button = icon_button(
                         ui,
@@ -798,6 +821,7 @@ mod tests {
                 &mut state.borrow_mut(),
                 PlaybackStatus::Stopped,
                 false,
+                WorkMode::Offline,
                 0,
                 512 * 1024 * 1024,
                 Some(4 * 1024 * 1024 * 1024),
@@ -812,6 +836,27 @@ mod tests {
     }
 
     #[test]
+    fn statusbar_shows_offline_work_mode() {
+        let logs = RuntimeLogFilter::default();
+        let state = std::cell::RefCell::new(State::default());
+        let harness = Harness::builder().allow_missing_glyphs().build_ui(|ui| {
+            render(
+                ui,
+                &mut state.borrow_mut(),
+                PlaybackStatus::Stopped,
+                false,
+                WorkMode::Offline,
+                0,
+                512 * 1024 * 1024,
+                Some(4 * 1024 * 1024 * 1024),
+                &logs,
+            );
+        });
+
+        harness.get_by_label("离线分析");
+    }
+
+    #[test]
     fn notification_button_opens_alert_center() {
         let logs = RuntimeLogFilter::default();
         let state = std::cell::RefCell::new(State::default());
@@ -821,6 +866,7 @@ mod tests {
                 &mut state.borrow_mut(),
                 PlaybackStatus::Paused,
                 true,
+                WorkMode::Offline,
                 450 * 1024 * 1024,
                 512 * 1024 * 1024,
                 Some(512 * 1024 * 1024),
@@ -861,6 +907,7 @@ mod tests {
                 &mut state.borrow_mut(),
                 PlaybackStatus::Stopped,
                 false,
+                WorkMode::Offline,
                 0,
                 512 * 1024 * 1024,
                 None,
@@ -889,6 +936,7 @@ mod tests {
                 &mut state.borrow_mut(),
                 PlaybackStatus::Stopped,
                 false,
+                WorkMode::Offline,
                 0,
                 512 * 1024 * 1024,
                 Some(4 * 1024 * 1024 * 1024),
@@ -932,6 +980,7 @@ mod tests {
                 &mut state.borrow_mut(),
                 PlaybackStatus::Stopped,
                 false,
+                WorkMode::Offline,
                 0,
                 512 * 1024 * 1024,
                 Some(4 * 1024 * 1024 * 1024),
