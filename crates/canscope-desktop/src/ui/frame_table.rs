@@ -19,6 +19,7 @@ use crate::theme::{mono_font, sans_font};
 use crate::ui::frame_table_settings::FrameTableSettingsWindow;
 
 const ROW_HEIGHT: f32 = 28.0;
+const STATUSBAR_HEIGHT: f32 = 24.0;
 const UTILITY_COLUMN_WIDTH: f32 = 22.0;
 const FILTER_BAR_HEIGHT: f32 = 24.0;
 const SOURCE_PAGE_SIZE: usize = 512;
@@ -1180,7 +1181,7 @@ pub fn render(
         state.table_paused,
         source_mode,
     );
-    let table_height = (ui.available_height() - 24.0).max(0.0);
+    let table_height = frame_table_body_height(ui);
     ui.allocate_ui_with_layout(
         Vec2::new(ui.available_width(), table_height),
         Layout::left_to_right(Align::Min),
@@ -2034,9 +2035,12 @@ fn render_statusbar(
     source_mode: bool,
     total: u64,
     display_total: usize,
-) {
+) -> egui::Rect {
     let palette = crate::theme::palette(ui.ctx());
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 24.0), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(
+        Vec2::new(ui.available_width(), STATUSBAR_HEIGHT),
+        Sense::hover(),
+    );
     ui.painter().rect_filled(rect, 0.0, palette.bg_secondary);
     ui.painter().line_segment(
         [rect.left_top(), rect.right_top()],
@@ -2161,6 +2165,11 @@ fn render_statusbar(
             });
         },
     );
+    rect
+}
+
+fn frame_table_body_height(ui: &Ui) -> f32 {
+    (ui.available_height() - STATUSBAR_HEIGHT - ui.spacing().item_spacing.y).max(0.0)
 }
 
 fn visible_frame_columns(
@@ -3988,14 +3997,33 @@ mod tests {
         let state = FrameTableState::default();
         let app_state = AppState::default();
         let session = SessionRuntime::default();
+        let statusbar_rect = std::cell::Cell::new(None);
+        let parent_clip_rect = std::cell::Cell::new(None);
         let harness = Harness::builder()
-            .with_size([900.0, 24.0])
+            .with_size([900.0, 300.0])
             .allow_missing_glyphs()
             .with_accessibility_check(false)
             .build_ui(|ui| {
-                render_statusbar(ui, &state, &app_state, &session, &log, false, 2, 2);
+                parent_clip_rect.set(Some(ui.clip_rect()));
+                let table_height = frame_table_body_height(ui);
+                ui.allocate_ui_with_layout(
+                    Vec2::new(ui.available_width(), table_height),
+                    Layout::left_to_right(Align::Min),
+                    |_| {},
+                );
+                statusbar_rect.set(Some(render_statusbar(
+                    ui, &state, &app_state, &session, &log, false, 2, 2,
+                )));
             });
 
+        let statusbar_rect = statusbar_rect.get().expect("statusbar should render");
+        let parent_clip_rect = parent_clip_rect
+            .get()
+            .expect("parent clip rect should be captured");
+        assert!(
+            statusbar_rect.bottom() <= parent_clip_rect.bottom(),
+            "statusbar must remain within its parent clip: {statusbar_rect:?} vs {parent_clip_rect:?}"
+        );
         let cache_label = harness.get_by_label("缓存估算:").rect();
         let cache_value = harness.get_by_label("0.0 MB").rect();
         assert!(
