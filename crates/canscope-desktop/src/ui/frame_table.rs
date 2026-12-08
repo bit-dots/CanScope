@@ -2150,19 +2150,20 @@ fn render_statusbar(
                             .color(palette.text_secondary),
                     )
                     .on_hover_text("当前报文缓存中的接收帧");
-                let cache_estimate = status.horizontal_centered(|label| {
-                    label.spacing_mut().item_spacing.x = 2.0;
-                    label.label(
-                        egui::RichText::new("缓存估算:")
-                            .font(sans_font(11.0, 400))
-                            .color(palette.text_secondary),
-                    );
-                    label.label(
-                        egui::RichText::new(format!("{cache_mb:.1} MB"))
-                            .font(mono_font(11.0, 400))
-                            .color(palette.text_secondary),
-                    );
-                });
+                let cache_estimate =
+                    status.with_layout(Layout::left_to_right(Align::Center), |label| {
+                        label.spacing_mut().item_spacing.x = 2.0;
+                        label.label(
+                            egui::RichText::new("缓存估算:")
+                                .font(sans_font(11.0, 400))
+                                .color(palette.text_secondary),
+                        );
+                        label.label(
+                            egui::RichText::new(format!("{cache_mb:.1} MB"))
+                                .font(mono_font(11.0, 400))
+                                .color(palette.text_secondary),
+                        );
+                    });
                 cache_estimate
                     .response
                     .on_hover_text("报文缓存与曲线缓存的近似内存占用");
@@ -4034,6 +4035,10 @@ mod tests {
         assert!(
             (cache_label.center().y - cache_value.center().y).abs() < 1.0,
             "cache label and value should share a vertical center: {cache_label:?} vs {cache_value:?}"
+        );
+        assert!(
+            cache_label.right() < cache_value.left(),
+            "cache label should be to the left of its value: {cache_label:?} vs {cache_value:?}"
         );
         for label in [
             "已暂停",
