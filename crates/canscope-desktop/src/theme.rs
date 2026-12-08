@@ -121,6 +121,17 @@ pub fn mono_font(size: f32, weight: u16) -> FontId {
     FontId::new(size, FontFamily::Name(Arc::from(name)))
 }
 
+/// Font for strings that mix CJK and Latin (e.g. statusbar labels).
+/// Noto Sans SC covers both scripts, so every glyph shares one baseline.
+pub fn cjk_font(size: f32, weight: u16) -> FontId {
+    let name = if weight >= 500 {
+        "Noto Sans SC 500"
+    } else {
+        "Noto Sans SC 400"
+    };
+    FontId::new(size, FontFamily::Name(Arc::from(name)))
+}
+
 pub fn apply_theme(ctx: &Context, preference: ThemePreference) {
     ctx.set_style_of(Theme::Dark, style_for(&DARK_PALETTE, true));
     ctx.set_style_of(Theme::Light, style_for(&LIGHT_PALETTE, false));
