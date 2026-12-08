@@ -51,6 +51,10 @@ pub enum SnapState {
     Right,
     Top,
     Bottom,
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
 }
 
 impl Default for SnapState {
