@@ -731,7 +731,14 @@ fn render_minimized_panel_taskbar(root: &mut Ui, state: &mut AppState) {
 
     let palette = crate::theme::palette(root.ctx());
     egui::Panel::bottom("minimized-panel-taskbar")
-        .exact_size(30.0)
+        .exact_size(28.0)
+        .frame(
+            egui::Frame::new()
+                .fill(palette.bg_secondary)
+                .stroke(egui::Stroke::NONE)
+                .inner_margin(egui::Margin::ZERO),
+        )
+        .show_separator_line(false)
         .show(root, |ui| {
             let rect = ui.max_rect();
             ui.painter().rect_filled(rect, 0.0, palette.bg_secondary);
@@ -744,12 +751,12 @@ fn render_minimized_panel_taskbar(root: &mut Ui, state: &mut AppState) {
                 .auto_shrink([false, false])
                 .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
                 .show(ui, |ui| {
-                    ui.horizontal(|ui| {
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                         ui.add_space(4.0);
                         for panel in minimized_panels {
                             let response = minimized_panel_button(
                                 ui,
-                                egui::vec2(132.0, 24.0),
+                                egui::vec2(132.0, 22.0),
                                 &panel.title,
                                 panel.kind,
                             );
@@ -912,11 +919,13 @@ mod tests {
         let state = RefCell::new(initial_state);
         let available_height = Cell::new(0.0);
         let full_height = Cell::new(0.0);
+        let full_rect = Cell::new(egui::Rect::NOTHING);
         let mut harness = Harness::builder()
             .with_size([640.0, 400.0])
             .allow_missing_glyphs()
             .build_ui(|ui| {
                 full_height.set(ui.available_height());
+                full_rect.set(ui.available_rect_before_wrap());
                 render_minimized_panel_taskbar(ui, &mut state.borrow_mut());
                 available_height.set(workspace_rect(ui).height);
             });
@@ -925,6 +934,13 @@ mod tests {
         assert!(minimized_workspace_height < full_height.get());
         let chart_button = harness.get_by_label("恢复面板：图形曲线");
         let frame_button = harness.get_by_label("恢复面板：报文");
+        let expected_taskbar_center_y = full_rect.get().bottom() - 14.0;
+        assert!(
+            (chart_button.rect().center().y - expected_taskbar_center_y).abs() < 1.0,
+            "taskbar buttons must be vertically centered: button {:?}, taskbar {:?}",
+            chart_button.rect(),
+            full_rect.get()
+        );
         assert!(
             !chart_button.rect().intersects(frame_button.rect()),
             "minimized panel buttons must not overlap: {:?} vs {:?}",
@@ -951,8 +967,8 @@ mod tests {
         assert!(harness.query_by_label("恢复面板：报文").is_none());
         assert!((available_height.get() - full_height.get()).abs() < 1.0);
         assert!(
-            (full_height.get() - minimized_workspace_height - 30.0).abs() < 1.0,
-            "taskbar should reserve exactly 30 points"
+            (full_height.get() - minimized_workspace_height - 28.0).abs() < 1.0,
+            "taskbar should reserve exactly 28 points"
         );
     }
 
