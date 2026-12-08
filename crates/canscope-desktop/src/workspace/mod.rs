@@ -143,7 +143,8 @@ pub fn render(
             Area::new(minimized_panel_area_id(panel.id))
                 .fixed_pos(strip_rect.min)
                 .show(root, |ui| {
-                    let response = ui.add_sized(strip_rect.size(), egui::Button::new(&panel.title));
+                    let response =
+                        minimized_panel_button(ui, strip_rect.size(), &panel.title, panel.kind);
                     if response.clicked() {
                         state.apply(canscope_app_core::Command::SetPanelMinimized {
                             id: panel.id,
@@ -190,13 +191,7 @@ pub fn render(
                             [title_bar.rect.left_bottom(), title_bar.rect.right_bottom()],
                             egui::Stroke::new(1.0, palette.border),
                         );
-                        let panel_icon = match panel.kind {
-                            PanelKind::Chart => Lucide::ChartNoAxesCombined,
-                            PanelKind::FrameMonitor => Lucide::TableProperties,
-                            PanelKind::Playback => Lucide::FilePlay,
-                            PanelKind::Resource => Lucide::FolderTree,
-                            PanelKind::Placeholder => Lucide::PanelsTopLeft,
-                        };
+                        let panel_icon = panel_icon(panel.kind);
                         ui.put(
                             egui::Rect::from_center_size(
                                 title_bar.rect.left_center() + egui::vec2(18.0, 0.0),
@@ -745,6 +740,75 @@ fn minimized_panel_area_id(id: PanelId) -> Id {
     Id::unique(("minimized", id.0))
 }
 
+fn panel_icon(kind: PanelKind) -> Lucide {
+    match kind {
+        PanelKind::Chart => Lucide::ChartNoAxesCombined,
+        PanelKind::FrameMonitor => Lucide::TableProperties,
+        PanelKind::Playback => Lucide::FilePlay,
+        PanelKind::Resource => Lucide::FolderTree,
+        PanelKind::Placeholder => Lucide::PanelsTopLeft,
+    }
+}
+
+fn minimized_panel_button(
+    ui: &mut Ui,
+    size: egui::Vec2,
+    title: &str,
+    kind: PanelKind,
+) -> egui::Response {
+    let palette = crate::theme::palette(ui.ctx());
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    let fill = if response.is_pointer_button_down_on() {
+        palette.bg_primary
+    } else if response.hovered() {
+        palette.bg_tertiary
+    } else {
+        palette.bg_secondary
+    };
+    ui.painter()
+        .rect_filled(rect, egui::CornerRadius::same(3), fill);
+    ui.painter().rect_stroke(
+        rect,
+        egui::CornerRadius::same(3),
+        egui::Stroke::new(
+            if response.hovered() { 1.5 } else { 1.0 },
+            if response.hovered() {
+                palette.accent
+            } else {
+                palette.border
+            },
+        ),
+        egui::StrokeKind::Inside,
+    );
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            rect.expand(1.0),
+            egui::CornerRadius::same(3),
+            egui::Stroke::new(2.0, palette.focus_ring),
+            egui::StrokeKind::Inside,
+        );
+    }
+    let icon_size = 14.0;
+    ui.put(
+        egui::Rect::from_center_size(
+            egui::pos2(rect.left() + 14.0, rect.center().y),
+            egui::Vec2::splat(icon_size),
+        ),
+        components::icon_with_color(panel_icon(kind), icon_size, palette.text_secondary),
+    );
+    ui.painter().text(
+        egui::pos2(rect.left() + 26.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        title,
+        sans_font(11.0, 500),
+        palette.text_primary,
+    );
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::Button, true, format!("恢复面板：{title}"))
+    });
+    response.on_hover_text(format!("恢复面板：{title}"))
+}
+
 fn raise_panel_layer(ctx: &egui::Context, id: PanelId, minimized: bool) {
     let area_id = if minimized {
         minimized_panel_area_id(id)
@@ -779,7 +843,30 @@ fn workspace_rect(root: &Ui) -> PanelRect {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use egui_kittest::Harness;
+    use egui_kittest::{Harness, kittest::Queryable};
+    use std::cell::Cell;
+
+    #[test]
+    fn minimized_panel_button_uses_custom_style_and_restores_accessibly() {
+        let clicked = Cell::new(false);
+        let mut harness = Harness::builder().allow_missing_glyphs().build_ui(|ui| {
+            clicked.set(
+                clicked.get()
+                    || minimized_panel_button(
+                        ui,
+                        egui::vec2(132.0, 28.0),
+                        "图形曲线",
+                        PanelKind::Chart,
+                    )
+                    .clicked(),
+            );
+        });
+
+        harness.get_by_label("恢复面板：图形曲线").click();
+        harness.run();
+
+        assert!(clicked.get());
+    }
 
     #[test]
     fn panel_area_layers_follow_z_order() {
