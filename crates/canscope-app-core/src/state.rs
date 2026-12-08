@@ -1,7 +1,7 @@
 use crate::{
     AppSettings, ChartViewState, ChartWindowState, Command, Event, PanelId, PanelKind, PanelRect,
-    PanelSize, PanelWindow, SessionSnapshot, SnapState, XView, clamp_range, clamp_span, pan_range,
-    pan_y, zoom_range, zoom_y,
+    PanelSize, PanelWindow, SessionSnapshot, SnapState, WorkMode, XView, clamp_range, clamp_span,
+    pan_range, pan_y, zoom_range, zoom_y,
 };
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -49,6 +49,7 @@ pub struct AppState {
     pub next_panel_id: u64,
     pub workspace: PanelRect,
     pub revision: u64,
+    pub work_mode: WorkMode,
 }
 
 impl AppState {
@@ -633,6 +634,7 @@ mod tests {
         assert!(state.ui.sidebar_visible);
         assert_eq!(state.ui.sidebar_width, 240.0);
         assert_eq!(state.revision, 0);
+        assert_eq!(state.work_mode, WorkMode::Offline);
     }
 
     #[test]
