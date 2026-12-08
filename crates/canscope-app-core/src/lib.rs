@@ -2,6 +2,7 @@ mod chart;
 mod command;
 mod dbc;
 mod frames;
+mod mode;
 mod panel;
 mod persistence;
 mod playback;
@@ -30,6 +31,7 @@ pub use frames::{
     format_frame_time, logical_bus_id, matches_frame_filter, matches_frame_filter_with_time,
     parse_can_id,
 };
+pub use mode::WorkMode;
 pub use panel::{PanelId, PanelKind, PanelRect, PanelSize, PanelWindow, SnapState};
 pub use persistence::{UI_LAYOUT_VERSION, UiLayout};
 pub use playback::{
