@@ -346,19 +346,16 @@ fn render_statusbar(ui: &mut Ui, file_count: usize, selected_count: usize) {
             .max_rect(rect.shrink2(Vec2::new(8.0, 0.0)))
             .layout(Layout::left_to_right(Align::Center)),
         |status| {
-            let count_format = egui::TextFormat::simple(
-                crate::theme::mono_font(10.5, 400),
-                palette.text_secondary,
-            );
-            let label_format = egui::TextFormat::simple(
-                crate::theme::sans_font(10.5, 400),
-                palette.text_secondary,
-            );
+            // A single font face keeps the CJK labels and the Latin counts on
+            // one baseline (epaint places each TextFormat section separately).
+            let format =
+                egui::TextFormat::simple(crate::theme::cjk_font(10.5, 400), palette.text_secondary);
             let mut job = egui::text::LayoutJob::default();
-            job.append(&file_count.to_string(), 0.0, count_format.clone());
-            job.append(" 个文件 · 已选 ", 0.0, label_format.clone());
-            job.append(&selected_count.to_string(), 0.0, count_format);
-            job.append(" 个", 0.0, label_format);
+            job.append(
+                &format!("{file_count} 个文件 · 已选 {selected_count} 个"),
+                0.0,
+                format,
+            );
             status.add(egui::Label::new(job));
         },
     );
