@@ -12,7 +12,6 @@ use egui_lucide::Lucide;
 pub struct PlaybackPanelState {
     selected_entries: BTreeSet<usize>,
     selection_anchor: Option<usize>,
-    seek_preview: Option<f64>,
     range_drag: Option<(usize, RangeHandle)>,
     range_preview: Option<(usize, f64, f64)>,
     dragging_entry: Option<usize>,
@@ -38,7 +37,6 @@ enum RangeHandle {
 }
 
 const RANGE_HANDLE_RADIUS: f32 = 6.0;
-const PLAYBACK_FOOTER_HEIGHT: f32 = 44.0;
 
 fn range_handle_x(rect: Rect, duration: f64, offset: f64) -> f32 {
     let left = rect.left() + RANGE_HANDLE_RADIUS;
@@ -195,26 +193,6 @@ fn file_range_timeline(
     committed
 }
 
-fn seek_submission_time(
-    panel_state: &mut PlaybackPanelState,
-    changed: bool,
-    dragged: bool,
-    drag_stopped: bool,
-    clicked: bool,
-    seek_time: f64,
-) -> Option<f64> {
-    if dragged {
-        panel_state.seek_preview = Some(seek_time);
-    }
-
-    if drag_stopped || (clicked && changed) {
-        panel_state.seek_preview = None;
-        Some(seek_time)
-    } else {
-        None
-    }
-}
-
 pub fn render(
     root: &mut Ui,
     state: &mut AppState,
@@ -269,7 +247,7 @@ pub fn render(
             playback_separator(ui, width);
         }
 
-        let list_height = (ui.available_height() - PLAYBACK_FOOTER_HEIGHT - 1.0).max(0.0);
+        let list_height = ui.available_height().max(0.0);
         ui.allocate_ui_with_layout(
             Vec2::new(width, list_height),
             Layout::top_down(Align::Min),
@@ -321,17 +299,6 @@ pub fn render(
                         }
                     });
             },
-        );
-
-        playback_separator(ui, width);
-        render_footer(
-            ui,
-            panel_state,
-            playback,
-            playlist_total_duration(playlist_entries),
-            playlist_entries,
-            &mut events,
-            state,
         );
     });
 
@@ -983,29 +950,6 @@ fn format_duration(seconds: f64) -> String {
     format!("{}:{:02}", total_seconds / 60, total_seconds % 60)
 }
 
-fn playlist_total_duration(entries: &[PlaylistEntrySnapshot]) -> Option<f64> {
-    let enabled = entries
-        .iter()
-        .filter(|entry| entry.enabled)
-        .collect::<Vec<_>>();
-    if enabled.is_empty() {
-        return None;
-    }
-    enabled
-        .iter()
-        .map(|entry| entry.duration)
-        .collect::<Option<Vec<_>>>()
-        .map(|durations| {
-            enabled
-                .iter()
-                .zip(durations)
-                .map(|(entry, duration)| {
-                    (entry.play_end_offset.unwrap_or(duration) - entry.play_start_offset).max(0.0)
-                })
-                .sum()
-        })
-}
-
 fn format_frame_count(count: u64) -> String {
     if count >= 1_000_000 {
         format!("{:.2}M", count as f64 / 1_000_000.0)
@@ -1014,15 +958,6 @@ fn format_frame_count(count: u64) -> String {
     } else {
         count.to_string()
     }
-}
-
-fn format_time(seconds: f64) -> String {
-    let total_millis = (seconds.max(0.0) * 1000.0).round() as u64;
-    let hours = total_millis / 3_600_000;
-    let minutes = (total_millis % 3_600_000) / 60_000;
-    let seconds = (total_millis % 60_000) / 1000;
-    let millis = total_millis % 1000;
-    format!("{hours:02}:{minutes:02}:{seconds:02}.{millis:03}")
 }
 
 fn format_timeline_time(
@@ -1036,138 +971,6 @@ fn format_timeline_time(
         timestamp_origin,
         FrameTimeFormat::Absolute,
         start_time,
-    )
-}
-
-fn render_footer(
-    ui: &mut Ui,
-    panel_state: &mut PlaybackPanelState,
-    playback: &PlaybackSnapshot,
-    duration: Option<f64>,
-    playlist_entries: &[PlaylistEntrySnapshot],
-    events: &mut Vec<Event>,
-    state: &mut AppState,
-) {
-    let palette = crate::theme::palette(ui.ctx());
-    let width = ui.available_width();
-    ui.allocate_ui_with_layout(
-        Vec2::new(width, PLAYBACK_FOOTER_HEIGHT),
-        Layout::top_down(Align::Min),
-        |footer| {
-            footer
-                .painter()
-                .rect_filled(footer.max_rect(), 0.0, palette.bg_secondary);
-            footer.add_space(6.0);
-            footer.horizontal(|line| {
-                line.add_space(10.0);
-                let timeline_width = (line.available_width() - 20.0).max(0.0);
-                let total_duration = duration.filter(|value| value.is_finite() && *value > 0.0);
-                let current = playback.current_time.unwrap_or(0.0);
-                if let Some(timestamp) = render_global_timeline(
-                    line,
-                    timeline_width,
-                    total_duration,
-                    current,
-                    panel_state,
-                ) {
-                    events
-                        .push(state.apply(Command::Playback(PlaybackCommand::Seek { timestamp })));
-                }
-                line.add_space(10.0);
-            });
-            footer.add_space(4.0);
-            footer.horizontal(|line| {
-                line.add_space(10.0);
-                line.label(
-                    egui::RichText::new(format_time(
-                        panel_state
-                            .seek_preview
-                            .unwrap_or_else(|| playback.current_time.unwrap_or(0.0)),
-                    ))
-                    .font(crate::theme::mono_font(11.0, 400))
-                    .color(palette.text_primary),
-                );
-                line.with_layout(Layout::right_to_left(Align::Center), |summary| {
-                    let enabled_count = playlist_entries
-                        .iter()
-                        .filter(|entry| entry.enabled)
-                        .count();
-                    let duration_label = duration.map_or_else(|| "--".to_string(), format_duration);
-                    summary.label(
-                        egui::RichText::new(format!(
-                            "{enabled_count}/{} 个文件 · {duration_label}",
-                            playlist_entries.len()
-                        ))
-                        .font(crate::theme::sans_font(11.0, 400))
-                        .color(palette.text_muted),
-                    );
-                });
-                line.add_space(10.0);
-            });
-            footer.add_space(6.0);
-        },
-    );
-}
-
-fn render_global_timeline(
-    ui: &mut Ui,
-    width: f32,
-    duration: Option<f64>,
-    current_time: f64,
-    panel_state: &mut PlaybackPanelState,
-) -> Option<f64> {
-    let palette = crate::theme::palette(ui.ctx());
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 14.0), Sense::click_and_drag());
-    let duration = duration.unwrap_or(0.0);
-    let current_time = current_time.clamp(0.0, duration);
-    let pointer = response.interact_pointer_pos();
-    let mut seek_time = panel_state.seek_preview.unwrap_or(current_time);
-    if duration > 0.0
-        && (response.dragged() || response.drag_stopped() || response.clicked())
-        && let Some(pointer) = pointer
-    {
-        let ratio = ((pointer.x - rect.left()) / rect.width()).clamp(0.0, 1.0);
-        seek_time = f64::from(ratio) * duration;
-    }
-    let changed = (seek_time - current_time).abs() > f64::EPSILON;
-
-    let center = rect.center();
-    let track = Rect::from_center_size(center, Vec2::new(rect.width(), 3.0));
-    let painter = ui.painter();
-    if response.hovered() {
-        painter.rect_filled(
-            Rect::from_center_size(center, Vec2::new(rect.width(), 5.0)),
-            3.0,
-            palette.bg_tertiary,
-        );
-    }
-    if duration > 0.0 {
-        let progress = (seek_time / duration).clamp(0.0, 1.0) as f32;
-        painter.rect_filled(
-            Rect::from_min_max(
-                track.min,
-                pos2(track.left() + track.width() * progress, track.bottom()),
-            ),
-            2.0,
-            palette.accent,
-        );
-        if response.hovered() || response.dragged() {
-            painter.circle_filled(
-                pos2(track.left() + track.width() * progress, center.y),
-                5.0,
-                palette.accent,
-            );
-        }
-        let _ = response.clone().on_hover_text(format_time(seek_time));
-    }
-
-    seek_submission_time(
-        panel_state,
-        changed,
-        response.dragged(),
-        response.drag_stopped(),
-        response.clicked(),
-        seek_time,
     )
 }
 
@@ -1561,31 +1364,6 @@ mod tests {
     }
 
     #[test]
-    fn seeking_commits_once_when_drag_stops() {
-        let mut panel_state = PlaybackPanelState::default();
-        assert_eq!(
-            seek_submission_time(&mut panel_state, true, true, false, false, 1.0),
-            None
-        );
-        assert_eq!(panel_state.seek_preview, Some(1.0));
-        assert_eq!(
-            seek_submission_time(&mut panel_state, true, true, false, false, 2.0),
-            None
-        );
-        assert_eq!(panel_state.seek_preview, Some(2.0));
-
-        assert_eq!(
-            seek_submission_time(&mut panel_state, false, false, true, false, 2.0),
-            Some(2.0)
-        );
-        assert_eq!(panel_state.seek_preview, None);
-        assert_eq!(
-            seek_submission_time(&mut panel_state, false, false, false, false, 2.0),
-            None
-        );
-    }
-
-    #[test]
     fn playback_controls_emit_app_core_events() {
         let mut state = AppState::default();
         state.session.load = canscope_app_core::LoadState::Ready;
@@ -1629,7 +1407,7 @@ mod tests {
     }
 
     #[test]
-    fn playback_panel_renders_legacy_toolbar_table_and_footer() {
+    fn playback_panel_renders_legacy_toolbar_and_table_without_footer_summary() {
         let mut state = AppState::default();
         let playlist = [PlaylistEntrySnapshot {
             file_name: "engine.asc".into(),
@@ -1676,10 +1454,11 @@ mod tests {
             "engine.asc",
             "2025-01-02 03:04:15.000",
             "2025-01-02 03:05:16.000",
-            "1/1 个文件 · 1:01",
         ] {
             harness.get_by_label(label);
         }
+        assert!(harness.query_by_label("00:00:00.000").is_none());
+        assert!(harness.query_by_label("1/1 个文件 · 1:01").is_none());
 
         let filename = harness.get_by_label("engine.asc").rect();
         let timeline_header = harness.get_by_label("时间轴").rect();
@@ -1687,15 +1466,13 @@ mod tests {
     }
 
     #[test]
-    fn empty_playlist_matches_legacy_empty_state_without_table_header() {
+    fn empty_playlist_matches_legacy_empty_state_without_footer() {
         let mut state = AppState::default();
         let mut panel_state = PlaybackPanelState::default();
-        let mut panel_bottom = 0.0;
         let harness = Harness::builder()
             .with_size([1000.0, 800.0])
             .allow_missing_glyphs()
             .build_ui(|ui| {
-                panel_bottom = ui.max_rect().bottom();
                 render(
                     ui,
                     &mut state,
@@ -1717,14 +1494,7 @@ mod tests {
         }
         assert_eq!(harness.query_all_by_label("文件名").count(), 0);
         assert_eq!(harness.query_all_by_label("时间轴").count(), 0);
-
-        let summary = harness.get_by_label("0/0 个文件 · --").rect();
-        drop(harness);
-        let footer_gap = panel_bottom - summary.bottom();
-        assert!(
-            footer_gap.abs() < 10.0,
-            "empty-playlist footer should be anchored at the panel bottom: panel_bottom={panel_bottom}, summary={summary:?}"
-        );
+        assert!(harness.query_by_label("0/0 个文件 · --").is_none());
     }
 
     #[test]
