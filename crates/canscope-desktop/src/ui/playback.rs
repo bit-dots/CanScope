@@ -5,7 +5,7 @@ use canscope_app_core::{
     PlaybackSnapshot, PlaybackStatus, PlaylistEntrySnapshot, SourceChannelMapping,
     format_frame_time,
 };
-use egui::{Align, Align2, Context, Layout, Pos2, Rect, Sense, Stroke, Ui, Vec2, pos2};
+use egui::{Align, Align2, Context, Layout, Pos2, Rect, Sense, Stroke, Ui, UiBuilder, Vec2, pos2};
 use egui_lucide::Lucide;
 
 #[derive(Default)]
@@ -37,6 +37,7 @@ enum RangeHandle {
 }
 
 const RANGE_HANDLE_RADIUS: f32 = 6.0;
+const STATUSBAR_HEIGHT: f32 = 24.0;
 
 fn range_handle_x(rect: Rect, duration: f64, offset: f64) -> f32 {
     let left = rect.left() + RANGE_HANDLE_RADIUS;
@@ -247,7 +248,7 @@ pub fn render(
             playback_separator(ui, width);
         }
 
-        let list_height = ui.available_height().max(0.0);
+        let list_height = (ui.available_height() - STATUSBAR_HEIGHT).max(0.0);
         ui.allocate_ui_with_layout(
             Vec2::new(width, list_height),
             Layout::top_down(Align::Min),
@@ -300,6 +301,11 @@ pub fn render(
                     });
             },
         );
+        render_statusbar(
+            ui,
+            playlist_entries.len(),
+            panel_state.selected_entries.len(),
+        );
     });
 
     render_settings_modal(&ctx, state, panel_state, &mut events);
@@ -321,6 +327,40 @@ fn playback_separator(ui: &mut Ui, width: f32) {
         rect.x_range(),
         rect.center().y,
         Stroke::new(1.0, palette.border),
+    );
+}
+
+fn render_statusbar(ui: &mut Ui, file_count: usize, selected_count: usize) {
+    let palette = crate::theme::palette(ui.ctx());
+    let (rect, _) = ui.allocate_exact_size(
+        Vec2::new(ui.available_width(), STATUSBAR_HEIGHT),
+        Sense::hover(),
+    );
+    ui.painter().rect_filled(rect, 0.0, palette.bg_secondary);
+    ui.painter().line_segment(
+        [rect.left_top(), rect.right_top()],
+        Stroke::new(1.0, palette.border),
+    );
+    ui.scope_builder(
+        UiBuilder::new()
+            .max_rect(rect.shrink2(Vec2::new(8.0, 0.0)))
+            .layout(Layout::left_to_right(Align::Center)),
+        |status| {
+            let count_format = egui::TextFormat::simple(
+                crate::theme::mono_font(10.5, 400),
+                palette.text_secondary,
+            );
+            let label_format = egui::TextFormat::simple(
+                crate::theme::sans_font(10.5, 400),
+                palette.text_secondary,
+            );
+            let mut job = egui::text::LayoutJob::default();
+            job.append(&file_count.to_string(), 0.0, count_format.clone());
+            job.append(" 个文件 · 已选 ", 0.0, label_format.clone());
+            job.append(&selected_count.to_string(), 0.0, count_format);
+            job.append(" 个", 0.0, label_format);
+            status.add(egui::Label::new(job));
+        },
     );
 }
 
@@ -1407,8 +1447,9 @@ mod tests {
     }
 
     #[test]
-    fn playback_panel_renders_legacy_toolbar_and_table_without_footer_summary() {
+    fn playback_panel_renders_legacy_toolbar_table_and_compact_statusbar() {
         let mut state = AppState::default();
+        let parent_rect = std::cell::Cell::new(None);
         let playlist = [PlaylistEntrySnapshot {
             file_name: "engine.asc".into(),
             file_path: "/logs/engine.asc".into(),
@@ -1425,17 +1466,21 @@ mod tests {
             channel_mappings: Vec::new(),
         }];
         let mut panel_state = PlaybackPanelState::default();
-        let harness = Harness::builder().allow_missing_glyphs().build_ui(|ui| {
-            render(
-                ui,
-                &mut state,
-                &mut panel_state,
-                &PlaybackSnapshot::default(),
-                PlaybackMode::Continuous,
-                LoopScope::All,
-                &playlist,
-            );
-        });
+        let harness = Harness::builder()
+            .with_size([900.0, 600.0])
+            .allow_missing_glyphs()
+            .build_ui(|ui| {
+                parent_rect.set(Some(ui.available_rect_before_wrap()));
+                render(
+                    ui,
+                    &mut state,
+                    &mut panel_state,
+                    &PlaybackSnapshot::default(),
+                    PlaybackMode::Continuous,
+                    LoopScope::All,
+                    &playlist,
+                );
+            });
 
         for label in [
             "上一帧",
@@ -1454,9 +1499,17 @@ mod tests {
             "engine.asc",
             "2025-01-02 03:04:15.000",
             "2025-01-02 03:05:16.000",
+            "1 个文件 · 已选 0 个",
         ] {
             harness.get_by_label(label);
         }
+        let statusbar_rect = harness.get_by_label("1 个文件 · 已选 0 个").rect();
+        let parent_rect = parent_rect.get().expect("parent rect should be captured");
+        assert!(
+            statusbar_rect.top() >= parent_rect.bottom() - STATUSBAR_HEIGHT
+                && statusbar_rect.bottom() <= parent_rect.bottom(),
+            "statusbar content must stay within the bottom 24 points of its parent: {statusbar_rect:?} vs {parent_rect:?}"
+        );
         assert!(harness.query_by_label("00:00:00.000").is_none());
         assert!(harness.query_by_label("1/1 个文件 · 1:01").is_none());
 
@@ -1466,7 +1519,7 @@ mod tests {
     }
 
     #[test]
-    fn empty_playlist_matches_legacy_empty_state_without_footer() {
+    fn empty_playlist_shows_zero_counts_in_statusbar() {
         let mut state = AppState::default();
         let mut panel_state = PlaybackPanelState::default();
         let harness = Harness::builder()
@@ -1489,12 +1542,12 @@ mod tests {
             "点击工具栏",
             "添加 CAN 日志文件",
             "支持 ASC / CSV 格式",
+            "0 个文件 · 已选 0 个",
         ] {
             harness.get_by_label(label);
         }
         assert_eq!(harness.query_all_by_label("文件名").count(), 0);
         assert_eq!(harness.query_all_by_label("时间轴").count(), 0);
-        assert!(harness.query_by_label("0/0 个文件 · --").is_none());
     }
 
     #[test]
@@ -1603,6 +1656,7 @@ mod tests {
                 ..Default::default()
             });
         harness.run();
+        harness.get_by_label("2 个文件 · 已选 2 个");
         drop(harness);
         assert_eq!(panel_state.selected_entries, BTreeSet::from([0, 1]));
 
@@ -1617,8 +1671,10 @@ mod tests {
                 &playlist,
             ));
         });
+        harness.get_by_label("2 个文件 · 已选 2 个");
         harness.get_by_label("移除选中文件").click();
         harness.run();
+        harness.get_by_label("2 个文件 · 已选 0 个");
         drop(harness);
 
         assert!(panel_state.selected_entries.is_empty());
