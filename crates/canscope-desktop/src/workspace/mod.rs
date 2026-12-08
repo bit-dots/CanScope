@@ -16,7 +16,7 @@ use egui_lucide::Lucide;
 
 use geometry::{
     DragDelta, PANEL_TITLE_BAR_HEIGHT, ResizeDirection, SnapTarget, apply_snap,
-    constrain_title_bar_visibility, drag_to, resize, restore_from_max, snap_zone,
+    constrain_title_bar_visibility, drag_to, resize, resolve_snap_target, restore_from_max,
 };
 use wgpu::TextureFormat;
 
@@ -120,6 +120,7 @@ pub fn render(
     if let Some(top_panel) = z_ordered.iter().rev().find(|panel| !panel.minimized) {
         raise_panel_layer(&root.ctx(), top_panel.id);
     }
+    let mut snap_preview = None;
     let playback_snapshot = state.session.playback.clone();
     let playback_mode = session.playback_mode();
     let loop_scope = session.loop_scope();
@@ -291,65 +292,92 @@ pub fn render(
                         }
                         minimize_response.on_hover_text("最小化面板");
 
-                        if title_bar.dragged() {
-                            let delta = title_bar.drag_delta();
-                            if let Some(target) = state.panel_mut(panel_id) {
-                                let dragged_rect = drag_to(
-                                    target.rect,
-                                    DragDelta {
-                                        x: delta.x,
-                                        y: delta.y,
-                                    },
-                                    workspace_rect,
-                                );
-                                if let Some(pointer) = ui.ctx().pointer_hover_pos() {
-                                    let snap = match snap_zone(pointer.x, pointer.y, workspace_rect)
-                                    {
-                                        SnapTarget::Left => canscope_app_core::SnapState::Left,
-                                        SnapTarget::Right => canscope_app_core::SnapState::Right,
-                                        SnapTarget::Top => canscope_app_core::SnapState::Top,
-                                        SnapTarget::Bottom => canscope_app_core::SnapState::Bottom,
-                                        SnapTarget::Floating => {
-                                            canscope_app_core::SnapState::Floating
-                                        }
-                                    };
-                                    if snap == canscope_app_core::SnapState::Floating {
-                                        state.apply(canscope_app_core::Command::SetPanelSnap {
-                                            id: panel_id,
-                                            snap: canscope_app_core::SnapState::Floating,
-                                            pre_max: None,
-                                            pre_snap: None,
-                                        });
-                                        state.apply(canscope_app_core::Command::SetPanelRect {
-                                            id: panel_id,
-                                            rect: dragged_rect,
-                                        });
-                                    } else {
-                                        let snapped_rect =
-                                            apply_snap(dragged_rect, snap, workspace_rect);
-                                        state.apply(canscope_app_core::Command::SetPanelSnap {
-                                            id: panel_id,
-                                            snap,
-                                            pre_max: None,
-                                            pre_snap: Some(dragged_rect),
-                                        });
-                                        state.apply(canscope_app_core::Command::SetPanelRect {
-                                            id: panel_id,
-                                            rect: snapped_rect,
-                                        });
-                                    }
-                                } else {
-                                    state.apply(canscope_app_core::Command::SetPanelSnap {
-                                        id: panel_id,
-                                        snap: canscope_app_core::SnapState::Floating,
-                                        pre_max: None,
-                                        pre_snap: None,
+                        let mut restored_from_snap = false;
+                        if title_bar.drag_started()
+                            && let Some(pointer) = title_bar
+                                .interact_pointer_pos()
+                                .or_else(|| ui.ctx().pointer_hover_pos())
+                        {
+                            restored_from_snap = restore_snapped_panel_for_drag(
+                                state,
+                                panel_id,
+                                pointer,
+                                workspace_rect,
+                            );
+                        }
+                        let drag_active = title_bar.dragged();
+                        let drag_stopped = title_bar.drag_stopped();
+                        let window_focused = ui.ctx().input(|input| input.focused);
+                        let snap_candidate_id = panel_area_id(panel_id).with("snap_candidate");
+                        if title_bar.drag_started() || !window_focused {
+                            ui.ctx()
+                                .data_mut(|data| data.remove_temp::<SnapTarget>(snap_candidate_id));
+                        }
+                        let current_snap_candidate = ui
+                            .ctx()
+                            .data(|data| data.get_temp::<SnapTarget>(snap_candidate_id));
+                        if (drag_active || drag_stopped)
+                            && let Some(panel_rect) =
+                                state.panel_mut(panel_id).map(|panel| panel.rect)
+                        {
+                            let delta = if restored_from_snap || !window_focused {
+                                egui::Vec2::ZERO
+                            } else {
+                                title_bar.drag_delta()
+                            };
+                            let dragged_rect = drag_to(
+                                panel_rect,
+                                DragDelta {
+                                    x: delta.x,
+                                    y: delta.y,
+                                },
+                                workspace_rect,
+                            );
+                            let pointer = title_bar
+                                .interact_pointer_pos()
+                                .or_else(|| ui.ctx().pointer_hover_pos());
+                            let snap_target = pointer.map_or_else(
+                                || current_snap_candidate.unwrap_or(SnapTarget::Floating),
+                                |pointer| {
+                                    resolve_snap_target(
+                                        current_snap_candidate,
+                                        pointer.x,
+                                        pointer.y,
+                                        workspace_rect,
+                                    )
+                                },
+                            );
+                            let commit_snap = window_focused
+                                && title_bar.drag_stopped_by(egui::PointerButton::Primary);
+                            update_panel_drag(
+                                state,
+                                panel_id,
+                                dragged_rect,
+                                snap_target,
+                                commit_snap,
+                                workspace_rect,
+                            );
+                            if drag_stopped || !window_focused {
+                                ui.ctx().data_mut(|data| {
+                                    data.remove_temp::<SnapTarget>(snap_candidate_id)
+                                });
+                            } else if drag_active {
+                                if snap_target == SnapTarget::Floating {
+                                    ui.ctx().data_mut(|data| {
+                                        data.remove_temp::<SnapTarget>(snap_candidate_id)
                                     });
-                                    state.apply(canscope_app_core::Command::SetPanelRect {
-                                        id: panel_id,
-                                        rect: dragged_rect,
+                                } else {
+                                    ui.ctx().data_mut(|data| {
+                                        data.insert_temp(snap_candidate_id, snap_target)
                                     });
                                 }
+                            }
+                            if window_focused
+                                && drag_active
+                                && !commit_snap
+                                && let Some(snap) = snap_state_for_target(snap_target)
+                            {
+                                snap_preview = Some(apply_snap(dragged_rect, snap, workspace_rect));
                             }
                         }
                         if title_bar.double_clicked() {
@@ -521,6 +549,24 @@ pub fn render(
                 });
             });
     }
+    if let Some(preview_rect) = snap_preview {
+        let painter = root.ctx().layer_painter(LayerId::new(
+            Order::Foreground,
+            Id::unique("workspace-snap-preview"),
+        ));
+        let rect = app_rect_to_egui(preview_rect);
+        painter.rect_filled(
+            rect,
+            0.0,
+            palette.bg_primary + palette.accent.linear_multiply(0.12),
+        );
+        painter.rect_stroke(
+            rect,
+            0.0,
+            egui::Stroke::new(2.0, palette.border + palette.accent.linear_multiply(0.4)),
+            egui::StrokeKind::Inside,
+        );
+    }
     events.extend(crate::ui::resource::render_dialogs(
         root.ctx(),
         state,
@@ -533,6 +579,102 @@ pub fn render(
         dbc_error,
     ));
     events
+}
+
+fn snap_state_for_target(target: SnapTarget) -> Option<SnapState> {
+    match target {
+        SnapTarget::Floating => None,
+        SnapTarget::Left => Some(SnapState::Left),
+        SnapTarget::Right => Some(SnapState::Right),
+        SnapTarget::Top => Some(SnapState::Top),
+        SnapTarget::Bottom => Some(SnapState::Bottom),
+        SnapTarget::TopLeft => Some(SnapState::TopLeft),
+        SnapTarget::TopRight => Some(SnapState::TopRight),
+        SnapTarget::BottomLeft => Some(SnapState::BottomLeft),
+        SnapTarget::BottomRight => Some(SnapState::BottomRight),
+    }
+}
+
+fn update_panel_drag(
+    state: &mut AppState,
+    id: PanelId,
+    dragged_rect: PanelRect,
+    target: SnapTarget,
+    commit_snap: bool,
+    workspace: PanelRect,
+) {
+    let snap = snap_state_for_target(target);
+    if commit_snap && let Some(snap) = snap {
+        let snapped_rect = apply_snap(dragged_rect, snap, workspace);
+        state.apply(canscope_app_core::Command::SetPanelSnap {
+            id,
+            snap,
+            pre_max: None,
+            pre_snap: Some(dragged_rect),
+        });
+        state.apply(canscope_app_core::Command::SetPanelRect {
+            id,
+            rect: snapped_rect,
+        });
+    } else {
+        let has_snap_state = state.panel_mut(id).is_some_and(|panel| {
+            panel.snap != SnapState::Floating || panel.pre_max.is_some() || panel.pre_snap.is_some()
+        });
+        if has_snap_state {
+            state.apply(canscope_app_core::Command::SetPanelSnap {
+                id,
+                snap: SnapState::Floating,
+                pre_max: None,
+                pre_snap: None,
+            });
+        }
+        state.apply(canscope_app_core::Command::SetPanelRect {
+            id,
+            rect: dragged_rect,
+        });
+    }
+}
+
+fn restore_snapped_panel_for_drag(
+    state: &mut AppState,
+    id: PanelId,
+    pointer: Pos2,
+    workspace: PanelRect,
+) -> bool {
+    let Some((snap, pre_snap)) = state
+        .panel_mut(id)
+        .map(|panel| (panel.snap, panel.pre_snap))
+    else {
+        return false;
+    };
+    if matches!(snap, SnapState::Floating | SnapState::Maximized) {
+        return false;
+    }
+    let Some(pre_snap) = pre_snap else {
+        return false;
+    };
+
+    let restored_rect = drag_to(
+        PanelRect::new(
+            pointer.x - pre_snap.width * 0.4,
+            pointer.y - 15.0,
+            pre_snap.width,
+            pre_snap.height,
+        ),
+        DragDelta { x: 0.0, y: 0.0 },
+        workspace,
+    );
+    state.apply(canscope_app_core::Command::SetPanelRect {
+        id,
+        rect: restored_rect,
+    });
+    state.apply(canscope_app_core::Command::SetPanelSnap {
+        id,
+        snap: SnapState::Floating,
+        pre_max: None,
+        pre_snap: None,
+    });
+    true
 }
 
 fn toggle_maximized(state: &mut AppState, id: canscope_app_core::PanelId, workspace: PanelRect) {
@@ -1090,6 +1232,128 @@ mod tests {
             state.panel_mut(chart_id).unwrap().z > state.panel_mut(monitor_id).unwrap().z,
             "Clicking an exposed area of the chart should bring it above the frame monitor"
         );
+    }
+
+    #[test]
+    fn panel_drag_only_commits_snap_on_release() {
+        let workspace = PanelRect::new(0.0, 0.0, 1000.0, 700.0);
+        let mut state = AppState {
+            workspace,
+            ..AppState::default()
+        };
+        state.apply(canscope_app_core::Command::OpenPanel(PanelKind::Chart));
+        let panel_id = state.panels[0].id;
+        let dragged_rect = PanelRect::new(200.0, 160.0, 400.0, 300.0);
+
+        update_panel_drag(
+            &mut state,
+            panel_id,
+            dragged_rect,
+            SnapTarget::BottomRight,
+            false,
+            workspace,
+        );
+        let panel = state.panel_mut(panel_id).unwrap();
+        assert_eq!(panel.snap, SnapState::Floating);
+        assert_eq!(panel.rect, dragged_rect);
+        assert_eq!(panel.pre_snap, None);
+
+        update_panel_drag(
+            &mut state,
+            panel_id,
+            dragged_rect,
+            SnapTarget::BottomRight,
+            true,
+            workspace,
+        );
+        let panel = state.panel_mut(panel_id).unwrap();
+        assert_eq!(panel.snap, SnapState::BottomRight);
+        assert_eq!(panel.rect, PanelRect::new(500.0, 350.0, 500.0, 350.0));
+        assert_eq!(panel.pre_snap, Some(dragged_rect));
+
+        let cancelled_rect = PanelRect::new(220.0, 180.0, 400.0, 300.0);
+        update_panel_drag(
+            &mut state,
+            panel_id,
+            cancelled_rect,
+            SnapTarget::Floating,
+            true,
+            workspace,
+        );
+        let panel = state.panel_mut(panel_id).unwrap();
+        assert_eq!(panel.snap, SnapState::Floating);
+        assert_eq!(panel.rect, cancelled_rect);
+        assert_eq!(panel.pre_snap, None);
+    }
+
+    #[test]
+    fn releasing_outside_each_workspace_edge_commits_snap() {
+        let workspace = PanelRect::new(0.0, 0.0, 1000.0, 700.0);
+        let cases = [
+            (SnapState::Left, -1.0, 300.0),
+            (SnapState::Right, 1001.0, 300.0),
+            (SnapState::Top, 500.0, -1.0),
+            (SnapState::Bottom, 500.0, 701.0),
+            (SnapState::TopLeft, -1.0, -1.0),
+            (SnapState::TopRight, 1001.0, -1.0),
+            (SnapState::BottomLeft, -1.0, 701.0),
+            (SnapState::BottomRight, 1001.0, 701.0),
+        ];
+
+        for (expected_snap, pointer_x, pointer_y) in cases {
+            let mut state = AppState {
+                workspace,
+                ..AppState::default()
+            };
+            state.apply(canscope_app_core::Command::OpenPanel(PanelKind::Chart));
+            let panel_id = state.panels[0].id;
+            let dragged_rect = PanelRect::new(200.0, 160.0, 400.0, 300.0);
+            let target = geometry::snap_zone(pointer_x, pointer_y, workspace);
+
+            update_panel_drag(&mut state, panel_id, dragged_rect, target, true, workspace);
+
+            let panel = state.panel_mut(panel_id).unwrap();
+            assert_eq!(panel.snap, expected_snap);
+            assert_eq!(
+                panel.rect,
+                apply_snap(dragged_rect, expected_snap, workspace)
+            );
+            assert_eq!(panel.pre_snap, Some(dragged_rect));
+        }
+    }
+
+    #[test]
+    fn dragging_a_snapped_panel_restores_its_floating_rect() {
+        let workspace = PanelRect::new(0.0, 0.0, 1000.0, 700.0);
+        let mut state = AppState {
+            workspace,
+            ..AppState::default()
+        };
+        state.apply(canscope_app_core::Command::OpenPanel(PanelKind::Chart));
+        let panel_id = state.panels[0].id;
+        let pre_snap = PanelRect::new(100.0, 100.0, 400.0, 300.0);
+        state.apply(canscope_app_core::Command::SetPanelSnap {
+            id: panel_id,
+            snap: SnapState::TopLeft,
+            pre_max: None,
+            pre_snap: Some(pre_snap),
+        });
+        state.apply(canscope_app_core::Command::SetPanelRect {
+            id: panel_id,
+            rect: apply_snap(pre_snap, SnapState::TopLeft, workspace),
+        });
+
+        assert!(restore_snapped_panel_for_drag(
+            &mut state,
+            panel_id,
+            Pos2::new(400.0, 200.0),
+            workspace,
+        ));
+
+        let panel = state.panel_mut(panel_id).unwrap();
+        assert_eq!(panel.snap, SnapState::Floating);
+        assert_eq!(panel.pre_snap, None);
+        assert_eq!(panel.rect, PanelRect::new(240.0, 185.0, 400.0, 300.0));
     }
 
     #[test]
