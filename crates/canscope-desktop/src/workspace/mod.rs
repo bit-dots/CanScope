@@ -38,6 +38,7 @@ pub fn render(
 ) -> Vec<Event> {
     let palette = crate::theme::palette(root.ctx());
     let mut events = Vec::new();
+    render_minimized_panel_taskbar(root, state);
     if !state
         .panels
         .iter()
@@ -116,8 +117,8 @@ pub fn render(
         .cloned()
         .collect();
     z_ordered.sort_by_key(|panel| panel.z);
-    if let Some(top_panel) = z_ordered.last() {
-        raise_panel_layer(&root.ctx(), top_panel.id, top_panel.minimized);
+    if let Some(top_panel) = z_ordered.iter().rev().find(|panel| !panel.minimized) {
+        raise_panel_layer(&root.ctx(), top_panel.id);
     }
     let playback_snapshot = state.session.playback.clone();
     let playback_mode = session.playback_mode();
@@ -131,28 +132,8 @@ pub fn render(
     let start_time = state.session.source_meta.start_time.clone();
     let source_query_revision = session.source_query_revision();
 
-    for (index, panel) in z_ordered.into_iter().enumerate() {
+    for panel in z_ordered {
         if panel.minimized {
-            let strip_rect = egui::Rect::from_min_size(
-                Pos2::new(
-                    workspace_rect.x + index as f32 * 140.0,
-                    workspace_rect.y + workspace_rect.height - 28.0,
-                ),
-                egui::vec2(132.0, 28.0),
-            );
-            Area::new(minimized_panel_area_id(panel.id))
-                .fixed_pos(strip_rect.min)
-                .show(root, |ui| {
-                    let response =
-                        minimized_panel_button(ui, strip_rect.size(), &panel.title, panel.kind);
-                    if response.clicked() {
-                        state.apply(canscope_app_core::Command::SetPanelMinimized {
-                            id: panel.id,
-                            minimized: false,
-                        });
-                        state.apply(canscope_app_core::Command::FocusPanel(panel.id));
-                    }
-                });
             continue;
         }
 
@@ -736,8 +717,54 @@ fn panel_area_id(id: PanelId) -> Id {
     Id::unique(("panel", id.0))
 }
 
-fn minimized_panel_area_id(id: PanelId) -> Id {
-    Id::unique(("minimized", id.0))
+fn render_minimized_panel_taskbar(root: &mut Ui, state: &mut AppState) {
+    let mut minimized_panels = state
+        .panels
+        .iter()
+        .filter(|panel| panel.visible && panel.minimized)
+        .cloned()
+        .collect::<Vec<_>>();
+    if minimized_panels.is_empty() {
+        return;
+    }
+    minimized_panels.sort_by_key(|panel| panel.z);
+
+    let palette = crate::theme::palette(root.ctx());
+    egui::Panel::bottom("minimized-panel-taskbar")
+        .exact_size(30.0)
+        .show(root, |ui| {
+            let rect = ui.max_rect();
+            ui.painter().rect_filled(rect, 0.0, palette.bg_secondary);
+            ui.painter().line_segment(
+                [rect.left_top(), rect.right_top()],
+                egui::Stroke::new(1.0, palette.border),
+            );
+            egui::ScrollArea::horizontal()
+                .id_salt("minimized-panel-taskbar-scroll")
+                .auto_shrink([false, false])
+                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.add_space(4.0);
+                        for panel in minimized_panels {
+                            let response = minimized_panel_button(
+                                ui,
+                                egui::vec2(132.0, 24.0),
+                                &panel.title,
+                                panel.kind,
+                            );
+                            if response.clicked() {
+                                state.apply(canscope_app_core::Command::SetPanelMinimized {
+                                    id: panel.id,
+                                    minimized: false,
+                                });
+                                state.apply(canscope_app_core::Command::FocusPanel(panel.id));
+                            }
+                            ui.add_space(2.0);
+                        }
+                    });
+                });
+        });
 }
 
 fn panel_icon(kind: PanelKind) -> Lucide {
@@ -789,7 +816,8 @@ fn minimized_panel_button(
         );
     }
     let icon_size = 14.0;
-    ui.put(
+    let mut icon_ui = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+    icon_ui.put(
         egui::Rect::from_center_size(
             egui::pos2(rect.left() + 14.0, rect.center().y),
             egui::Vec2::splat(icon_size),
@@ -809,13 +837,8 @@ fn minimized_panel_button(
     response.on_hover_text(format!("恢复面板：{title}"))
 }
 
-fn raise_panel_layer(ctx: &egui::Context, id: PanelId, minimized: bool) {
-    let area_id = if minimized {
-        minimized_panel_area_id(id)
-    } else {
-        panel_area_id(id)
-    };
-    ctx.move_to_top(LayerId::new(Order::Middle, area_id));
+fn raise_panel_layer(ctx: &egui::Context, id: PanelId) {
+    ctx.move_to_top(LayerId::new(Order::Middle, panel_area_id(id)));
 }
 
 fn panel_at_pointer(ctx: &egui::Context, state: &AppState, pos: Pos2) -> Option<PanelId> {
@@ -844,7 +867,7 @@ fn workspace_rect(root: &Ui) -> PanelRect {
 mod tests {
     use super::*;
     use egui_kittest::{Harness, kittest::Queryable};
-    use std::cell::Cell;
+    use std::cell::{Cell, RefCell};
 
     #[test]
     fn minimized_panel_button_uses_custom_style_and_restores_accessibly() {
@@ -869,6 +892,71 @@ mod tests {
     }
 
     #[test]
+    fn minimized_panel_taskbar_reserves_workspace_height_and_restores_panel() {
+        let mut initial_state = AppState::default();
+        initial_state.apply(canscope_app_core::Command::OpenPanel(PanelKind::Chart));
+        initial_state.apply(canscope_app_core::Command::OpenPanel(
+            PanelKind::FrameMonitor,
+        ));
+        let panel_ids = initial_state
+            .panels
+            .iter()
+            .map(|panel| panel.id)
+            .collect::<Vec<_>>();
+        for panel_id in panel_ids {
+            initial_state.apply(canscope_app_core::Command::SetPanelMinimized {
+                id: panel_id,
+                minimized: true,
+            });
+        }
+        let state = RefCell::new(initial_state);
+        let available_height = Cell::new(0.0);
+        let full_height = Cell::new(0.0);
+        let mut harness = Harness::builder()
+            .with_size([640.0, 400.0])
+            .allow_missing_glyphs()
+            .build_ui(|ui| {
+                full_height.set(ui.available_height());
+                render_minimized_panel_taskbar(ui, &mut state.borrow_mut());
+                available_height.set(workspace_rect(ui).height);
+            });
+
+        let minimized_workspace_height = available_height.get();
+        assert!(minimized_workspace_height < full_height.get());
+        let chart_button = harness.get_by_label("恢复面板：图形曲线");
+        let frame_button = harness.get_by_label("恢复面板：报文");
+        assert!(
+            !chart_button.rect().intersects(frame_button.rect()),
+            "minimized panel buttons must not overlap: {:?} vs {:?}",
+            chart_button.rect(),
+            frame_button.rect()
+        );
+        chart_button.click();
+        harness.run();
+
+        assert!(
+            state
+                .borrow()
+                .panels
+                .iter()
+                .find(|panel| panel.kind == PanelKind::Chart)
+                .is_some_and(|panel| !panel.minimized)
+        );
+        assert!(harness.query_by_label("恢复面板：图形曲线").is_none());
+        assert!(harness.query_by_label("恢复面板：报文").is_some());
+
+        harness.get_by_label("恢复面板：报文").click();
+        harness.run();
+        assert!(state.borrow().panels.iter().all(|panel| !panel.minimized));
+        assert!(harness.query_by_label("恢复面板：报文").is_none());
+        assert!((available_height.get() - full_height.get()).abs() < 1.0);
+        assert!(
+            (full_height.get() - minimized_workspace_height - 30.0).abs() < 1.0,
+            "taskbar should reserve exactly 30 points"
+        );
+    }
+
+    #[test]
     fn panel_area_layers_follow_z_order() {
         let context = egui::Context::default();
         let lower_panel = PanelId(1);
@@ -876,7 +964,7 @@ mod tests {
         let render_panels = |panels: &[PanelId], raise: Option<PanelId>| {
             let mut output = context.run_ui(egui::RawInput::default(), |ui| {
                 if let Some(id) = raise {
-                    raise_panel_layer(ui.ctx(), id, false);
+                    raise_panel_layer(ui.ctx(), id);
                 }
                 for id in panels {
                     Area::new(panel_area_id(*id))
