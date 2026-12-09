@@ -11,6 +11,7 @@ use wgpu::TextureFormat;
 pub fn render(
     root: &mut Ui,
     state: &mut AppState,
+    detached_frame_monitor: &mut Option<canscope_app_core::PanelId>,
     chart_client: &mut ChartDataClient,
     session: &SessionRuntime,
     frame_table_state: &mut FrameTableState,
@@ -27,6 +28,7 @@ pub fn render(
     crate::workspace::render(
         root,
         state,
+        detached_frame_monitor,
         chart_client,
         session,
         frame_table_state,
