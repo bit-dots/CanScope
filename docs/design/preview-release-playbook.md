@@ -45,7 +45,7 @@ Release 标题与说明必须写清：技术预览、未签名、仅离线回放
 - **[阻断] 版本号**：`crates/canscope-desktop/Cargo.toml` 改为 `0.1.0-preview.1`（或对应 preview 序号）。
 - **[阻断] 打包元数据**：`[package.metadata.packager]` 配置产品名、标识、图标、许可资源（见 §3.2）。
 - **[阻断] 应用图标**：已有 `assets/icons/macos/AppIcon.icns`、`assets/icons/windows/app.ico`、`assets/icons/icon.png`，确认被 packager 引用；启动后 Dock/任务栏图标正确。
-- **[阻断] 许可证与仓库说明**：仓库当前没有 `LICENSE`（但 `README.md` 徽章已写明 `MIT`）。发布前必须在根目录补齐 `LICENSE`（建议 `MIT` 与 `README.md` 一致，或 `MIT OR Apache-2.0` 并同步更新徽章），在 `Cargo.toml` 补充 `license` / `repository`，并将 `README.md` / `README_zh.md` 从旧版 Tauri 说明更新为原生 `egui` 版本与「预览版安装」小节。
+- **[阻断] 许可证与仓库说明**：仓库根目录采用 `GPL-3.0-only`；发布前确认根目录 `LICENSE`、Cargo SPDX 元数据与 README 标注保持一致，并将 `README.md` / `README_zh.md` 从旧版 Tauri 说明更新为原生 `egui` 版本与「预览版安装」小节。
 - **[阻断] 第三方声明**：仓库已有 `THIRD_PARTY_NOTICES.md`（覆盖 `egui-lucide`、`egui_extras` SVG 依赖与三套字体的 OFL）。发布前核对是否需补充 `egui` / `eframe` / `wgpu` 等直接依赖，并确保 `THIRD_PARTY_NOTICES.md` 与三份 `OFL.txt` 原文随包分发。
 - **[阻断] 测试与格式**：`cargo test -p canscope-desktop -p canscope-app-core --locked` 全绿，`cargo fmt --check` 与 `cargo clippy --workspace --all-targets --locked` 通过（`--locked` 确保 `Cargo.lock` 一致性，CI 中不要使用 `--offline`）。
 - **[阻断] 干净环境冒烟**：在**非仓库目录**安装打包产物并完成 §4.3 清单。
@@ -170,15 +170,15 @@ resources = [
 ```
 
 - `identifier` 必须与现有配置目录一致：`com.canscope.CanScope`（`config.rs` 使用 `ProjectDirs::from("com", "canscope", "CanScope")`）。
-- 同时建议在 `crates/canscope-desktop/Cargo.toml`（或根 `Cargo.toml` 的 `[workspace.package]`）补充标准 Cargo 元数据：`license`、`repository = "https://github.com/bit-dots/CanScope"`。
+- 同时建议在 `crates/canscope-desktop/Cargo.toml`（或根 `Cargo.toml` 的 `[workspace.package]`）补充标准 Cargo 元数据：`license = "GPL-3.0-only"`、`repository = "https://github.com/bit-dots/CanScope"`。
 - Windows 打包图标使用 `assets/icons/windows-round/app.ico`，与原生窗口当前使用的图标资源保持一致。
 - 字体已内嵌，`resources` 只放声明与 OFL，用于满足许可随包分发。
 - 不同 `cargo-packager` 版本的 key 名和 workspace 二进制路径解析略有差异，以 `cargo packager --help` 为准；首次打包后检查产物中的 `Info.plist`、资源路径与安装器元数据。
 
 ### 3.3 [阻断] 许可证与声明
 
-1. 根目录新增 `LICENSE`（建议 `MIT OR Apache-2.0`，与 Rust 生态一致；需仓库所有者确认）；
-2. README 增加 License 小节与预览版安装说明；
+1. 根目录提供 GPL-3.0-only 的 `LICENSE`，Cargo 元数据与 README 均标注 `GPL-3.0-only`；
+2. README 更新为原生 egui 应用说明，并提供预览版安装说明；
 3. 补全 `THIRD_PARTY_NOTICES.md`：
    - egui / eframe / egui-wgpu / wgpu / egui_extras / egui-lucide / resvg / usvg / tiny-skia；
    - IBM Plex Sans / JetBrains Mono / Noto Sans SC 的 OFL；
