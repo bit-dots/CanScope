@@ -23,6 +23,7 @@ use wgpu::TextureFormat;
 pub fn render(
     root: &mut Ui,
     state: &mut AppState,
+    detached_frame_monitor: &mut Option<PanelId>,
     chart_client: &mut ChartDataClient,
     session: &SessionRuntime,
     frame_table_state: &mut FrameTableState,
@@ -38,6 +39,19 @@ pub fn render(
 ) -> Vec<Event> {
     let palette = crate::theme::palette(root.ctx());
     let mut events = Vec::new();
+    if let Some(panel_id) = *detached_frame_monitor
+        && state
+            .panels
+            .iter()
+            .find(|panel| panel.id == panel_id)
+            .is_none_or(|panel| !panel.visible)
+    {
+        root.ctx().send_viewport_cmd_to(
+            frame_monitor_viewport_id(panel_id),
+            egui::ViewportCommand::Close,
+        );
+        *detached_frame_monitor = None;
+    }
     render_minimized_panel_taskbar(root, state);
     if !state
         .panels
@@ -52,6 +66,9 @@ pub fn render(
     paint_workspace_background(root, workspace_rect, palette);
     let mut changed_rects = Vec::new();
     for panel in &state.panels {
+        if Some(panel.id) == *detached_frame_monitor {
+            continue;
+        }
         if panel.snap == canscope_app_core::SnapState::Maximized {
             if panel.rect != workspace_rect {
                 changed_rects.push((panel.id, workspace_rect));
@@ -113,7 +130,7 @@ pub fn render(
     let mut z_ordered: Vec<_> = state
         .panels
         .iter()
-        .filter(|panel| panel.visible)
+        .filter(|panel| panel.visible && Some(panel.id) != *detached_frame_monitor)
         .cloned()
         .collect();
     z_ordered.sort_by_key(|panel| panel.z);
@@ -291,6 +308,23 @@ pub fn render(
                             });
                         }
                         minimize_response.on_hover_text("最小化面板");
+
+                        if panel.kind == PanelKind::FrameMonitor {
+                            let detach_rect = egui::Rect::from_center_size(
+                                title_bar.rect.right_center() - egui::vec2(90.0, 0.0),
+                                egui::vec2(22.0, 22.0),
+                            );
+                            let detach_response = panel_titlebar_action(
+                                ui,
+                                detach_rect,
+                                Id::unique(("detach", panel_id.0)),
+                                Lucide::PanelTopClose,
+                                "弹出为独立窗口",
+                            );
+                            if detach_response.clicked() {
+                                *detached_frame_monitor = Some(panel_id);
+                            }
+                        }
 
                         let mut restored_from_snap = false;
                         if title_bar.drag_started()
@@ -549,6 +583,18 @@ pub fn render(
                 });
             });
     }
+    if let Some(panel_id) = *detached_frame_monitor {
+        events.extend(render_detached_frame_monitor(
+            root.ctx(),
+            panel_id,
+            detached_frame_monitor,
+            state,
+            frame_table_state,
+            session,
+            source_query_revision,
+            start_time.as_deref(),
+        ));
+    }
     if let Some(preview_rect) = snap_preview {
         let painter = root.ctx().layer_painter(LayerId::new(
             Order::Foreground,
@@ -579,6 +625,315 @@ pub fn render(
         dbc_error,
     ));
     events
+}
+
+pub(crate) fn frame_monitor_viewport_id(panel_id: PanelId) -> egui::ViewportId {
+    egui::ViewportId::from_hash_of(("canscope-frame-monitor", panel_id.0))
+}
+
+fn panel_titlebar_action(
+    ui: &mut Ui,
+    rect: egui::Rect,
+    id: Id,
+    icon: Lucide,
+    label: &'static str,
+) -> egui::Response {
+    let palette = crate::theme::palette(ui.ctx());
+    let response = ui.interact(rect, id, Sense::click());
+    if response.hovered() {
+        ui.painter().rect_filled(rect, 3.0, palette.bg_tertiary);
+    }
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            rect.expand(1.0),
+            3.0,
+            egui::Stroke::new(2.0, palette.focus_ring),
+            egui::StrokeKind::Inside,
+        );
+    }
+    ui.put(rect, components::icon(ui, icon, 16.0));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+    response.on_hover_text(label)
+}
+
+fn render_detached_frame_monitor(
+    ctx: &egui::Context,
+    panel_id: PanelId,
+    detached_frame_monitor: &mut Option<PanelId>,
+    state: &mut AppState,
+    frame_table_state: &mut FrameTableState,
+    session: &SessionRuntime,
+    source_query_revision: u64,
+    start_time: Option<&str>,
+) -> Vec<Event> {
+    let Some(panel) = state
+        .panels
+        .iter()
+        .find(|panel| panel.id == panel_id && panel.visible)
+        .cloned()
+    else {
+        *detached_frame_monitor = None;
+        ctx.send_viewport_cmd_to(
+            frame_monitor_viewport_id(panel_id),
+            egui::ViewportCommand::Close,
+        );
+        return Vec::new();
+    };
+
+    let viewport_id = frame_monitor_viewport_id(panel_id);
+    let mut builder = egui::ViewportBuilder::default()
+        .with_title(panel.title.clone())
+        .with_inner_size([panel.rect.width, panel.rect.height])
+        .with_min_inner_size([480.0, 240.0])
+        .with_decorations(false)
+        .with_resizable(true);
+    if let Some(outer_rect) = ctx.input(|input| input.viewport().outer_rect) {
+        builder = builder.with_position([
+            outer_rect.min.x + panel.rect.x,
+            outer_rect.min.y + panel.rect.y,
+        ]);
+    }
+
+    let mut events = Vec::new();
+    ctx.show_viewport_immediate(viewport_id, builder, |ui, _class| {
+        if ui.input(|input| input.viewport().close_requested()) {
+            *detached_frame_monitor = None;
+            state.apply(canscope_app_core::Command::ClosePanel(panel_id));
+            return;
+        }
+
+        let palette = crate::theme::palette(ui.ctx());
+        let maximized = ui.input(|input| input.viewport().maximized.unwrap_or(false));
+        let frame = egui::Frame::new()
+            .fill(palette.bg_secondary)
+            .stroke(egui::Stroke::new(1.0, palette.border))
+            .corner_radius(0.0)
+            .inner_margin(0.0);
+        egui::CentralPanel::default()
+            .frame(egui::Frame::NONE)
+            .show(ui, |ui| {
+                frame.show(ui, |ui| {
+                    let (title_rect, title_bar) = ui.allocate_exact_size(
+                        egui::vec2(ui.available_width(), PANEL_TITLE_BAR_HEIGHT),
+                        Sense::click_and_drag(),
+                    );
+                    ui.painter()
+                        .rect_filled(title_rect, 0.0, palette.bg_secondary);
+                    ui.painter().line_segment(
+                        [title_rect.left_bottom(), title_rect.right_bottom()],
+                        egui::Stroke::new(1.0, palette.border),
+                    );
+                    ui.put(
+                        egui::Rect::from_center_size(
+                            title_rect.left_center() + egui::vec2(18.0, 0.0),
+                            egui::vec2(16.0, 16.0),
+                        ),
+                        components::icon_with_color(
+                            panel_icon(PanelKind::FrameMonitor),
+                            16.0,
+                            palette.text_primary,
+                        ),
+                    );
+                    ui.painter().text(
+                        title_rect.left_center() + egui::vec2(34.0, 0.0),
+                        Align2::LEFT_CENTER,
+                        &panel.title,
+                        sans_font(12.0, 600),
+                        palette.text_primary,
+                    );
+
+                    let dock_rect = egui::Rect::from_center_size(
+                        title_rect.right_center() - egui::vec2(90.0, 0.0),
+                        egui::vec2(22.0, 22.0),
+                    );
+                    let dock_response = panel_titlebar_action(
+                        ui,
+                        dock_rect,
+                        Id::unique(("dock-frame-monitor", panel_id.0)),
+                        Lucide::PanelTopOpen,
+                        "停靠回工作区",
+                    );
+                    if dock_response.clicked() {
+                        *detached_frame_monitor = None;
+                        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                        return;
+                    }
+
+                    let minimize_rect = egui::Rect::from_center_size(
+                        title_rect.right_center() - egui::vec2(66.0, 0.0),
+                        egui::vec2(22.0, 22.0),
+                    );
+                    let minimize_response = panel_titlebar_action(
+                        ui,
+                        minimize_rect,
+                        Id::unique(("minimize-frame-monitor", panel_id.0)),
+                        Lucide::Minus,
+                        "最小化窗口",
+                    );
+                    if minimize_response.clicked() {
+                        ui.ctx()
+                            .send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+                    }
+
+                    let maximize_rect = egui::Rect::from_center_size(
+                        title_rect.right_center() - egui::vec2(42.0, 0.0),
+                        egui::vec2(22.0, 22.0),
+                    );
+                    let maximize_response = panel_titlebar_action(
+                        ui,
+                        maximize_rect,
+                        Id::unique(("maximize-frame-monitor", panel_id.0)),
+                        if maximized {
+                            Lucide::Copy
+                        } else {
+                            Lucide::Square
+                        },
+                        if maximized {
+                            "还原窗口"
+                        } else {
+                            "最大化窗口"
+                        },
+                    );
+                    if maximize_response.clicked() {
+                        ui.ctx()
+                            .send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+                    }
+
+                    let close_rect = egui::Rect::from_center_size(
+                        title_rect.right_center() - egui::vec2(18.0, 0.0),
+                        egui::vec2(22.0, 22.0),
+                    );
+                    let close_response = panel_titlebar_action(
+                        ui,
+                        close_rect,
+                        Id::unique(("close-frame-monitor", panel_id.0)),
+                        Lucide::X,
+                        "关闭面板",
+                    );
+                    if close_response.clicked() {
+                        *detached_frame_monitor = None;
+                        state.apply(canscope_app_core::Command::ClosePanel(panel_id));
+                        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                        return;
+                    }
+
+                    let control_rects = [dock_rect, minimize_rect, maximize_rect, close_rect];
+                    let pointer_over_control =
+                        title_bar.interact_pointer_pos().is_some_and(|pointer| {
+                            control_rects.iter().any(|rect| rect.contains(pointer))
+                        });
+                    if title_bar.drag_started() && !pointer_over_control {
+                        ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                    }
+                    if title_bar.double_clicked() && !pointer_over_control {
+                        ui.ctx()
+                            .send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+                    }
+                    title_bar.on_hover_text(&panel.title);
+
+                    let body_rect = ui.available_rect_before_wrap();
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(body_rect), |body_ui| {
+                        events.extend(crate::ui::frame_table::render(
+                            body_ui,
+                            frame_table_state,
+                            state,
+                            session.frame_log(),
+                            session,
+                            source_query_revision,
+                            start_time,
+                        ));
+                    });
+                    render_viewport_resize_handles(ui);
+                });
+            });
+    });
+    events
+}
+
+fn render_viewport_resize_handles(ui: &mut Ui) {
+    let rect = ui.max_rect();
+    let edge = 6.0;
+    let corner = 12.0;
+    let handles = [
+        (
+            egui::ResizeDirection::North,
+            egui::Rect::from_min_max(
+                rect.left_top() + egui::vec2(corner, 0.0),
+                rect.right_top() + egui::vec2(-corner, edge),
+            ),
+        ),
+        (
+            egui::ResizeDirection::South,
+            egui::Rect::from_min_max(
+                rect.left_bottom() + egui::vec2(corner, -edge),
+                rect.right_bottom() + egui::vec2(-corner, 0.0),
+            ),
+        ),
+        (
+            egui::ResizeDirection::West,
+            egui::Rect::from_min_max(
+                rect.left_top() + egui::vec2(0.0, corner),
+                rect.left_bottom() + egui::vec2(edge, -corner),
+            ),
+        ),
+        (
+            egui::ResizeDirection::East,
+            egui::Rect::from_min_max(
+                rect.right_top() + egui::vec2(-edge, corner),
+                rect.right_bottom() + egui::vec2(0.0, -corner),
+            ),
+        ),
+        (
+            egui::ResizeDirection::NorthWest,
+            egui::Rect::from_min_size(rect.left_top(), egui::vec2(corner, corner)),
+        ),
+        (
+            egui::ResizeDirection::NorthEast,
+            egui::Rect::from_min_size(
+                rect.right_top() + egui::vec2(-corner, 0.0),
+                egui::vec2(corner, corner),
+            ),
+        ),
+        (
+            egui::ResizeDirection::SouthWest,
+            egui::Rect::from_min_size(
+                rect.left_bottom() + egui::vec2(0.0, -corner),
+                egui::vec2(corner, corner),
+            ),
+        ),
+        (
+            egui::ResizeDirection::SouthEast,
+            egui::Rect::from_min_size(
+                rect.right_bottom() - egui::vec2(corner, corner),
+                egui::vec2(corner, corner),
+            ),
+        ),
+    ];
+    for (index, (direction, rect)) in handles.into_iter().enumerate() {
+        let response = ui.interact(
+            rect,
+            Id::unique(("frame-monitor-resize", index)),
+            Sense::drag(),
+        );
+        if response.drag_started() {
+            ui.ctx()
+                .send_viewport_cmd(egui::ViewportCommand::BeginResize(direction));
+        }
+        response.on_hover_cursor(match direction {
+            egui::ResizeDirection::North | egui::ResizeDirection::South => {
+                egui::CursorIcon::ResizeVertical
+            }
+            egui::ResizeDirection::West | egui::ResizeDirection::East => {
+                egui::CursorIcon::ResizeHorizontal
+            }
+            egui::ResizeDirection::NorthWest | egui::ResizeDirection::SouthEast => {
+                egui::CursorIcon::ResizeNwSe
+            }
+            egui::ResizeDirection::NorthEast | egui::ResizeDirection::SouthWest => {
+                egui::CursorIcon::ResizeNeSw
+            }
+        });
+    }
 }
 
 fn snap_state_for_target(target: SnapTarget) -> Option<SnapState> {
@@ -1017,6 +1372,29 @@ mod tests {
     use super::*;
     use egui_kittest::{Harness, kittest::Queryable};
     use std::cell::{Cell, RefCell};
+
+    #[test]
+    fn frame_monitor_detach_control_is_accessible_and_clickable() {
+        let clicked = Cell::new(false);
+        let mut harness = Harness::builder().allow_missing_glyphs().build_ui(|ui| {
+            clicked.set(
+                clicked.get()
+                    || panel_titlebar_action(
+                        ui,
+                        egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(22.0, 22.0)),
+                        Id::unique("frame-monitor-detach-test"),
+                        Lucide::PanelTopClose,
+                        "弹出为独立窗口",
+                    )
+                    .clicked(),
+            );
+        });
+
+        harness.get_by_label("弹出为独立窗口").click();
+        harness.run();
+
+        assert!(clicked.get());
+    }
 
     #[test]
     fn minimized_panel_button_uses_custom_style_and_restores_accessibly() {
