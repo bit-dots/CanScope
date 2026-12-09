@@ -46,7 +46,7 @@ Release 标题与说明必须写清：技术预览、未签名、仅离线回放
 - **[阻断] 打包元数据**：`[package.metadata.packager]` 配置产品名、标识、图标、许可资源（见 §3.2）。
 - **[阻断] 应用图标**：已有 `assets/icons/macos/AppIcon.icns`、`assets/icons/windows/app.ico`、`assets/icons/icon.png`，确认被 packager 引用；启动后 Dock/任务栏图标正确。
 - **[阻断] 许可证与仓库说明**：仓库根目录采用 `GPL-3.0-only`；发布前确认根目录 `LICENSE`、Cargo SPDX 元数据与 README 标注保持一致，并将 `README.md` / `README_zh.md` 从旧版 Tauri 说明更新为原生 `egui` 版本与「预览版安装」小节。
-- **[阻断] 第三方声明**：仓库已有 `THIRD_PARTY_NOTICES.md`（覆盖 `egui-lucide`、`egui_extras` SVG 依赖与三套字体的 OFL）。发布前核对是否需补充 `egui` / `eframe` / `wgpu` 等直接依赖，并确保 `THIRD_PARTY_NOTICES.md` 与三份 `OFL.txt` 原文随包分发。
+- **[阻断] 第三方声明**：`THIRD_PARTY_NOTICES.md` 已按首发 `aarch64-apple-darwin` 目标列出 Rust 依赖版本、SPDX 许可证标识及对应许可文本/版权声明。发布其他平台时需基于该目标重新核对依赖图；并确保声明文件和三份字体 `OFL.txt` 原文随包分发。
 - **[阻断] 测试与格式**：`cargo test -p canscope-desktop -p canscope-app-core --locked` 全绿，`cargo fmt --check` 与 `cargo clippy --workspace --all-targets --locked` 通过（`--locked` 确保 `Cargo.lock` 一致性，CI 中不要使用 `--offline`）。
 - **[阻断] 干净环境冒烟**：在**非仓库目录**安装打包产物并完成 §4.3 清单。
 - **[阻断] 发布说明**：包含已知限制、平台支持、安装步骤、校验和（模板见附录 A）。
@@ -179,10 +179,7 @@ resources = [
 
 1. 根目录提供 GPL-3.0-only 的 `LICENSE`，Cargo 元数据与 README 均标注 `GPL-3.0-only`；
 2. README 更新为原生 egui 应用说明，并提供预览版安装说明；
-3. 补全 `THIRD_PARTY_NOTICES.md`：
-   - egui / eframe / egui-wgpu / wgpu / egui_extras / egui-lucide / resvg / usvg / tiny-skia；
-   - IBM Plex Sans / JetBrains Mono / Noto Sans SC 的 OFL；
-   - 可选用 `cargo-about`（免费）生成依赖清单后人工校对。
+3. `THIRD_PARTY_NOTICES.md` 列出首发目标的第三方 Rust 依赖、SPDX 标识和完整许可/版权文本；可用 `cargo-about` 生成后人工校对。字体的 OFL 原文仍单独随包分发；依赖或目标平台变化时重新生成并检查。
 
 ### 3.4 [建议] 日志文件
 
