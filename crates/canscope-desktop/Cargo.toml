@@ -3,6 +3,29 @@ name = "canscope-desktop"
 version = "0.1.0-preview.1"
 edition = "2024"
 description = "CanScope native desktop shell"
+repository = "https://github.com/bit-dots/CanScope"
+
+[package.metadata.packager]
+product-name = "CanScope"
+identifier = "com.canscope.CanScope"
+description = "CAN bus offline analysis and playback"
+long-description = "CanScope native desktop: ASC playback, frame monitoring, DBC decoding, and signal charts."
+authors = ["CanScope contributors"]
+copyright = "Copyright (c) 2026 CanScope contributors"
+license-file = "../../LICENSE"
+category = "DeveloperTool"
+icons = [
+    "../../assets/icons/macos/AppIcon.icns",
+    "../../assets/icons/windows-round/app.ico",
+    "../../assets/icons/icon.png",
+]
+resources = [
+    { src = "../../LICENSE", target = "LICENSE" },
+    { src = "../../THIRD_PARTY_NOTICES.md", target = "THIRD_PARTY_NOTICES.md" },
+    { src = "../../assets/fonts/IBMPlexSans/OFL.txt", target = "licenses/IBMPlexSans-OFL.txt" },
+    { src = "../../assets/fonts/JetBrainsMono/OFL.txt", target = "licenses/JetBrainsMono-OFL.txt" },
+    { src = "../../assets/fonts/NotoSansSC/OFL.txt", target = "licenses/NotoSansSC-OFL.txt" },
+]
 
 [dependencies]
 canscope-app-core.workspace = true
