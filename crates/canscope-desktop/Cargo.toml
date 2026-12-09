@@ -3,6 +3,7 @@ name = "canscope-desktop"
 version = "0.1.0-preview.1"
 edition = "2024"
 description = "CanScope native desktop shell"
+license = "GPL-3.0-only"
 repository = "https://github.com/bit-dots/CanScope"
 
 [package.metadata.packager]
