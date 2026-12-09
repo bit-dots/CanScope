@@ -1,49 +1,68 @@
-use std::path::PathBuf;
-
 use std::sync::Arc;
 
 use egui::{FontData, FontDefinitions, FontFamily};
 
+const SANS_FONT_FILES: [(&str, &'static [u8]); 4] = [
+    (
+        "IBM Plex Sans 400",
+        include_bytes!("../../../assets/fonts/IBMPlexSans/IBMPlexSans-Regular.ttf"),
+    ),
+    (
+        "IBM Plex Sans 500",
+        include_bytes!("../../../assets/fonts/IBMPlexSans/IBMPlexSans-Medium.ttf"),
+    ),
+    (
+        "IBM Plex Sans 600",
+        include_bytes!("../../../assets/fonts/IBMPlexSans/IBMPlexSans-SemiBold.ttf"),
+    ),
+    (
+        "IBM Plex Sans 700",
+        include_bytes!("../../../assets/fonts/IBMPlexSans/IBMPlexSans-Bold.ttf"),
+    ),
+];
+
+const MONO_FONT_FILES: [(&str, &'static [u8]); 2] = [
+    (
+        "JetBrains Mono 400",
+        include_bytes!("../../../assets/fonts/JetBrainsMono/JetBrainsMono-Regular.ttf"),
+    ),
+    (
+        "JetBrains Mono 500",
+        include_bytes!("../../../assets/fonts/JetBrainsMono/JetBrainsMono-Medium.ttf"),
+    ),
+];
+
+const CJK_REGULAR_FONT: (&str, &[u8]) = (
+    "Noto Sans SC 400",
+    include_bytes!("../../../assets/fonts/NotoSansSC/NotoSansSC-Regular.ttf"),
+);
+const CJK_MEDIUM_FONT: (&str, &[u8]) = (
+    "Noto Sans SC 500",
+    include_bytes!("../../../assets/fonts/NotoSansSC/NotoSansSC-Medium.ttf"),
+);
+
 pub fn load_font_definitions() -> FontDefinitions {
     let mut fonts = FontDefinitions::default();
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .join("assets/fonts");
-
-    let sans_weights = [
-        ("IBM Plex Sans 400", "IBMPlexSans-Regular.ttf"),
-        ("IBM Plex Sans 500", "IBMPlexSans-Medium.ttf"),
-        ("IBM Plex Sans 600", "IBMPlexSans-SemiBold.ttf"),
-        ("IBM Plex Sans 700", "IBMPlexSans-Bold.ttf"),
-    ];
-    let mut available_sans_weights = Vec::new();
-    for (name, file) in sans_weights {
-        if register_font(&mut fonts, name, root.join("IBMPlexSans").join(file)) {
-            available_sans_weights.push(name.to_string());
-        }
+    let available_sans_weights = SANS_FONT_FILES
+        .iter()
+        .map(|(name, _)| (*name).to_string())
+        .collect::<Vec<_>>();
+    for (name, bytes) in SANS_FONT_FILES {
+        register_font(&mut fonts, name, bytes);
     }
 
-    let mono_weights = [
-        ("JetBrains Mono 400", "JetBrainsMono-Regular.ttf"),
-        ("JetBrains Mono 500", "JetBrainsMono-Medium.ttf"),
-    ];
-    let mut available_mono_weights = Vec::new();
-    for (name, file) in mono_weights {
-        if register_font(&mut fonts, name, root.join("JetBrainsMono").join(file)) {
-            available_mono_weights.push(name.to_string());
-        }
+    let available_mono_weights = MONO_FONT_FILES
+        .iter()
+        .map(|(name, _)| (*name).to_string())
+        .collect::<Vec<_>>();
+    for (name, bytes) in MONO_FONT_FILES {
+        register_font(&mut fonts, name, bytes);
     }
 
-    let cjk_regular = register_font(
-        &mut fonts,
-        "Noto Sans SC 400",
-        root.join("NotoSansSC/NotoSansSC-Regular.ttf"),
-    );
-    let cjk_medium = register_font(
-        &mut fonts,
-        "Noto Sans SC 500",
-        root.join("NotoSansSC/NotoSansSC-Medium.ttf"),
-    );
+    register_font(&mut fonts, CJK_REGULAR_FONT.0, CJK_REGULAR_FONT.1);
+    register_font(&mut fonts, CJK_MEDIUM_FONT.0, CJK_MEDIUM_FONT.1);
+    let cjk_regular = fonts.font_data.contains_key(CJK_REGULAR_FONT.0);
+    let cjk_medium = fonts.font_data.contains_key(CJK_MEDIUM_FONT.0);
 
     register_weight_families(
         &mut fonts,
@@ -193,23 +212,10 @@ fn prepend_font_family(
     }
 }
 
-fn register_font(fonts: &mut FontDefinitions, name: &str, path: PathBuf) -> bool {
-    match std::fs::read(&path) {
-        Ok(bytes) => {
-            fonts
-                .font_data
-                .insert(name.to_string(), FontData::from_owned(bytes).into());
-            true
-        }
-        Err(error) => {
-            tracing::warn!(
-                path = %path.display(),
-                error = %error,
-                "font missing; using egui default fallback"
-            );
-            false
-        }
-    }
+fn register_font(fonts: &mut FontDefinitions, name: &str, bytes: &'static [u8]) {
+    fonts
+        .font_data
+        .insert(name.to_string(), FontData::from_static(bytes).into());
 }
 
 #[cfg(test)]
