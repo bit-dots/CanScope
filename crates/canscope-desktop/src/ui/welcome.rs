@@ -863,7 +863,10 @@ mod tests {
                     render(ui, &projects, &mut restore, false, None);
                 });
             harness.run();
-            let snapshot = welcome_paint_snapshot(&harness.output().shapes);
+            let shapes = &harness.output().shapes;
+            assert!(text_position(shapes, &format!("{}+N", modifier_key())).is_some());
+            assert!(text_position(shapes, &format!("{}+O", modifier_key())).is_some());
+            let snapshot = welcome_paint_snapshot(shapes);
             let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("tests/snapshots")
                 .join(name);
@@ -1024,6 +1027,11 @@ mod tests {
         fn append_shape(shape: &egui::epaint::Shape, output: &mut String) {
             use egui::epaint::Shape;
 
+            // Footer shortcut labels differ by OS.
+            if shape.visual_bounding_rect().top() >= 740.0 {
+                return;
+            }
+
             match shape {
                 Shape::Noop => {}
                 Shape::Vec(shapes) => {
@@ -1055,6 +1063,10 @@ mod tests {
                         colors
                     ));
                 }
+                // Invisible hit targets vary with the platform and do not affect the painted UI.
+                Shape::Rect(rect)
+                    if rect.fill == egui::Color32::TRANSPARENT
+                        && rect.stroke.color == egui::Color32::TRANSPARENT => {}
                 Shape::Rect(rect) => output.push_str(&format!(
                     "rect {:?}, fill {:?}, texture {:?}, stroke {:?}, radius {:?}\n",
                     rect.rect,
