@@ -1,0 +1,143 @@
+name: Preview packages
+
+on:
+  push:
+    tags:
+      - "v*-preview.*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install Linux desktop build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxkbcommon-dev libwayland-dev libx11-xcb-dev libvulkan-dev pkg-config
+      - run: cargo fmt --check
+      - run: cargo test -p canscope-desktop -p canscope-app-core --locked
+
+  build:
+    needs: test
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            target: aarch64-apple-darwin
+            suffix: macos-aarch64
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            suffix: windows-x86_64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Confirm native macOS architecture
+        if: runner.os == 'macOS'
+        run: |
+          test "$(uname -m)" = "arm64" || {
+            echo "The macOS package must be built on an Apple Silicon runner."
+            exit 1
+          }
+
+      - name: Install NSIS
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          choco install nsis --yes --no-progress
+          $nsisPaths = @("$env:ProgramFiles\NSIS", "${env:ProgramFiles(x86)}\NSIS")
+          $nsisPath = $nsisPaths | Where-Object { Test-Path (Join-Path $_ "makensis.exe") } | Select-Object -First 1
+          if (-not $nsisPath) {
+            throw "NSIS was installed but makensis.exe was not found."
+          }
+          Add-Content -Path $env:GITHUB_PATH -Value $nsisPath
+
+      - name: Set package version
+        shell: bash
+        run: |
+          version="$(cargo pkgid --manifest-path crates/canscope-desktop/Cargo.toml | sed 's/.*@//')"
+          if [[ "$GITHUB_REF_TYPE" == "tag" && "${GITHUB_REF_NAME#v}" != "$version" ]]; then
+            echo "Tag $GITHUB_REF_NAME does not match Cargo version $version."
+            exit 1
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+
+      - name: Install cargo-packager
+        run: cargo install cargo-packager --locked
+
+      - name: Build macOS DMG
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          mkdir -p dist
+          cd crates/canscope-desktop
+          cargo packager --release --target aarch64-apple-darwin --formats app --out-dir ../../dist
+          app="$(find ../../dist -maxdepth 1 -type d -name '*.app' -print -quit)"
+          if [[ -z "$app" ]]; then
+            echo "cargo-packager did not produce an .app bundle in dist/."
+            exit 1
+          fi
+          codesign --force --deep --sign - "$app"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          hdiutil create -volname "CanScope" -srcfolder "$app" -ov -format UDZO \
+            "../../dist/CanScope_${VERSION}_macos-aarch64.dmg"
+
+      - name: Build Windows installer
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          makensis -VERSION
+          mkdir -p dist
+          cd crates/canscope-desktop
+          cargo packager --release --target x86_64-pc-windows-msvc --formats nsis --out-dir ../../dist
+          mapfile -d '' installers < <(find ../../dist -maxdepth 1 -type f -iname '*.exe' -print0)
+          if [[ "${#installers[@]}" -ne 1 ]]; then
+            echo "Expected exactly one NSIS installer in dist/, found ${#installers[@]}."
+            exit 1
+          fi
+          mv "${installers[0]}" "../../dist/CanScope_${VERSION}_windows-x86_64-setup.exe"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: package-${{ matrix.suffix }}
+          path: dist/CanScope_${{ env.VERSION }}_${{ matrix.suffix }}.*
+          if-no-files-found: error
+          retention-days: 30
+
+  checksums:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: package-*
+          path: dist
+          merge-multiple: true
+      - name: Generate and verify checksums
+        shell: bash
+        run: |
+          files=(dist/*.dmg dist/*.exe)
+          if [[ "${#files[@]}" -ne 2 ]]; then
+            echo "Expected one DMG and one Windows installer, found ${#files[@]} package files."
+            exit 1
+          fi
+          cd dist
+          sha256sum *.dmg *.exe > SHA256SUMS
+          sha256sum -c SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: preview-packages
+          path: dist/
+          if-no-files-found: error
+          retention-days: 30
