@@ -1,6 +1,6 @@
 # Third-Party Notices
 
-This notice covers the combined third-party Rust runtime dependencies for the CanScope desktop preview on `aarch64-apple-darwin` and `x86_64-pc-windows-msvc`. The first inventory lists the 208 macOS crates; the second lists 39 Windows-only crates, for 247 crates across both targets. Versions and SPDX license expressions come from Cargo package metadata. First-party workspace crates are covered by the root `GPL-3.0-only` license and are excluded here.
+This notice covers the combined third-party Rust runtime dependencies for the CanScope desktop preview on `aarch64-apple-darwin` and `x86_64-pc-windows-msvc`. The first inventory lists the 209 macOS crates; the second lists 39 Windows-only crates, for 248 crates across both targets. Versions and SPDX license expressions come from Cargo package metadata. First-party workspace crates are covered by the root `GPL-3.0-only` license and are excluded here.
 
 The application uses `egui-lucide` for Lucide icons (https://lucide.dev). The Rust dependency inventory and applicable license texts, including package-specific copyright notices, follow.
 
@@ -14,7 +14,7 @@ The three OFL files are included separately in the packaged application under `l
 
 ## Rust runtime dependency inventory
 
-The `aarch64-apple-darwin` runtime dependency graph contains 208 third-party crates.
+The `aarch64-apple-darwin` runtime dependency graph contains 209 third-party crates.
 
 | Crate | Version | SPDX license expression |
 |---|---:|---|
@@ -212,6 +212,7 @@ The `aarch64-apple-darwin` runtime dependency graph contains 208 third-party cra
 | `vello_common` | 0.2.0 | `Apache-2.0 OR MIT` |
 | `vello_cpu` | 0.2.0 | `Apache-2.0 OR MIT` |
 | `web-time` | 1.1.0 | `MIT OR Apache-2.0` |
+| `webbrowser` | 1.2.8 | `MIT OR Apache-2.0` |
 | `weezl` | 0.1.12 | `MIT OR Apache-2.0` |
 | `wgpu` | 30.0.2 | `MIT OR Apache-2.0` |
 | `wgpu-core` | 30.0.2 | `MIT OR Apache-2.0` |
@@ -275,6 +276,8 @@ the `x86_64-pc-windows-msvc` runtime dependency graph.
 | `windows_x86_64_msvc` | 0.52.6 | `MIT OR Apache-2.0` |
 
 ## License texts and attributions
+
+The `webbrowser 1.2.8` crate is dual-licensed under MIT OR Apache-2.0 and carries the copyright notice Copyright (c) 2015-2022 Amod Malviya. The complete MIT and Apache 2.0 license texts are reproduced below.
 
 ### Boost Software License 1.0 (`BSL-1.0`)
 
