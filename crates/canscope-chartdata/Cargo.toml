@@ -3,6 +3,7 @@ name = "canscope-chartdata"
 version = "0.1.0"
 edition = "2024"
 description = "CAN 曲线数据的列式分块存储与 LOD 查询"
+license = "GPL-3.0-only"
 
 [dependencies]
 serde.workspace = true

@@ -3,6 +3,7 @@ name = "canscope-playback"
 version = "0.1.0"
 edition = "2024"
 description = "CAN 报文回放引擎（播放/暂停/倍速/Seek/步进）"
+license = "GPL-3.0-only"
 
 [dependencies]
 canscope-core.workspace = true
