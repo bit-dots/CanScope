@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-blue" alt="Platform" />
+  <img src="https://img.shields.io/badge/preview-macOS%20%7C%20Windows-blue" alt="Preview platforms" />
   <img src="https://img.shields.io/badge/license-GPL--3.0--only-blue" alt="License: GPL-3.0-only" />
   <img src="https://img.shields.io/badge/Rust-1.85%2B-orange" alt="Rust" />
 </p>
@@ -31,8 +31,9 @@
 
 ## ⚙️ Requirements
 
-The first preview targets macOS on Apple Silicon. Windows, Intel macOS, and Linux
-packages will be listed here only after they have been tested.
+The first preview targets macOS on Apple Silicon and Windows x64. Installers are
+built only by GitHub Actions and will be offered after the CI build and checks
+pass; local installer generation is not part of the release process.
 
 To build from source, install Rust 1.85 or newer. Prebuilt preview packages do not
 require Rust or Node.js.
@@ -96,10 +97,12 @@ cargo test -p canscope-desktop -p canscope-app-core
 ## 📥 Preview installation
 
 Preview packages will be published on
-[GitHub Releases](https://github.com/bit-dots/CanScope/releases). The first
-preview is planned for macOS Apple Silicon. Check the release notes for exact
-platform support, installation steps, and SHA256 checksums. Preview builds are
-not signed or notarized; do not use them with production data.
+[GitHub Releases](https://github.com/bit-dots/CanScope/releases) after CI builds
+and checks pass for macOS Apple Silicon and Windows x64. GitHub Actions builds the
+installers and generates `SHA256SUMS`; no installer is generated locally. The macOS app is
+ad-hoc signed, but has no Apple Developer ID signature or notarization. Windows
+installers are unsigned and may trigger SmartScreen. Do not use preview builds
+with production data.
 
 ## 📄 License
 
