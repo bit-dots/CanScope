@@ -10,8 +10,8 @@
 
 <p align="center">
   <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-blue" alt="Platform" />
-  <img src="https://img.shields.io/badge/license-MIT-green" alt="License" />
-  <img src="https://img.shields.io/badge/Rust-1.83%2B-orange" alt="Rust" />
+  <img src="https://img.shields.io/badge/license-GPL--3.0--only-blue" alt="License: GPL-3.0-only" />
+  <img src="https://img.shields.io/badge/Rust-1.85%2B-orange" alt="Rust" />
 </p>
 
 ---
@@ -31,146 +31,79 @@
 
 ## ⚙️ Requirements
 
-| Platform | Minimum Version |
-|----------|:--:|
-| Windows  | 10 (x64) |
-| macOS    | 13 Ventura+ |
-| Linux    | Ubuntu 22.04+ |
+The first preview targets macOS on Apple Silicon. Windows, Intel macOS, and Linux
+packages will be listed here only after they have been tested.
 
-Prerequisites:
-
-- [Rust](https://www.rust-lang.org/) 1.83+
-- [Node.js](https://nodejs.org/) 18+
-- (Linux only) `sudo apt install libwebkit2gtk-4.1-dev build-essential curl wget libssl-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev`
+To build from source, install Rust 1.85 or newer. Prebuilt preview packages do not
+require Rust or Node.js.
 
 ## 🚀 Quick Start
 
 ```bash
 # Clone the repository
-git clone https://github.com/your-org/CanScope.git
+git clone https://github.com/bit-dots/CanScope.git
 cd CanScope
 
-# Install frontend dependencies
-cd frontend && npm install && cd ..
-
-# Start development mode (Tauri + frontend hot-reload)
-cargo tauri dev
+# Run the native desktop application
+cargo run -p canscope-desktop
 ```
 
 ## 📦 Build
 
 ```bash
-# Build the Rust workspace (7 crates)
-cargo build --release
+# Build the native desktop application
+cargo build -p canscope-desktop --release
 
-# Build the frontend
-cd frontend && npm run build && cd ..
-
-# Run all tests
-cargo test
+# Test the native desktop application and app state
+cargo test -p canscope-desktop -p canscope-app-core
 ```
 
 ## 🧱 Architecture
 
 ```
 ┌──────────────────────────────────────────┐
-│              canscope-app                │
-│        Tauri Desktop App + IPC Commands  │
+│          canscope-desktop                │
+│       egui / eframe / wgpu UI            │
 ├──────────────────────────────────────────┤
-│  canscope-playback   │  canscope-export  │
-│   Playback Engine    │  Format Export    │
+│          canscope-app-core               │
+│       Application state and commands    │
 ├──────────────────────────────────────────┤
-│  canscope-dbc  │  canscope-parser        │
-│  DBC Decoder   │  ASC / CSV Parser       │
-├──────────────────────────────────────────┤
-│            canscope-core                 │
-│    CanFrame / CanFrameStream trait       │
-├──────────────────────────────────────────┤
-│        canscope-adapter (Phase 3)        │
-│   SocketCAN / PCAN Hardware Abstraction  │
+│ canscope-chartdata │ parser / dbc / core │
+│  Signal data/LOD   │ Decode and playback │
 └──────────────────────────────────────────┘
 ```
-
-## 📂 Project Structure
-
-```
-CanScope/
-├── crates/
-│   ├── canscope-core/       # Core types & CanFrameStream trait
-│   ├── canscope-parser/     # ASC / CSV format parsers
-│   ├── canscope-dbc/        # DBC parser & signal decoder engine
-│   ├── canscope-playback/   # Playback engine (play / pause / speed / seek)
-│   ├── canscope-export/     # Format export (ASC / CSV)
-│   ├── canscope-adapter/    # Hardware abstraction layer (Phase 3)
-│   └── canscope-app/        # Tauri application + icon assets
-├── frontend/                # SolidJS + TypeScript frontend
-│   └── src/
-│       └── components/      # Toolbar / FrameTable / StatusBar
-├── docs/design/             # Requirements & design documents
-└── Cargo.toml               # Rust workspace configuration
-```
-
-## 🗺️ Roadmap
-
-### Phase 1 — Offline Playback &amp; Analysis (current)
-
-| Status | Feature |
-|:--:|------|
-| ✅ | ASC file loading (standard / extended / remote / CAN FD frames) |
-| ✅ | DBC database loading & signal decoding |
-| ✅ | Virtual-scrolling frame table (100k+ frames) |
-| ✅ | Real-time decoded signal display |
-| ✅ | Playback engine (play / pause / stop / seek / frame stepping) |
-| 🚧 | CSV file loading |
-| 🚧 | Frame filtering (CAN ID / time range) |
-| 🚧 | DBC signal tree panel |
-| 🚧 | Signal curve plotting |
-| 🚧 | Speed control / timeline scrubbing |
-
-### Phase 2 — Advanced Analysis
-
-- [ ] BLF / TRC file loading
-- [ ] Trace comparison &amp; diff analysis
-- [ ] Statistics panel (bus load / message frequency)
-- [ ] Bookmarks / annotations
-- [ ] Multi-window / multi-panel support
-
-### Phase 3 — Real-time &amp; Extensions
-
-- [ ] SocketCAN / PCAN real-time capture
-- [ ] Real-time recording
-- [ ] Graphic Panel (custom dashboards)
-- [ ] J1939 / CANopen protocol decoding
 
 ## 🛠️ Tech Stack
 
 | Layer | Technology |
 |-------|------------|
-| Desktop Framework | Tauri 2.x |
+| Desktop Framework | egui / eframe |
 | Backend Language | Rust |
-| Frontend Framework | SolidJS + TypeScript |
-| Build Tool | Vite |
+| GPU Rendering | wgpu |
 | Protocol Parsing | nom |
-| Charts | uPlot / ECharts (planned) |
+| Charts | Native wgpu renderer |
 
 ## 🤝 Development
 
 ```bash
-# Rust — build a single crate
-cargo build -p canscope-dbc
+# Run the native desktop app
+cargo run -p canscope-desktop
 
-# Rust — run tests for a single crate
-cargo test -p canscope-dbc
-
-# Frontend — dev mode (standalone, for UI debugging)
-cd frontend && npm run dev
-
-# Frontend — type check
-cd frontend && npx tsc --noEmit
+# Run native app tests
+cargo test -p canscope-desktop -p canscope-app-core
 ```
 
+## 📥 Preview installation
 
+Preview packages will be published on
+[GitHub Releases](https://github.com/bit-dots/CanScope/releases). The first
+preview is planned for macOS Apple Silicon. Check the release notes for exact
+platform support, installation steps, and SHA256 checksums. Preview builds are
+not signed or notarized; do not use them with production data.
 
 ## 📄 License
 
-[MIT](LICENSE)
+[GPL-3.0-only](LICENSE)
+
+Third-party components remain under their respective licenses; see
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

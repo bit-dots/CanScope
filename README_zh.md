@@ -10,8 +10,8 @@
 
 <p align="center">
   <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-blue" alt="Platform" />
-  <img src="https://img.shields.io/badge/license-MIT-green" alt="License" />
-  <img src="https://img.shields.io/badge/Rust-1.83%2B-orange" alt="Rust" />
+  <img src="https://img.shields.io/badge/license-GPL--3.0--only-blue" alt="许可证：GPL-3.0-only" />
+  <img src="https://img.shields.io/badge/Rust-1.85%2B-orange" alt="Rust" />
 </p>
 
 ---
@@ -31,118 +31,74 @@
 
 ## ⚙️ 环境要求
 
-| 平台 | 最低版本 |
-|------|:--:|
-| Windows | 10 (x64) |
-| macOS | 13 Ventura+ |
-| Linux | Ubuntu 22.04+ |
+首个预览版目标为 Apple Silicon Mac。Windows、Intel Mac 和 Linux 产物会在完成验证后再列出。
 
-前置依赖：
-
-- [Rust](https://www.rust-lang.org/) 1.83+
-- [Node.js](https://nodejs.org/) 18+
-- （仅 Linux）`sudo apt install libwebkit2gtk-4.1-dev build-essential curl wget libssl-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev`
+从源码构建需要 Rust 1.85 或更高版本。使用预编译预览版不需要安装 Rust 或 Node.js。
 
 ## 🚀 快速开始
 
 ```bash
 # 克隆仓库
-git clone https://github.com/your-org/CanScope.git
+git clone https://github.com/bit-dots/CanScope.git
 cd CanScope
 
-# 安装前端依赖
-cd frontend && npm install && cd ..
-
-# 启动开发模式（Tauri + 前端热重载）
-cargo tauri dev
+# 运行原生桌面应用
+cargo run -p canscope-desktop
 ```
 
 ## 📦 构建
 
 ```bash
-# 编译 Rust workspace（7 crates）
-cargo build --release
+# 编译原生桌面应用
+cargo build -p canscope-desktop --release
 
-# 构建前端
-cd frontend && npm run build && cd ..
-
-# 运行全部测试
-cargo test
+# 测试桌面应用与应用状态
+cargo test -p canscope-desktop -p canscope-app-core
 ```
 
 ## 🧱 架构
 
 ```
 ┌──────────────────────────────────────────┐
-│              canscope-app                │
-│        Tauri Desktop App + IPC Commands  │
+│          canscope-desktop                │
+│       egui / eframe / wgpu UI            │
 ├──────────────────────────────────────────┤
-│  canscope-playback   │  canscope-export  │
-│   Playback Engine    │  Format Export    │
+│          canscope-app-core               │
+│       应用状态与命令                     │
 ├──────────────────────────────────────────┤
-│  canscope-dbc  │  canscope-parser        │
-│  DBC Decoder   │  ASC / CSV Parser       │
-├──────────────────────────────────────────┤
-│            canscope-core                 │
-│    CanFrame / CanFrameStream trait       │
-├──────────────────────────────────────────┤
-│        canscope-adapter (Phase 3)        │
-│   SocketCAN / PCAN Hardware Abstraction  │
+│ canscope-chartdata │ parser / dbc / core │
+│ 图表数据与 LOD    │ 解析、解码与回放     │
 └──────────────────────────────────────────┘
 ```
-
-## 📂 项目结构
-
-```
-CanScope/
-├── crates/
-│   ├── canscope-core/       # 核心类型与 trait 定义
-│   ├── canscope-parser/     # ASC / CSV 格式解析器
-│   ├── canscope-dbc/        # DBC 解析 + 信号解码引擎
-│   ├── canscope-playback/   # 回放引擎（播放 / 暂停 / 倍速 / Seek）
-│   ├── canscope-export/     # 格式导出（ASC / CSV）
-│   ├── canscope-adapter/    # 硬件接入层（Phase 3）
-│   └── canscope-app/        # Tauri 应用 + 图标资源
-├── frontend/                # SolidJS + TypeScript 前端
-│   └── src/
-│       └── components/      # Toolbar / FrameTable / StatusBar
-├── docs/design/             # 需求与设计文档
-└── Cargo.toml               # Rust workspace 配置
-```
-
-## 🗺️ 项目阶段
-
-当前以 ASC 离线回放与分析为主，CSV 导入及 CAN trace 导出仍待实现。逐项状态、当前限制和后续阶段统一维护在[功能状态表](docs/design/REQUIREMENTS.md#0-开发进度)，本 README 不再复制进度清单。
 
 ## 🛠️ 技术栈
 
 | 层 | 技术 |
 |---|------|
-| 桌面框架 | Tauri 2.x |
+| 桌面框架 | egui / eframe |
 | 后端语言 | Rust |
-| 前端框架 | SolidJS + TypeScript |
-| 构建工具 | Vite |
+| GPU 渲染 | wgpu |
 | 协议解析 | nom |
-| 图表 | uPlot / ECharts（计划） |
+| 图表 | 原生 wgpu 渲染器 |
 
 ## 🤝 开发指南
 
 ```bash
-# Rust — 编译单个 crate
-cargo build -p canscope-dbc
+# 运行原生桌面应用
+cargo run -p canscope-desktop
 
-# Rust — 运行单个 crate 的测试
-cargo test -p canscope-dbc
-
-# 前端 — 开发模式（独立于 Tauri，用于 UI 调试）
-cd frontend && npm run dev
-
-# 前端 — 类型检查
-cd frontend && npx tsc --noEmit
+# 运行原生桌面应用测试
+cargo test -p canscope-desktop -p canscope-app-core
 ```
 
+## 📥 预览版安装
 
+预览版将发布在 [GitHub Releases](https://github.com/bit-dots/CanScope/releases)。
+首个预览版计划支持 Apple Silicon Mac；具体平台、安装步骤和 SHA256 校验和以发布说明为准。
+预览版尚未签名或公证，请勿用于生产数据。
 
 ## 📄 许可证
 
-[MIT](LICENSE)
+[GPL-3.0-only](LICENSE)
+
+第三方组件仍遵循各自的许可证，详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
