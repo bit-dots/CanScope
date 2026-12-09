@@ -152,25 +152,26 @@ identifier = "com.canscope.CanScope"
 description = "CAN bus offline analysis and playback"
 long-description = "CanScope native desktop: ASC playback, frame monitor, DBC decode and signal charts."
 authors = ["CanScope contributors"]
-copyright = "Copyright © 2026 CanScope contributors"
+copyright = "Copyright (c) 2026 CanScope contributors"
 license-file = "../../LICENSE"
 category = "DeveloperTool"
 icons = [
     "../../assets/icons/macos/AppIcon.icns",
-    "../../assets/icons/windows/app.ico",
+    "../../assets/icons/windows-round/app.ico",
     "../../assets/icons/icon.png",
 ]
 resources = [
-    "../../THIRD_PARTY_NOTICES.md",
-    "../../assets/fonts/IBMPlexSans/OFL.txt",
-    "../../assets/fonts/JetBrainsMono/OFL.txt",
-    "../../assets/fonts/NotoSansSC/OFL.txt",
+    { src = "../../LICENSE", target = "LICENSE" },
+    { src = "../../THIRD_PARTY_NOTICES.md", target = "THIRD_PARTY_NOTICES.md" },
+    { src = "../../assets/fonts/IBMPlexSans/OFL.txt", target = "licenses/IBMPlexSans-OFL.txt" },
+    { src = "../../assets/fonts/JetBrainsMono/OFL.txt", target = "licenses/JetBrainsMono-OFL.txt" },
+    { src = "../../assets/fonts/NotoSansSC/OFL.txt", target = "licenses/NotoSansSC-OFL.txt" },
 ]
 ```
 
 - `identifier` 必须与现有配置目录一致：`com.canscope.CanScope`（`config.rs` 使用 `ProjectDirs::from("com", "canscope", "CanScope")`）。
 - 同时建议在 `crates/canscope-desktop/Cargo.toml`（或根 `Cargo.toml` 的 `[workspace.package]`）补充标准 Cargo 元数据：`license`、`repository = "https://github.com/bit-dots/CanScope"`。
-- 注意仓库内同时有 `assets/icons/windows/app.ico` 与 `assets/icons/windows-round/app.ico`（N5 设计文档使用的是 `windows-round/app.ico`），打包前统一确认使用哪一个。
+- Windows 打包图标使用 `assets/icons/windows-round/app.ico`，与原生窗口当前使用的图标资源保持一致。
 - 字体已内嵌，`resources` 只放声明与 OFL，用于满足许可随包分发。
 - 不同 `cargo-packager` 版本的 key 名和 workspace 二进制路径解析略有差异，以 `cargo packager --help` 为准；首次打包后检查产物中的 `Info.plist`、资源路径与安装器元数据。
 
