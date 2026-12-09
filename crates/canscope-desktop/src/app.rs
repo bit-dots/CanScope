@@ -1,6 +1,6 @@
 use canscope_app_core::{
     AppState, ChartSignalJson, ChartWindowState, Command, DbcCommand, Event, FilterConfigJson,
-    PanelKind, PanelLayoutJson, PlaybackCommand, ProjectConfig, RecentProjectEntry,
+    PanelId, PanelKind, PanelLayoutJson, PlaybackCommand, ProjectConfig, RecentProjectEntry,
     UI_LAYOUT_VERSION, UiLayout, UiLayoutJson,
 };
 use canscope_chartdata::SeriesKey;
@@ -64,6 +64,7 @@ pub struct CanScopeApp {
     target_format: TextureFormat,
     bench: Option<BenchRun>,
     startup_traces: VecDeque<PathBuf>,
+    detached_frame_monitor: Option<PanelId>,
     frame_table_state: FrameTableState,
     playback_panel_state: PlaybackPanelState,
     resource_panel_state: ResourcePanelState,
@@ -308,6 +309,7 @@ impl CanScopeApp {
             target_format,
             bench,
             startup_traces,
+            detached_frame_monitor: None,
             frame_table_state: FrameTableState::default(),
             playback_panel_state: PlaybackPanelState::default(),
             resource_panel_state: ResourcePanelState::default(),
@@ -376,6 +378,9 @@ impl App for CanScopeApp {
             return;
         }
         let frame_started = Instant::now();
+        if self.screen != Screen::Workspace {
+            self.close_detached_frame_monitor(&root.ctx());
+        }
         if self.screen == Screen::Workspace {
             if self.system_memory_updated_at.elapsed() >= Duration::from_secs(5) {
                 let (available, error) = sample_available_system_memory();
@@ -431,14 +436,17 @@ impl App for CanScopeApp {
         if close_approved && close_requested {
             self.allow_dirty_close = false;
         }
-        if handle_close_request(
+        let close_cancelled = handle_close_request(
             &root.ctx(),
             close_requested,
             self.state.session.project.dirty,
             close_approved,
             || persist_ui_layout(&self.state),
-        ) {
+        );
+        if close_cancelled {
             self.pending_project_switch = Some(PendingProjectSwitch::Close);
+        } else if close_requested {
+            self.close_detached_frame_monitor(&root.ctx());
         }
         if self.state.session.project.dirty
             && self.state.session.project.config != *self.session.project_config()
@@ -517,6 +525,7 @@ impl App for CanScopeApp {
             events.extend(ui::workspace::render(
                 root,
                 &mut self.state,
+                &mut self.detached_frame_monitor,
                 &mut self.chart_client,
                 &self.session,
                 &mut self.frame_table_state,
@@ -924,10 +933,21 @@ impl CanScopeApp {
                 self.pending_project_switch = Some(PendingProjectSwitch::StopAndCloseProject);
             }
             Some(PendingProjectSwitch::Close) => {
+                let ctx = self.egui_ctx.clone();
+                self.close_detached_frame_monitor(&ctx);
                 self.egui_ctx
                     .send_viewport_cmd(egui::ViewportCommand::Close);
             }
             None => {}
+        }
+    }
+
+    fn close_detached_frame_monitor(&mut self, ctx: &egui::Context) {
+        if let Some(panel_id) = self.detached_frame_monitor.take() {
+            ctx.send_viewport_cmd_to(
+                crate::workspace::frame_monitor_viewport_id(panel_id),
+                egui::ViewportCommand::Close,
+            );
         }
     }
 
