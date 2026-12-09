@@ -12,6 +12,13 @@ const RIBBON_HEIGHT: f32 = 121.0;
 const TAB_HEIGHT: f32 = 34.0;
 const CONTENT_HEIGHT: f32 = RIBBON_HEIGHT - TAB_HEIGHT;
 const GROUP_BUTTON_SIZE: Vec2 = Vec2::new(72.0, 52.0);
+const ABOUT_ICON_BYTES: &[u8] = include_bytes!("../../../../assets/icons/icon.png");
+const PROJECT_URL: &str = "https://github.com/bit-dots/CanScope";
+const ISSUES_URL: &str = "https://github.com/bit-dots/CanScope/issues";
+const LICENSE_URL: &str = "https://github.com/bit-dots/CanScope/blob/main/LICENSE";
+const THIRD_PARTY_NOTICES_URL: &str =
+    "https://github.com/bit-dots/CanScope/blob/main/THIRD_PARTY_NOTICES.md";
+const ABOUT_VERSION_LABEL: &str = concat!("版本 ", env!("CARGO_PKG_VERSION"));
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum RibbonTab {
@@ -62,6 +69,7 @@ impl RibbonTab {
 pub struct RibbonState {
     active_tab: RibbonTab,
     pub backstage: super::backstage::BackstageState,
+    about_open: bool,
 }
 
 pub fn render_with_state(
@@ -80,7 +88,7 @@ pub fn render_with_state(
             ui.painter()
                 .rect_filled(ui.max_rect(), 0.0, palette.bg_secondary);
 
-            let content_tab = if project_loaded {
+            let content_tab = if project_loaded || ribbon_state.active_tab == RibbonTab::Help {
                 ribbon_state.active_tab
             } else {
                 RibbonTab::File
@@ -90,7 +98,7 @@ pub fn render_with_state(
                 Layout::left_to_right(Align::Center),
                 |ui| {
                     for tab in RibbonTab::ALL {
-                        if !project_loaded && tab != RibbonTab::File {
+                        if !project_loaded && !matches!(tab, RibbonTab::File | RibbonTab::Help) {
                             continue;
                         }
                         render_tab(ui, tab, ribbon_state, project_loaded);
@@ -123,6 +131,7 @@ pub fn render_with_state(
                                     project_loaded,
                                     resource_panel_state,
                                     &mut events,
+                                    &mut ribbon_state.about_open,
                                 );
                             });
                         });
@@ -135,6 +144,7 @@ pub fn render_with_state(
                 Stroke::new(1.0, palette.border),
             );
         });
+    render_about_dialog(root.ctx(), &mut ribbon_state.about_open);
     events
 }
 
@@ -220,6 +230,7 @@ fn render_tab_content(
     project_loaded: bool,
     resource_panel_state: &mut ResourcePanelState,
     events: &mut Vec<Event>,
+    about_open: &mut bool,
 ) {
     let palette = crate::theme::palette(ui.ctx());
     match tab {
@@ -346,12 +357,26 @@ fn render_tab_content(
                 }
             });
         }
+        RibbonTab::Help => {
+            group(ui, "信息", |ui| {
+                if ribbon_button(
+                    ui,
+                    Lucide::Info,
+                    "关于",
+                    true,
+                    "查看 CanScope 的版本、项目与许可证信息",
+                )
+                .clicked()
+                {
+                    *about_open = true;
+                }
+            });
+        }
         RibbonTab::Calibration
         | RibbonTab::Diagnosis
         | RibbonTab::Simulation
         | RibbonTab::Acquisition
-        | RibbonTab::Tools
-        | RibbonTab::Help => {
+        | RibbonTab::Tools => {
             let text = format!("{}功能开发中", tab.label());
             ui.with_layout(
                 Layout::top_down_justified(Align::Center).with_main_align(egui::Align::Center),
@@ -365,6 +390,78 @@ fn render_tab_content(
                 },
             );
         }
+    }
+}
+
+fn render_about_dialog(ctx: &egui::Context, open: &mut bool) {
+    if !*open {
+        return;
+    }
+
+    let palette = crate::theme::palette(ctx);
+    let width = (ctx.content_rect().width() * 0.9).min(480.0);
+    let response = egui::Modal::new(egui::Id::unique(egui::IdSalt::new("about-canscope-modal")))
+        .backdrop_color(palette.overlay_bg)
+        .frame(
+            egui::Frame::new()
+                .fill(palette.bg_secondary)
+                .stroke(Stroke::new(1.0, palette.border))
+                .corner_radius(CornerRadius::same(8))
+                .inner_margin(egui::Margin::same(24)),
+        )
+        .show(ctx, |ui| {
+            ui.set_min_width(width);
+            ui.set_max_width(width);
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::Image::from_bytes("bytes://canscope-about-icon.png", ABOUT_ICON_BYTES)
+                        .fit_to_exact_size(Vec2::splat(64.0)),
+                );
+                ui.vertical(|ui| {
+                    ui.label(
+                        RichText::new("CanScope")
+                            .font(theme::sans_font(24.0, 600))
+                            .color(palette.text_primary),
+                    );
+                    ui.label(
+                        RichText::new(ABOUT_VERSION_LABEL)
+                            .font(theme::mono_font(12.0, 400))
+                            .color(palette.text_secondary),
+                    );
+                    ui.label("离线 CAN 日志解析、回放与 DBC 信号分析工具");
+                });
+            });
+
+            ui.add_space(16.0);
+            ui.separator();
+            ui.label(
+                RichText::new("项目")
+                    .font(theme::sans_font(12.0, 600))
+                    .color(palette.text_secondary),
+            );
+            ui.horizontal_wrapped(|ui| {
+                ui.hyperlink_to("GitHub 项目主页", PROJECT_URL);
+                ui.hyperlink_to("问题反馈", ISSUES_URL);
+            });
+            ui.add_space(8.0);
+            ui.label(
+                RichText::new("许可证")
+                    .font(theme::sans_font(12.0, 600))
+                    .color(palette.text_secondary),
+            );
+            ui.horizontal_wrapped(|ui| {
+                ui.hyperlink_to("GPL-3.0-only", LICENSE_URL);
+                ui.hyperlink_to("第三方声明", THIRD_PARTY_NOTICES_URL);
+            });
+            ui.add_space(20.0);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if components::button(ui, "关闭", components::ButtonVariant::Default).clicked() {
+                    *open = false;
+                }
+            });
+        });
+    if response.should_close() {
+        *open = false;
     }
 }
 
@@ -593,15 +690,26 @@ mod tests {
     }
 
     #[test]
-    fn no_project_ribbon_only_shows_file_tab() {
+    fn no_project_ribbon_keeps_help_and_about_available() {
         let mut state = AppState::default();
         let mut ribbon = RibbonState::default();
         let mut resource_panel = ResourcePanelState::default();
-        let harness = Harness::builder().allow_missing_glyphs().build_ui(|ui| {
+        let mut harness = Harness::builder().allow_missing_glyphs().build_ui(|ui| {
             render_with_state(ui, &mut state, &mut ribbon, &mut resource_panel, false);
         });
 
         assert!(harness.query_by_label("文件").is_some());
+        assert!(harness.query_by_label("帮助").is_some());
         assert!(harness.query_by_label("分析").is_none());
+
+        harness.get_by_label("帮助").click();
+        harness.run();
+        harness.get_by_label("关于").click();
+        harness.run();
+
+        assert!(harness.query_by_label("CanScope").is_some());
+        assert!(harness.query_by_label(ABOUT_VERSION_LABEL).is_some());
+        assert!(harness.query_by_label("GPL-3.0-only").is_some());
+        assert!(harness.query_by_label("第三方声明").is_some());
     }
 }
