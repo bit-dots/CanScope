@@ -6,6 +6,7 @@ pub struct PanelId(pub u64);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PanelKind {
     Chart,
+    /// 产品概念中的 Trace 窗口，即报文监控面板。
     FrameMonitor,
     Playback,
     Resource,
