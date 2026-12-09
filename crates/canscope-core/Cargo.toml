@@ -3,6 +3,7 @@ name = "canscope-core"
 version = "0.1.0"
 edition = "2024"
 description = "CanScope 核心类型与抽象接口"
+license = "GPL-3.0-only"
 
 [dependencies]
 serde.workspace = true

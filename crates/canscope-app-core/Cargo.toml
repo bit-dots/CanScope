@@ -3,6 +3,7 @@ name = "canscope-app-core"
 version = "0.1.0"
 edition = "2024"
 description = "CanScope application state and commands"
+license = "GPL-3.0-only"
 
 [dependencies]
 canscope-chartdata.workspace = true
