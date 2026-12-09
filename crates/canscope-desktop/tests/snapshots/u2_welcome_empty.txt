@@ -2,7 +2,6 @@ rect [[8.0 8.0] - [1272.0 792.0]], fill #1B_1B_1B_FF, texture Managed(0), stroke
 rect [[8.0 8.0] - [1272.0 792.0]], fill #18_1A_1B_FF, texture Managed(0), stroke #00_00_00_00, radius CornerRadius { nw: 0, ne: 0, sw: 0, se: 0 }
 rect [[56.0 29.5] - [81.0 54.5]], fill #FF_FF_FF_FF, texture Managed(8), stroke #00_00_00_00, radius CornerRadius { nw: 0, ne: 0, sw: 0, se: 0 }
 text "CanScope" at [91.0 33.0], size [96.0 18.0], colors [#E2_E5_E3_FF]
-rect [[1191.0 28.0] - [1224.0 56.0]], fill #00_00_00_00, texture Managed(0), stroke #00_00_00_00, radius CornerRadius { nw: 4, ne: 4, sw: 4, se: 4 }
 rect [[1199.0 34.0] - [1216.0 51.0]], fill #FF_FF_FF_FF, texture Managed(2), stroke #00_00_00_00, radius CornerRadius { nw: 0, ne: 0, sw: 0, se: 0 }
 text "CAN 总线回放与分析" at [210.0 293.5], size [88.0 14.0], colors [#A1_A8_A5_FF]
 text "启动" at [210.0 325.5], size [44.0 38.0], colors [#E2_E5_E3_FF]
@@ -19,14 +18,5 @@ text "快速回到最近使用的工作" at [664.0 364.0], size [88.0 14.0], col
 rect [[664.0 394.0] - [1160.0 478.0]], fill #12_13_14_8C, texture Managed(0), stroke #39_3E_3F_FF, radius CornerRadius { nw: 6, ne: 6, sw: 6, se: 6 }
 rect [[679.0 426.0] - [699.0 446.0]], fill #FF_FF_FF_FF, texture Managed(7), stroke #00_00_00_00, radius CornerRadius { nw: 0, ne: 0, sw: 0, se: 0 }
 text "最近打开的工程会显示在这里" at [711.0 429.0], size [104.0 14.0], colors [#A1_A8_A5_FF]
-rect [[601.8 704.0] - [678.2 724.0]], fill #00_00_00_00, texture Managed(0), stroke #00_00_00_00, radius CornerRadius { nw: 0, ne: 0, sw: 0, se: 0 }
 text "启动时恢复上次工程" at [619.8 706.5], size [58.5 15.0], colors [#D7_D7_D7_FF]
 rect [[601.8 707.0] - [615.8 721.0]], fill #3C_3C_3C_FF, texture Managed(0), stroke #00_00_00_00, radius CornerRadius { nw: 4, ne: 4, sw: 4, se: 4 }
-line [[8.0 744.0], [1272.0 744.0]], stroke #25_28_29_A6/1
-text "快捷键" at [56.0 761.5], size [24.0 13.0], colors [#A1_A8_A5_FF]
-text "新建工程" at [98.0 761.5], size [32.0 13.0], colors [#A1_A8_A5_FF]
-rect [[134.0 758.0] - [169.0 778.0]], fill #28_2C_2D_FF, texture Managed(0), stroke #39_3E_3F_FF, radius CornerRadius { nw: 3, ne: 3, sw: 3, se: 3 }
-text "⌘+N" at [141.0 762.0], size [21.0 12.0], colors [#A1_A8_A5_FF]
-text "打开工程" at [187.0 761.5], size [32.0 13.0], colors [#A1_A8_A5_FF]
-rect [[223.0 758.0] - [258.0 778.0]], fill #28_2C_2D_FF, texture Managed(0), stroke #39_3E_3F_FF, radius CornerRadius { nw: 3, ne: 3, sw: 3, se: 3 }
-text "⌘+O" at [230.0 762.0], size [21.0 12.0], colors [#A1_A8_A5_FF]
