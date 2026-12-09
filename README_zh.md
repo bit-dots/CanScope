@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-blue" alt="Platform" />
+  <img src="https://img.shields.io/badge/preview-macOS%20%7C%20Windows-blue" alt="预览版平台" />
   <img src="https://img.shields.io/badge/license-GPL--3.0--only-blue" alt="许可证：GPL-3.0-only" />
   <img src="https://img.shields.io/badge/Rust-1.85%2B-orange" alt="Rust" />
 </p>
@@ -31,7 +31,7 @@
 
 ## ⚙️ 环境要求
 
-首个预览版目标为 Apple Silicon Mac。Windows、Intel Mac 和 Linux 产物会在完成验证后再列出。
+首个预览版目标为 Apple Silicon Mac 和 Windows x64。安装包仅由 GitHub Actions 构建，并在 CI 构建与检查通过后提供；发布流程不在本机生成安装包。
 
 从源码构建需要 Rust 1.85 或更高版本。使用预编译预览版不需要安装 Rust 或 Node.js。
 
@@ -94,8 +94,7 @@ cargo test -p canscope-desktop -p canscope-app-core
 ## 📥 预览版安装
 
 预览版将发布在 [GitHub Releases](https://github.com/bit-dots/CanScope/releases)。
-首个预览版计划支持 Apple Silicon Mac；具体平台、安装步骤和 SHA256 校验和以发布说明为准。
-预览版尚未签名或公证，请勿用于生产数据。
+首个预览版目标为 Apple Silicon Mac 和 Windows x64，CI 构建与检查通过后再发布。安装包和 `SHA256SUMS` 均由 GitHub Actions 生成，本机不生成安装包。macOS 应用仅使用 ad-hoc 签名，没有 Apple Developer ID 签名或公证；Windows 安装包未签名，可能触发 SmartScreen。请勿用于生产数据。
 
 ## 📄 许可证
 

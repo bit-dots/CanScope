@@ -1,6 +1,6 @@
 # Third-Party Notices
 
-This notice covers third-party Rust runtime dependencies resolved for the CanScope desktop preview on `aarch64-apple-darwin`. It was generated from `Cargo.lock` with `cargo-about 0.9.3`, then filtered to normal runtime dependencies using `cargo tree`; first-party workspace crates are covered by the root `GPL-3.0-only` license and are excluded here.
+This notice covers the combined third-party Rust runtime dependencies for the CanScope desktop preview on `aarch64-apple-darwin` and `x86_64-pc-windows-msvc`. The first inventory lists the 208 macOS crates; the second lists 39 Windows-only crates, for 247 crates across both targets. Versions and SPDX license expressions come from Cargo package metadata. First-party workspace crates are covered by the root `GPL-3.0-only` license and are excluded here.
 
 The application uses `egui-lucide` for Lucide icons (https://lucide.dev). The Rust dependency inventory and applicable license texts, including package-specific copyright notices, follow.
 
@@ -10,11 +10,11 @@ The application uses `egui-lucide` for Lucide icons (https://lucide.dev). The Ru
 - JetBrains Mono: SIL Open Font License 1.1 (`assets/fonts/JetBrainsMono/OFL.txt`).
 - Noto Sans SC: SIL Open Font License 1.1 (`assets/fonts/NotoSansSC/OFL.txt`).
 
-The three OFL files are included separately in the application bundle under `Contents/Resources/licenses/`.
+The three OFL files are included separately in the packaged application under `licenses/`.
 
 ## Rust runtime dependency inventory
 
-The target runtime dependency graph contains 208 third-party crates. Versions and SPDX license expressions come from Cargo package metadata.
+The `aarch64-apple-darwin` runtime dependency graph contains 208 third-party crates.
 
 | Crate | Version | SPDX license expression |
 |---|---:|---|
@@ -227,7 +227,89 @@ The target runtime dependency graph contains 208 third-party crates. Versions an
 | `zune-core` | 0.5.4 | `MIT OR Apache-2.0 OR Zlib` |
 | `zune-jpeg` | 0.5.15 | `MIT OR Apache-2.0 OR Zlib` |
 
+### Windows x64-only runtime dependencies
+
+These 39 crates are additional to the macOS inventory above and are present in
+the `x86_64-pc-windows-msvc` runtime dependency graph.
+
+| Crate | Version | SPDX license expression |
+|---|---:|---|
+| `accesskit_windows` | 0.35.2 | `MIT OR Apache-2.0` |
+| `allocator-api2` | 0.2.22 | `MIT OR Apache-2.0` |
+| `ash` | 0.38.0+1.3.281 | `MIT OR Apache-2.0` |
+| `clipboard-win` | 5.4.3 | `BSL-1.0` |
+| `core_detect` | 1.0.0 | `MIT OR Apache-2.0` |
+| `error-code` | 3.4.0 | `BSL-1.0` |
+| `glow` | 0.17.0 | `MIT OR Apache-2.0 OR Zlib` |
+| `glutin_wgl_sys` | 0.6.1 | `Apache-2.0` |
+| `gpu-allocator` | 0.28.0 | `MIT OR Apache-2.0` |
+| `hashbrown` | 0.16.1 | `MIT OR Apache-2.0` |
+| `khronos-egl` | 6.0.0 | `MIT OR Apache-2.0` |
+| `ntapi` | 0.4.3 | `Apache-2.0 OR MIT` |
+| `ordered-float` | 5.5.1 | `MIT` |
+| `presser` | 0.3.1 | `MIT OR Apache-2.0` |
+| `range-alloc` | 0.1.5 | `MIT OR Apache-2.0` |
+| `renderdoc-sys` | 1.1.0 | `MIT OR Apache-2.0` |
+| `spirv` | 0.4.0+sdk-1.4.341.0 | `Apache-2.0` |
+| `wgpu-core-deps-windows-linux-android` | 30.0.2 | `MIT OR Apache-2.0` |
+| `winapi` | 0.3.9 | `MIT OR Apache-2.0` |
+| `windows` | 0.57.0 | `MIT OR Apache-2.0` |
+| `windows` | 0.62.2 | `MIT OR Apache-2.0` |
+| `windows-collections` | 0.3.2 | `MIT OR Apache-2.0` |
+| `windows-core` | 0.57.0 | `MIT OR Apache-2.0` |
+| `windows-core` | 0.62.2 | `MIT OR Apache-2.0` |
+| `windows-future` | 0.3.2 | `MIT OR Apache-2.0` |
+| `windows-implement` | 0.57.0 | `MIT OR Apache-2.0` |
+| `windows-implement` | 0.60.2 | `MIT OR Apache-2.0` |
+| `windows-interface` | 0.57.0 | `MIT OR Apache-2.0` |
+| `windows-interface` | 0.59.3 | `MIT OR Apache-2.0` |
+| `windows-link` | 0.2.1 | `MIT OR Apache-2.0` |
+| `windows-numerics` | 0.3.1 | `MIT OR Apache-2.0` |
+| `windows-result` | 0.1.2 | `MIT OR Apache-2.0` |
+| `windows-result` | 0.4.1 | `MIT OR Apache-2.0` |
+| `windows-strings` | 0.5.1 | `MIT OR Apache-2.0` |
+| `windows-sys` | 0.52.0 | `MIT OR Apache-2.0` |
+| `windows-sys` | 0.61.2 | `MIT OR Apache-2.0` |
+| `windows-targets` | 0.52.6 | `MIT OR Apache-2.0` |
+| `windows-threading` | 0.2.1 | `MIT OR Apache-2.0` |
+| `windows_x86_64_msvc` | 0.52.6 | `MIT OR Apache-2.0` |
+
 ## License texts and attributions
+
+### Boost Software License 1.0 (`BSL-1.0`)
+
+Used by:
+
+- `clipboard-win 5.4.3`
+- `error-code 3.4.0`
+
+License text:
+
+```text
+Boost Software License - Version 1.0 - August 17th, 2003
+
+Permission is hereby granted, free of charge, to any person or organization
+obtaining a copy of the software and accompanying documentation covered by
+this license (the "Software") to use, reproduce, display, distribute,
+execute, and transmit the Software, and to prepare derivative works of the
+Software, and to permit third-parties to whom the Software is furnished to
+do so, all subject to the following:
+
+The copyright notices in the Software and this entire statement, including
+the above license grant, this restriction and the following disclaimer,
+must be included in all copies of the Software, in whole or in part, and
+all derivative works of the Software, unless such copies or derivative
+works are solely in the form of machine-executable object code generated
+by a source language processor.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE, TITLE AND NON-INFRINGEMENT. IN NO EVENT
+SHALL THE COPYRIGHT HOLDERS OR ANYONE DISTRIBUTING THE SOFTWARE BE LIABLE
+FOR ANY DAMAGES OR OTHER LIABILITY, WHETHER IN CONTRACT, TORT OR OTHERWISE,
+ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+```
 
 ### Apache License 2.0 (`Apache-2.0`) — attribution 1 of 20
 
