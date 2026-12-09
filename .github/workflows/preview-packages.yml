@@ -67,13 +67,22 @@ jobs:
         id: package-version
         shell: bash
         run: |
-          version="$(cargo pkgid --manifest-path crates/canscope-desktop/Cargo.toml | sed 's/.*@//')"
+          version="$(cargo pkgid --manifest-path crates/canscope-desktop/Cargo.toml | sed -E 's/.*[@#]//')"
           if [[ "$GITHUB_REF_TYPE" == "tag" && "${GITHUB_REF_NAME#v}" != "$version" ]]; then
             echo "Tag $GITHUB_REF_NAME does not match Cargo version $version."
             exit 1
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "VERSION=$version" >> "$GITHUB_ENV"
+
+      - name: Build desktop executable
+        run: |
+          cargo build \
+            --manifest-path crates/canscope-desktop/Cargo.toml \
+            --package canscope-desktop \
+            --release \
+            --locked \
+            --target ${{ matrix.target }}
 
       - name: Install cargo-packager
         run: cargo install cargo-packager --locked
