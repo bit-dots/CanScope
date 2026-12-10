@@ -587,6 +587,77 @@ pub fn dialog(
     }
 }
 
+pub fn render_trace_loading_overlay(ctx: &egui::Context, visible: bool) {
+    let palette = crate::theme::palette(ctx);
+    let frame = egui::Frame::new()
+        .fill(if visible {
+            palette.bg_secondary
+        } else {
+            egui::Color32::TRANSPARENT
+        })
+        .stroke(if visible {
+            egui::Stroke::new(1.0, palette.border)
+        } else {
+            egui::Stroke::NONE
+        })
+        .corner_radius(egui::CornerRadius::same(8))
+        .inner_margin(egui::Margin::symmetric(28, 24));
+
+    egui::Modal::new(egui::Id::unique(egui::IdSalt::new(
+        "trace-file-loading-modal",
+    )))
+    .backdrop_color(if visible {
+        palette.overlay_bg
+    } else {
+        egui::Color32::TRANSPARENT
+    })
+    .frame(frame)
+    .show(ctx, |ui| {
+        if !visible {
+            return;
+        }
+        let size = egui::vec2(340.0, 112.0);
+        ui.set_min_size(size);
+        ui.set_max_size(size);
+        ui.vertical_centered(|ui| {
+            ui.add_space(12.0);
+            ui.label(
+                egui::RichText::new("正在加载…")
+                    .font(crate::theme::cjk_font(14.0, 500))
+                    .color(palette.text_primary),
+            );
+            ui.add_space(22.0);
+            indeterminate_progress_bar(ui, 280.0);
+            ui.add_space(8.0);
+        });
+    });
+}
+
+fn indeterminate_progress_bar(ui: &mut Ui, width: f32) {
+    let height = 4.0;
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
+    let palette = crate::theme::palette(ui.ctx());
+    let painter = ui.painter();
+    painter.rect_filled(rect, height / 2.0, palette.bg_tertiary);
+
+    let segment_width = width * 0.28;
+    let cycle_width = width + segment_width;
+    let cycle_duration = 1.15;
+    let phase = (ui.ctx().input(|input| input.time) / cycle_duration).fract() as f32;
+    for offset in [0.0, 0.5] {
+        let segment_phase = (phase + offset).fract();
+        let x = rect.left() - segment_width + cycle_width * segment_phase;
+        let segment =
+            egui::Rect::from_min_size(egui::pos2(x, rect.top()), egui::vec2(segment_width, height))
+                .intersect(rect);
+        if segment.is_positive() {
+            painter.rect_filled(segment, height / 2.0, palette.accent);
+        }
+    }
+    ui.ctx()
+        .request_repaint_after(std::time::Duration::from_millis(33));
+}
+
 #[derive(Clone)]
 #[allow(dead_code)]
 pub struct ContextMenuItem {
@@ -834,6 +905,36 @@ mod tests {
         harness.run();
         drop(harness);
         assert!(clicked);
+    }
+
+    #[test]
+    fn trace_loading_modal_blocks_input_before_becoming_visible() {
+        let clicked = std::cell::Cell::new(false);
+        let mut harness = Harness::builder()
+            .allow_missing_glyphs()
+            .with_accessibility_check(false)
+            .build_ui(|ui| {
+                render_trace_loading_overlay(&ui.ctx().clone(), false);
+                if ui.button("Background action").clicked() {
+                    clicked.set(true);
+                }
+            });
+
+        harness.get_by_label("Background action").click();
+        harness.run();
+
+        assert!(!clicked.get());
+    }
+
+    #[test]
+    fn trace_loading_overlay_renders_loading_message() {
+        let mut harness = Harness::builder()
+            .allow_missing_glyphs()
+            .with_accessibility_check(false)
+            .build_ui(|ui| render_trace_loading_overlay(&ui.ctx().clone(), true));
+
+        let _ = harness.get_by_label("正在加载…");
+        harness.run();
     }
 
     #[test]
