@@ -38,6 +38,9 @@ jobs:
           - os: windows-latest
             target: x86_64-pc-windows-msvc
             suffix: windows-x86_64
+          - os: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            suffix: windows-aarch64
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v5
@@ -60,15 +63,26 @@ jobs:
             exit 1
           }
 
+      - name: Confirm native Windows ARM64 architecture
+        if: matrix.target == 'aarch64-pc-windows-msvc'
+        shell: pwsh
+        run: |
+          if ([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString() -ne "Arm64") {
+            throw "The Windows ARM64 package must be built on an ARM64 runner."
+          }
+
       - name: Install NSIS
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          choco install nsis --yes --no-progress
           $nsisPaths = @("$env:ProgramFiles\NSIS", "${env:ProgramFiles(x86)}\NSIS")
           $nsisPath = $nsisPaths | Where-Object { Test-Path (Join-Path $_ "makensis.exe") } | Select-Object -First 1
           if (-not $nsisPath) {
-            throw "NSIS was installed but makensis.exe was not found."
+            choco install nsis --yes --no-progress
+            $nsisPath = $nsisPaths | Where-Object { Test-Path (Join-Path $_ "makensis.exe") } | Select-Object -First 1
+          }
+          if (-not $nsisPath) {
+            throw "NSIS is unavailable or makensis.exe was not found after installation."
           }
           Add-Content -Path $env:GITHUB_PATH -Value $nsisPath
 
@@ -139,13 +153,13 @@ jobs:
           makensis -VERSION
           mkdir -p dist
           cd crates/canscope-desktop
-          cargo packager --release --target x86_64-pc-windows-msvc --formats nsis --out-dir ../../dist
+          cargo packager --release --target ${{ matrix.target }} --formats nsis --out-dir ../../dist
           mapfile -d '' installers < <(find ../../dist -maxdepth 1 -type f -iname '*.exe' -print0)
           if [[ "${#installers[@]}" -ne 1 ]]; then
             echo "Expected exactly one NSIS installer in dist/, found ${#installers[@]}."
             exit 1
           fi
-          mv "${installers[0]}" "../../dist/CanScope_${VERSION}_windows-x86_64-setup.exe"
+          mv "${installers[0]}" "../../dist/CanScope_${VERSION}_${{ matrix.suffix }}-setup.exe"
 
       - name: Build Linux packages
         if: runner.os == 'Linux'
@@ -184,8 +198,8 @@ jobs:
         shell: bash
         run: |
           files=(dist/*.dmg dist/*.exe dist/*.deb dist/*.AppImage)
-          if [[ "${#files[@]}" -ne 4 ]]; then
-            echo "Expected one DMG, one Windows installer, one DEB, and one AppImage; found ${#files[@]} package files."
+          if [[ "${#files[@]}" -ne 5 ]]; then
+            echo "Expected one DMG, two Windows installers, one DEB, and one AppImage; found ${#files[@]} package files."
             exit 1
           fi
           cd dist
