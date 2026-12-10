@@ -53,7 +53,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libxkbcommon-dev libwayland-dev libx11-xcb-dev libvulkan-dev libfuse2 pkg-config
+          sudo apt-get install -y libxkbcommon-dev libwayland-dev libx11-xcb-dev libvulkan-dev pkg-config
 
       - name: Confirm native macOS architecture
         if: runner.os == 'macOS'
@@ -110,6 +110,10 @@ jobs:
 
       - name: Install cargo-packager
         run: cargo install cargo-packager --locked
+
+      - name: Install cargo-generate-rpm
+        if: runner.os == 'Linux'
+        run: cargo install cargo-generate-rpm --version 0.21.1 --locked
 
       - name: Install create-dmg
         if: runner.os == 'macOS'
@@ -168,15 +172,21 @@ jobs:
           mkdir -p dist
           cd crates/canscope-desktop
           cargo packager --release --target x86_64-unknown-linux-gnu --formats deb --out-dir ../../dist
-          cargo packager --release --target x86_64-unknown-linux-gnu --formats appimage --out-dir ../../dist
-          mapfile -d '' deb_packages < <(find ../../dist -maxdepth 1 -type f -iname '*.deb' -print0)
-          mapfile -d '' appimages < <(find ../../dist -maxdepth 1 -type f -iname '*.appimage' -print0)
-          if [[ "${#deb_packages[@]}" -ne 1 || "${#appimages[@]}" -ne 1 ]]; then
-            echo "Expected exactly one DEB and one AppImage package; found ${#deb_packages[@]} DEB and ${#appimages[@]} AppImage."
+          cd ../..
+          rpm_version="$(printf '%s' "$VERSION" | sed 's/-/~/g')"
+          rpm_metadata="$RUNNER_TEMP/canscope-rpm-metadata.toml"
+          printf 'version = "%s"\n' "$rpm_version" > "$rpm_metadata"
+          cargo generate-rpm \
+            --package crates/canscope-desktop \
+            --target x86_64-unknown-linux-gnu \
+            --metadata-overwrite "$rpm_metadata" \
+            --output "dist/CanScope_${VERSION}_linux-x86_64.rpm"
+          mapfile -d '' deb_packages < <(find dist -maxdepth 1 -type f -iname '*.deb' -print0)
+          if [[ "${#deb_packages[@]}" -ne 1 || ! -s "dist/CanScope_${VERSION}_linux-x86_64.rpm" ]]; then
+            echo "Expected exactly one DEB and one RPM package."
             exit 1
           fi
-          mv "${deb_packages[0]}" "../../dist/CanScope_${VERSION}_linux-x86_64.deb"
-          mv "${appimages[0]}" "../../dist/CanScope_${VERSION}_linux-x86_64.AppImage"
+          mv "${deb_packages[0]}" "dist/CanScope_${VERSION}_linux-x86_64.deb"
 
       - uses: actions/upload-artifact@v6
         with:
@@ -197,13 +207,13 @@ jobs:
       - name: Generate and verify checksums
         shell: bash
         run: |
-          files=(dist/*.dmg dist/*.exe dist/*.deb dist/*.AppImage)
+          files=(dist/*.dmg dist/*.exe dist/*.deb dist/*.rpm)
           if [[ "${#files[@]}" -ne 5 ]]; then
-            echo "Expected one DMG, two Windows installers, one DEB, and one AppImage; found ${#files[@]} package files."
+            echo "Expected one DMG, two Windows installers, one DEB, and one RPM; found ${#files[@]} package files."
             exit 1
           fi
           cd dist
-          sha256sum *.dmg *.exe *.deb *.AppImage > SHA256SUMS
+          sha256sum *.dmg *.exe *.deb *.rpm > SHA256SUMS
           sha256sum -c SHA256SUMS
       - uses: actions/upload-artifact@v6
         with:
