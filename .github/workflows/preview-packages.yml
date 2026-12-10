@@ -76,6 +76,7 @@ jobs:
           echo "VERSION=$version" >> "$GITHUB_ENV"
 
       - name: Build desktop executable
+        shell: bash
         run: |
           cargo build \
             --manifest-path crates/canscope-desktop/Cargo.toml \
