@@ -28,6 +28,20 @@ resources = [
     { src = "../../assets/fonts/NotoSansSC/OFL.txt", target = "licenses/NotoSansSC-OFL.txt" },
 ]
 
+[package.metadata.generate-rpm]
+name = "canscope-desktop"
+summary = "CAN bus offline analysis and playback"
+assets = [
+    { source = "target/release/canscope-desktop", dest = "/usr/bin/canscope-desktop", mode = "755" },
+    { source = "crates/canscope-desktop/packaging/linux/canscope-desktop.desktop", dest = "/usr/share/applications/canscope-desktop.desktop", mode = "644" },
+    { source = "assets/icons/icon.png", dest = "/usr/share/icons/hicolor/128x128/apps/canscope-desktop.png", mode = "644" },
+    { source = "LICENSE", dest = "/usr/share/licenses/canscope-desktop/LICENSE", mode = "644" },
+    { source = "THIRD_PARTY_NOTICES.md", dest = "/usr/share/licenses/canscope-desktop/THIRD_PARTY_NOTICES.md", mode = "644" },
+    { source = "assets/fonts/IBMPlexSans/OFL.txt", dest = "/usr/share/licenses/canscope-desktop/IBMPlexSans-OFL.txt", mode = "644" },
+    { source = "assets/fonts/JetBrainsMono/OFL.txt", dest = "/usr/share/licenses/canscope-desktop/JetBrainsMono-OFL.txt", mode = "644" },
+    { source = "assets/fonts/NotoSansSC/OFL.txt", dest = "/usr/share/licenses/canscope-desktop/NotoSansSC-OFL.txt", mode = "644" },
+]
+
 [dependencies]
 canscope-app-core.workspace = true
 canscope-chartdata.workspace = true
