@@ -75,8 +75,9 @@ pub struct CanScopeApp {
     available_signals_revision: u64,
     dbc_error: Option<String>,
     egui_ctx: egui::Context,
-    file_dialog_sender: Sender<Result<Vec<PathBuf>, String>>,
-    file_dialog_receiver: Receiver<Result<Vec<PathBuf>, String>>,
+    file_dialog_sender: Sender<TraceFileDialogMessage>,
+    file_dialog_receiver: Receiver<TraceFileDialogMessage>,
+    trace_load_feedback: TraceLoadFeedback,
     dbc_file_dialog_sender: Sender<Vec<PathBuf>>,
     dbc_file_dialog_receiver: Receiver<Vec<PathBuf>>,
     new_project_folder_dialog_sender: Sender<Option<PathBuf>>,
@@ -112,6 +113,51 @@ enum Screen {
     Welcome,
     Workspace,
     UiGallery,
+}
+
+enum TraceFileDialogMessage {
+    FilesSelected(Vec<PathBuf>),
+    FolderScanStarted,
+    FolderScanFinished(Result<Vec<PathBuf>, String>),
+}
+
+const TRACE_LOAD_FEEDBACK_DELAY: Duration = Duration::from_millis(225);
+
+#[derive(Default)]
+struct TraceLoadFeedback {
+    started_at: Option<Instant>,
+    scanning_folder: bool,
+}
+
+impl TraceLoadFeedback {
+    fn begin(&mut self, now: Instant) {
+        self.started_at.get_or_insert(now);
+    }
+
+    fn begin_folder_scan(&mut self, now: Instant) {
+        self.begin(now);
+        self.scanning_folder = true;
+    }
+
+    fn finish_folder_scan(&mut self) {
+        self.scanning_folder = false;
+    }
+
+    fn is_active(&self) -> bool {
+        self.started_at.is_some()
+    }
+
+    fn should_show_overlay(&self, now: Instant) -> bool {
+        self.started_at.is_some_and(|started_at| {
+            now.saturating_duration_since(started_at) >= TRACE_LOAD_FEEDBACK_DELAY
+        })
+    }
+
+    fn sync(&mut self, indexing: bool) {
+        if !self.scanning_folder && !indexing {
+            self.started_at = None;
+        }
+    }
 }
 
 enum PendingProjectSwitch {
@@ -322,6 +368,7 @@ impl CanScopeApp {
             egui_ctx: cc.egui_ctx.clone(),
             file_dialog_sender,
             file_dialog_receiver,
+            trace_load_feedback: TraceLoadFeedback::default(),
             dbc_file_dialog_sender,
             dbc_file_dialog_receiver,
             new_project_folder_dialog_sender,
@@ -418,6 +465,18 @@ impl App for CanScopeApp {
         ) {
             root.ctx().request_repaint_after(Duration::from_millis(50));
         }
+        let is_indexing = matches!(
+            self.session.snapshot().load,
+            canscope_app_core::LoadState::Indexing { .. }
+        );
+        self.trace_load_feedback.sync(is_indexing);
+        if let Some(started_at) = self.trace_load_feedback.started_at {
+            let elapsed = Instant::now().saturating_duration_since(started_at);
+            if elapsed < TRACE_LOAD_FEEDBACK_DELAY {
+                root.ctx()
+                    .request_repaint_after(TRACE_LOAD_FEEDBACK_DELAY - elapsed);
+            }
+        }
         if self.session.snapshot().playback.state == canscope_app_core::PlaybackStatus::Playing {
             if let Err(error) = self.session.tick(Instant::now()) {
                 tracing::error!(error = %error, "session playback tick failed");
@@ -477,6 +536,12 @@ impl App for CanScopeApp {
             bench.metrics.record_interactive_x_range_change();
         }
         let mut events = Vec::new();
+        if self.trace_load_feedback.is_active() {
+            ui::components::render_trace_loading_overlay(
+                &root.ctx(),
+                self.trace_load_feedback.should_show_overlay(Instant::now()),
+            );
+        }
         if self.screen == Screen::UiGallery {
             egui::CentralPanel::default().show(root, |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| {
@@ -705,9 +770,12 @@ impl App for CanScopeApp {
                 None => {}
             }
         }
-        if self.frame_table_state.clear_requested {
+        if self.frame_table_state.clear_requested && !self.trace_load_feedback.is_active() {
             self.session.clear_frame_log();
             self.frame_table_state.clear_requested = false;
+        }
+        if self.trace_load_feedback.is_active() {
+            events.clear();
         }
         self.dispatch_events(events);
         if let Some(bench) = &mut self.bench {
@@ -1358,7 +1426,10 @@ impl CanScopeApp {
                 .add_filter("CAN traces", &["asc", "csv"])
                 .pick_files()
                 .unwrap_or_default();
-            if sender.send(Ok(paths)).is_err() {
+            if sender
+                .send(TraceFileDialogMessage::FilesSelected(paths))
+                .is_err()
+            {
                 tracing::debug!("file dialog result receiver closed");
             }
             ctx.request_repaint();
@@ -1369,10 +1440,23 @@ impl CanScopeApp {
         let sender = self.file_dialog_sender.clone();
         let ctx = self.egui_ctx.clone();
         std::thread::spawn(move || {
-            let result = rfd::FileDialog::new()
-                .pick_folder()
-                .map_or(Ok(Vec::new()), collect_trace_files);
-            if sender.send(result).is_err() {
+            let Some(folder) = rfd::FileDialog::new().pick_folder() else {
+                ctx.request_repaint();
+                return;
+            };
+            if sender
+                .send(TraceFileDialogMessage::FolderScanStarted)
+                .is_err()
+            {
+                tracing::debug!("folder dialog result receiver closed");
+                return;
+            }
+            ctx.request_repaint();
+            let result = collect_trace_files(folder);
+            if sender
+                .send(TraceFileDialogMessage::FolderScanFinished(result))
+                .is_err()
+            {
                 tracing::debug!("folder dialog result receiver closed");
             }
             ctx.request_repaint();
@@ -1382,15 +1466,22 @@ impl CanScopeApp {
     fn poll_file_dialog_results(&mut self) {
         loop {
             match self.file_dialog_receiver.try_recv() {
-                Ok(Ok(paths)) if !paths.is_empty() => {
-                    if let Some(cache_dir) = config::cache_dir() {
-                        self.session.begin_add_ascs(paths, cache_dir);
-                    } else {
-                        tracing::error!("failed to resolve application cache directory");
-                    }
+                Ok(TraceFileDialogMessage::FilesSelected(paths)) => {
+                    self.begin_add_trace_files(paths);
                 }
-                Ok(Ok(_)) => {}
-                Ok(Err(error)) => tracing::error!(error = %error, "failed to scan selected folder"),
+                Ok(TraceFileDialogMessage::FolderScanStarted) => {
+                    self.trace_load_feedback.begin_folder_scan(Instant::now());
+                }
+                Ok(TraceFileDialogMessage::FolderScanFinished(result)) => {
+                    self.trace_load_feedback.finish_folder_scan();
+                    match result {
+                        Ok(paths) => self.begin_add_trace_files(paths),
+                        Err(error) => {
+                            tracing::error!(error = %error, "failed to scan selected folder")
+                        }
+                    }
+                    self.sync_trace_load_feedback();
+                }
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => {
                     tracing::error!("file dialog result channel disconnected");
@@ -1398,6 +1489,28 @@ impl CanScopeApp {
                 }
             }
         }
+    }
+
+    fn begin_add_trace_files(&mut self, paths: Vec<PathBuf>) {
+        if paths.is_empty() {
+            return;
+        }
+        self.trace_load_feedback.begin(Instant::now());
+        let Some(cache_dir) = config::cache_dir() else {
+            tracing::error!("failed to resolve application cache directory");
+            self.sync_trace_load_feedback();
+            return;
+        };
+        self.session.begin_add_ascs(paths, cache_dir);
+        self.egui_ctx.request_repaint();
+    }
+
+    fn sync_trace_load_feedback(&mut self) {
+        let indexing = matches!(
+            self.session.snapshot().load,
+            canscope_app_core::LoadState::Indexing { .. }
+        );
+        self.trace_load_feedback.sync(indexing);
     }
 
     fn begin_dbc_import(&mut self, paths: impl IntoIterator<Item = PathBuf>) {
@@ -1499,6 +1612,9 @@ impl CanScopeApp {
 
     fn dispatch_events(&mut self, events: Vec<Event>) {
         for event in events {
+            if self.trace_load_feedback.is_active() {
+                break;
+            }
             match event {
                 Event::PlaybackCommandRequested(command) => {
                     let result = match command {
@@ -1545,11 +1661,7 @@ impl CanScopeApp {
                             Ok(None)
                         }
                         PlaybackCommand::AddFiles(paths) => {
-                            let Some(cache_dir) = config::cache_dir() else {
-                                tracing::error!("failed to resolve application cache directory");
-                                continue;
-                            };
-                            self.session.begin_add_ascs(paths, cache_dir);
+                            self.begin_add_trace_files(paths);
                             Ok(None)
                         }
                         PlaybackCommand::RemovePlaylistEntries(indices) => {
@@ -2000,6 +2112,37 @@ mod tests {
     use super::*;
     use canscope_app_core::ChartViewJson;
     use egui_kittest::{Harness, kittest::Queryable};
+
+    #[test]
+    fn trace_load_feedback_shows_after_delay_and_clears_when_idle() {
+        let started_at = Instant::now();
+        let mut feedback = TraceLoadFeedback::default();
+        feedback.begin(started_at);
+
+        assert!(feedback.is_active());
+        assert!(
+            !feedback.should_show_overlay(
+                started_at + TRACE_LOAD_FEEDBACK_DELAY - Duration::from_nanos(1)
+            )
+        );
+        assert!(feedback.should_show_overlay(started_at + TRACE_LOAD_FEEDBACK_DELAY));
+
+        feedback.sync(false);
+        assert!(!feedback.is_active());
+    }
+
+    #[test]
+    fn trace_load_feedback_spans_folder_scan_and_indexing() {
+        let mut feedback = TraceLoadFeedback::default();
+        feedback.begin_folder_scan(Instant::now());
+
+        feedback.finish_folder_scan();
+        feedback.sync(true);
+        assert!(feedback.is_active());
+
+        feedback.sync(false);
+        assert!(!feedback.is_active());
+    }
 
     #[test]
     fn chart_view_json_restores_and_saves_every_display_option() {
