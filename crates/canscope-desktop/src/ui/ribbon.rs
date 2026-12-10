@@ -15,6 +15,10 @@ const GROUP_BUTTON_SIZE: Vec2 = Vec2::new(72.0, 52.0);
 const ABOUT_ICON_BYTES: &[u8] = include_bytes!("../../../../assets/icons/icon.png");
 const PROJECT_URL: &str = "https://github.com/bit-dots/CanScope";
 const ISSUES_URL: &str = "https://github.com/bit-dots/CanScope/issues";
+const RELEASE_NOTES_URL: &str = concat!(
+    "https://github.com/bit-dots/CanScope/releases/tag/v",
+    env!("CARGO_PKG_VERSION")
+);
 const LICENSE_URL: &str = "https://github.com/bit-dots/CanScope/blob/main/LICENSE";
 const THIRD_PARTY_NOTICES_URL: &str =
     "https://github.com/bit-dots/CanScope/blob/main/THIRD_PARTY_NOTICES.md";
@@ -447,6 +451,7 @@ fn render_about_dialog(ctx: &egui::Context, open: &mut bool) {
             );
             ui.horizontal_wrapped(|ui| {
                 ui.hyperlink_to("GitHub 项目主页", PROJECT_URL);
+                ui.hyperlink_to("版本说明", RELEASE_NOTES_URL);
                 ui.hyperlink_to("问题反馈", ISSUES_URL);
             });
             ui.add_space(8.0);
@@ -709,8 +714,13 @@ mod tests {
 
         assert!(harness.query_by_label("CanScope").is_some());
         assert!(harness.query_by_label(ABOUT_VERSION_LABEL).is_some());
+        assert!(harness.query_by_label("版本说明").is_some());
         assert!(harness.query_by_label("GPL-3.0-only").is_some());
         assert!(harness.query_by_label("第三方声明").is_some());
+        assert_eq!(
+            RELEASE_NOTES_URL,
+            format!("{PROJECT_URL}/releases/tag/v{}", env!("CARGO_PKG_VERSION"))
+        );
 
         let title_rect = harness.get_by_label("CanScope").rect();
         let close_button = harness.get_by_role_and_label(egui::Role::Button, "关闭关于窗口");
