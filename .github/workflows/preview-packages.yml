@@ -13,7 +13,7 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Install Linux desktop build dependencies
@@ -37,7 +37,7 @@ jobs:
             suffix: windows-x86_64
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
@@ -120,10 +120,10 @@ jobs:
           fi
           mv "${installers[0]}" "../../dist/CanScope_${VERSION}_windows-x86_64-setup.exe"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: package-${{ matrix.suffix }}
-          path: dist/CanScope_${{ steps.package-version.outputs.version }}_${{ matrix.suffix }}.*
+          path: dist/CanScope_${{ steps.package-version.outputs.version }}_${{ matrix.suffix }}*
           if-no-files-found: error
           retention-days: 30
 
@@ -131,7 +131,7 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v6
         with:
           pattern: package-*
           path: dist
@@ -147,7 +147,7 @@ jobs:
           cd dist
           sha256sum *.dmg *.exe > SHA256SUMS
           sha256sum -c SHA256SUMS
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: preview-packages
           path: dist/
