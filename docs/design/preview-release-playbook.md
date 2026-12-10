@@ -5,7 +5,7 @@
 > 状态：**待执行** —— 按本文步骤即可产出可下载的技术预览版
 > 上位文档：[n5-release-detailed-design.md](n5-release-detailed-design.md)、[egui-implementation-plan.md](egui-implementation-plan.md) §10
 > 适用：`canscope-desktop`（egui/eframe 原生端），公开仓库 <https://github.com/bit-dots/CanScope>
-> 目标：首版支持 **macOS Apple Silicon、Windows x64 与 Linux x86_64**；安装包只由 GitHub Actions 构建，本机不生成安装包。macOS 仅 ad-hoc 签名、未公证，Windows 安装包未签名。
+> 目标：首版支持 **macOS Apple Silicon、Windows x64/ARM64 与 Linux x86_64**；安装包只由 GitHub Actions 构建，本机不生成安装包。macOS 仅 ad-hoc 签名、未公证，Windows 安装包未签名。
 
 ---
 
@@ -13,7 +13,7 @@
 
 ### 0.1 能做什么
 
-- 通过 GitHub Actions 构建 macOS Apple Silicon、Windows x64 与 Linux x86_64 安装包，并在人工验证后手动发布；
+- 通过 GitHub Actions 构建 macOS Apple Silicon、Windows x64/ARM64 与 Linux x86_64 安装包，并在人工验证后手动发布；
 - macOS 使用 **ad-hoc 签名**（免费）保证 Apple Silicon 可运行；不公证；
 - Windows 安装包不签名（SmartScreen 提示）；
 - 不在本机生成安装包；CI artifacts 是唯一发布候选包来源；
@@ -47,9 +47,9 @@ Release 标题与说明必须写清平台、签名状态、仅离线回放和数
 - **[阻断] 打包元数据**：`[package.metadata.packager]` 配置产品名、标识、图标、许可资源（见 §3.2）。
 - **[阻断] 应用图标**：已有 `assets/icons/macos/AppIcon.icns`、`assets/icons/windows-round/app.ico`、`assets/icons/icon.png`，确认被 packager 引用；启动后 Dock/任务栏图标正确。
 - **[阻断] 许可证与仓库说明**：仓库根目录采用 `GPL-3.0-only`；发布前确认根目录 `LICENSE`、Cargo SPDX 元数据与 README 标注保持一致，并将 `README.md` / `README_zh.md` 从旧版 Tauri 说明更新为原生 `egui` 版本与「预览版安装」小节。
-- **[阻断] 第三方声明**：`THIRD_PARTY_NOTICES.md` 覆盖 `aarch64-apple-darwin`、`x86_64-pc-windows-msvc` 与 `x86_64-unknown-linux-gnu` 首发目标的 Rust 运行时依赖及许可文本/版权声明；并确保声明文件和三份字体 `OFL.txt` 原文随包分发。
+- **[阻断] 第三方声明**：`THIRD_PARTY_NOTICES.md` 覆盖 `aarch64-apple-darwin`、`x86_64-pc-windows-msvc`、`aarch64-pc-windows-msvc` 与 `x86_64-unknown-linux-gnu` 首发目标的 Rust 运行时依赖及许可文本/版权声明；并确保声明文件和三份字体 `OFL.txt` 原文随包分发。
 - **[阻断] 测试与格式**：`cargo test -p canscope-desktop -p canscope-app-core --locked` 全绿，`cargo fmt --check` 与 `cargo clippy --workspace --all-targets --locked` 通过（`--locked` 确保 `Cargo.lock` 一致性，CI 中不要使用 `--offline`）。
-- **[阻断] 发布说明**：`docs/releases/0.1.0-preview.1.md` 包含三个目标平台的安装步骤和限制；发布时附上与本次 CI artifacts 完全匹配的 `SHA256SUMS`。
+- **[阻断] 发布说明**：`docs/releases/0.1.0-preview.1.md` 包含所有目标架构的安装步骤和限制；发布时附上与本次 CI artifacts 完全匹配的 `SHA256SUMS`。
 - **[建议] 日志与诊断**：应用内日志文件写入尚未实现；预览版至少说明如何用日志面板「导出 CSV」。对外公开预览建议先补文件日志与 panic 捕获。
 - **[建议] N4.5 视觉验收**：U9 的三平台/DPI/legacy 对照尚未完成；预览版需在说明中标注 UI 可能继续调整。
 
@@ -69,6 +69,7 @@ Release 标题与说明必须写清平台、签名状态、仅离线回放和数
 |---|---|---|---|
 | macOS | aarch64（Apple Silicon） | `.dmg` | 首发目标 |
 | Windows | x86_64 | NSIS `.exe` 安装包 | 首发目标 |
+| Windows | ARM64 (`aarch64`) | NSIS `.exe` 安装包 | 首发目标 |
 | Linux（Ubuntu 22.04+） | x86_64 | `.deb` / `.AppImage` | 首发目标 |
 
 首版不构建 Intel macOS 或 Linux ARM64。CI workflow 仅生成 artifacts，不会自动创建 GitHub Release。
@@ -96,6 +97,7 @@ Release 标题与说明必须写清平台、签名状态、仅离线回放和数
 ```text
 CanScope_0.1.0-preview.1_macos-aarch64.dmg
 CanScope_0.1.0-preview.1_windows-x86_64-setup.exe
+CanScope_0.1.0-preview.1_windows-aarch64-setup.exe
 CanScope_0.1.0-preview.1_linux-x86_64.deb
 CanScope_0.1.0-preview.1_linux-x86_64.AppImage
 SHA256SUMS
@@ -200,7 +202,7 @@ cargo test -p canscope-desktop -p canscope-app-core --locked
 ### 4.2 从 GitHub Actions 获取安装包
 
 1. 推送符合版本号的 `v*-preview.*` tag，或手动运行 `.github/workflows/preview-packages.yml`；
-2. 等待测试、macOS ARM64、Windows x64 与 Linux x86_64 构建及校验和 job 全部通过；
+2. 等待测试、macOS ARM64、Windows x64/ARM64 与 Linux x86_64 构建及校验和 job 全部通过；
 3. 从 workflow run 下载唯一的 `preview-packages` artifact，其中包含 `.dmg`、`.exe`、`.deb`、`.AppImage` 和 `SHA256SUMS`；
 4. 确认 tag 与 Cargo 版本一致，并只使用此 CI artifact 进行后续发布。
 
@@ -208,7 +210,7 @@ cargo test -p canscope-desktop -p canscope-app-core --locked
 
 ### 4.3 CI 校验和
 
-workflow 在 CI 中对 DMG、Windows 安装器、DEB 与 AppImage 生成 `SHA256SUMS`，并验证清单后将四个安装包与校验清单上传到 `preview-packages` artifact。本机不生成或覆盖校验清单；发布时保留 CI 文件名与内容。
+workflow 在 CI 中对 DMG、两个 Windows 安装器、DEB 与 AppImage 生成 `SHA256SUMS`，并验证清单后将五个安装包与校验清单上传到 `preview-packages` artifact。本机不生成或覆盖校验清单；发布时保留 CI 文件名与内容。
 
 ---
 
@@ -247,6 +249,9 @@ git push origin v0.1.0-preview.1
 gh release create v0.1.0-preview.1 \
   CanScope_0.1.0-preview.1_macos-aarch64.dmg \
   CanScope_0.1.0-preview.1_windows-x86_64-setup.exe \
+  CanScope_0.1.0-preview.1_windows-aarch64-setup.exe \
+  CanScope_0.1.0-preview.1_linux-x86_64.deb \
+  CanScope_0.1.0-preview.1_linux-x86_64.AppImage \
   SHA256SUMS \
   --prerelease \
   --title "CanScope 0.1.0-preview.1" \
@@ -259,7 +264,7 @@ gh release create v0.1.0-preview.1 \
 2. Choose a tag：`v0.1.0-preview.1`；
 3. Release title：`CanScope 0.1.0-preview.1`；
 4. 勾选 **Set as a pre-release**（不要勾 Latest）；
-5. 上传 CI `preview-packages` artifact 中的 DMG、Windows 安装器、Linux DEB/AppImage 与 `SHA256SUMS`；
+5. 上传 CI `preview-packages` artifact 中的 DMG、两个 Windows 安装器、Linux DEB/AppImage 与 `SHA256SUMS`；
 6. 粘贴发布说明（附录 A 模板）；
 7. **Publish release**。
 
@@ -293,9 +298,9 @@ git tag -d v0.1.0-preview.1
 实现位于 [`.github/workflows/preview-packages.yml`](../../.github/workflows/preview-packages.yml)：
 
 - `workflow_dispatch` 可手动构建；推送 `v*-preview.*` tag 时自动构建；
-- 先运行格式检查和测试，再分别在 Apple Silicon macOS、Windows x64 与 Ubuntu 22.04 Linux x86_64 runner 构建；
-- macOS 产物 ad-hoc 签名并封装为 DMG；Windows 使用 NSIS 生成未签名安装器；Linux 生成 DEB 与 AppImage；
-- 独立 job 汇总四种安装包、生成并验证 `SHA256SUMS`，上传为 `preview-packages` artifact；
+- 先运行格式检查和测试，再分别在 Apple Silicon macOS、`windows-latest` x64、`windows-11-arm` ARM64 与 Ubuntu 22.04 Linux x86_64 runner 构建；
+- macOS 产物 ad-hoc 签名并封装为 DMG；Windows 使用 NSIS 为 x64 和 ARM64 生成未签名安装器；Linux 生成 DEB 与 AppImage；
+- 独立 job 汇总五种安装包、生成并验证 `SHA256SUMS`，上传为 `preview-packages` artifact；
 - workflow 的 `contents` 权限为只读，不创建 GitHub Release；CI 检查通过后由维护者手动发布；
 - 本机不执行打包或生成安装包。Actions artifact 才是唯一可发布构建。
 
@@ -315,7 +320,7 @@ git tag -d v0.1.0-preview.1
 
 ### Windows
 
-1. 运行 `CanScope_*_windows-x86_64-setup.exe`；
+1. 根据电脑架构运行对应安装包：x64 使用 `CanScope_*_windows-x86_64-setup.exe`，Windows ARM 使用 `CanScope_*_windows-aarch64-setup.exe`；
 2. SmartScreen 提示时点「更多信息 → 仍要运行」；
 3. 未签名属预期；请校验 SHA256。
 
