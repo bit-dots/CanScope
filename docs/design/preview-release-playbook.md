@@ -13,7 +13,7 @@
 
 ### 0.1 能做什么
 
-- 通过 GitHub Actions 构建 macOS Apple Silicon、Windows x64/ARM64 与 Linux x86_64 安装包，并在人工验证后手动发布；
+- 通过 GitHub Actions 构建 macOS Apple Silicon、Windows x64/ARM64 与 Linux x86_64 安装包，自动创建 Draft Release 并在人工验证后发布；
 - macOS 使用 **ad-hoc 签名**（免费）保证 Apple Silicon 可运行；不公证；
 - Windows 安装包不签名（SmartScreen 提示）；
 - 不在本机生成安装包；CI artifacts 是唯一发布候选包来源；
@@ -58,7 +58,7 @@ Release 标题与说明必须写清平台、签名状态、仅离线回放和数
 - 仓库为 **Public**（免费 Actions/Releases，且符合开源定位）；
 - 根目录存在 `LICENSE` 与更新后的 `README.md`（含「预览版安装」小节）；
 - 已将 egui 实现合并到默认分支；预览 tag 从包含目标版本的提交创建（见 §5.2）；
-- Actions 已启用；workflow 只需 `contents: read`，不会自动创建 Release；
+- Actions 已启用；构建 job 仅需 `contents: read`，创建 Draft Release 的 job 单独使用 `contents: write`；
 - 本机只用于源码开发、测试与创建 tag，不执行安装包构建。
 
 ### 1.3 平台与产物范围
@@ -72,7 +72,7 @@ Release 标题与说明必须写清平台、签名状态、仅离线回放和数
 | Windows | ARM64 (`aarch64`) | NSIS `.exe` 安装包 | 首发目标 |
 | Linux（Ubuntu 22.04+ / RPM 兼容发行版） | x86_64 | `.deb` / `.rpm` | 首发目标 |
 
-首版不构建 Intel macOS 或 Linux ARM64。CI workflow 仅生成 artifacts，不会自动创建 GitHub Release。
+首版不构建 Intel macOS 或 Linux ARM64。tag 构建成功后，CI 自动创建 Draft Release 并上传产物；维护者审核后手动发布。
 
 ### 1.4 明确不阻塞发布的事项
 
@@ -201,37 +201,31 @@ cargo test -p canscope-desktop -p canscope-app-core --locked
 
 ### 4.2 从 GitHub Actions 获取安装包
 
-1. 推送符合版本号的 `v*-preview.*` tag，或手动运行 `.github/workflows/preview-packages.yml`；
-2. 等待测试、macOS ARM64、Windows x64/ARM64 与 Linux x86_64 构建及校验和 job 全部通过；
-3. 从 workflow run 下载唯一的 `preview-packages` artifact，其中包含 `.dmg`、`.exe`、`.deb`、`.rpm` 和 `SHA256SUMS`；
-4. 确认 tag 与 Cargo 版本一致，并只使用此 CI artifact 进行后续发布。
+1. 推送与 Cargo 版本一致的 `v*-preview.*` tag；
+2. 等待测试、各平台构建及校验和 job 全部通过；
+3. tag 构建成功后，workflow 自动创建 Draft Release，并上传五个安装包与 `SHA256SUMS`；
+4. 检查 Draft Release 内容后手动发布。
 
-手动触发 workflow 只会生成 artifact，不会创建 GitHub Release。安装包不得通过本机重新打包或替换。
+手动运行 `workflow_dispatch` 只构建并上传 artifact，不会创建 Release。安装包不得通过本机重新打包或替换。
 
 ### 4.3 CI 校验和
 
-workflow 在 CI 中对 DMG、两个 Windows 安装器、DEB 与 RPM 生成 `SHA256SUMS`，并验证清单后将五个安装包与校验清单上传到 `preview-packages` artifact。本机不生成或覆盖校验清单；发布时保留 CI 文件名与内容。
+workflow 在 CI 中对 DMG、两个 Windows 安装器、DEB 与 RPM 生成并验证 `SHA256SUMS`，将文件上传到 `preview-packages` artifact；tag 发布 job 再从该 artifact 创建 Draft Release。本机不生成或覆盖校验清单。
 
 ---
 
-## 5. GitHub 操作（手动首发）
+## 5. GitHub 操作（自动创建草稿、人工发布）
 
 ### 5.1 一次性仓库设置
 
 1. 确认仓库为 **Public**：`Settings → General → Danger Zone` 可见公开状态。
 2. 确认 `LICENSE`、`README.md` 已在默认分支。
 3. 开启 Releases：`Settings → General → Features → Releases`（默认开启）。
-4. Workflow 权限为只读 `contents: read`；该 workflow 不创建或修改 GitHub Release。
-5. 准备手动发布时认证 GitHub CLI（或使用网页）：
-
-```bash
-gh auth login
-gh auth status
-```
+4. workflow 默认权限为 `contents: read`；仅 Draft Release job 授予 `contents: write`。
 
 ### 5.2 提交、打 tag
 
-egui 客户端已合并到 `main`。版本 tag 必须从包含本次 Cargo 版本的提交创建；推送 tag 会触发 CI 构建，不会自动发布 Release。
+egui 客户端已合并到 `main`。版本 tag 必须从包含本次 Cargo 版本及 `docs/releases/<版本>.md` 发布说明的提交创建。推送 tag 会触发 CI；全部构建和校验成功后自动创建 Draft Release，不会直接公开发布。
 
 ```bash
 # 更新并验证默认分支上的版本提交
@@ -241,32 +235,13 @@ git tag -a v0.1.0-preview.1 -m "CanScope 0.1.0-preview.1"
 git push origin v0.1.0-preview.1
 ```
 
-### 5.3 创建 Pre-release（CLI）
+### 5.3 检查并发布 Draft Release（网页）
 
-> CI artifact 已生成且 CI 检查通过后手动创建；资产必须来自该次 workflow run。
+1. 仓库 → **Releases** → **Drafts**，打开 tag 对应的 Draft；
+2. 检查标题、发布说明，以及五个安装包和 `SHA256SUMS` 是否齐全；
+3. 确认它标记为 Pre-release，然后点击 **Publish release**。
 
-```bash
-gh release create v0.1.0-preview.1 \
-  CanScope_0.1.0-preview.1_macos-aarch64.dmg \
-  CanScope_0.1.0-preview.1_windows-x86_64-setup.exe \
-  CanScope_0.1.0-preview.1_windows-aarch64-setup.exe \
-  CanScope_0.1.0-preview.1_linux-x86_64.deb \
-  CanScope_0.1.0-preview.1_linux-x86_64.rpm \
-  SHA256SUMS \
-  --prerelease \
-  --title "CanScope 0.1.0-preview.1" \
-  --notes-file docs/release/preview-notes.md
-```
-
-### 5.4 创建 Pre-release（网页）
-
-1. 仓库 → **Releases** → **Draft a new release**；
-2. Choose a tag：`v0.1.0-preview.1`；
-3. Release title：`CanScope 0.1.0-preview.1`；
-4. 勾选 **Set as a pre-release**（不要勾 Latest）；
-5. 上传 CI `preview-packages` artifact 中的 DMG、两个 Windows 安装器、Linux DEB/RPM 与 `SHA256SUMS`；
-6. 粘贴发布说明（附录 A 模板）；
-7. **Publish release**。
+发布说明从 tag 中的 `docs/releases/<版本>.md` 读取，安装包和校验文件来自同一次 Actions 构建。无需手动上传附件。
 
 ### 5.5 发布后验证
 
@@ -293,15 +268,15 @@ git tag -d v0.1.0-preview.1
 
 ---
 
-## 6. GitHub Actions 构建
+## 6. GitHub Actions 构建与 Draft Release
 
 实现位于 [`.github/workflows/preview-packages.yml`](../../.github/workflows/preview-packages.yml)：
 
-- `workflow_dispatch` 可手动构建；推送 `v*-preview.*` tag 时自动构建；
+- `workflow_dispatch` 仅手动构建；推送 `v*-preview.*` tag 时构建并在成功后创建 Draft Release；
 - 先运行格式检查和测试，再分别在 Apple Silicon macOS、`windows-latest` x64、`windows-11-arm` ARM64 与 Ubuntu 22.04 Linux x86_64 runner 构建；
 - macOS 产物 ad-hoc 签名并封装为 DMG；Windows 使用 NSIS 为 x64 和 ARM64 生成未签名安装器；Linux x86_64 生成 DEB 与 RPM；
-- 独立 job 汇总五种安装包、生成并验证 `SHA256SUMS`，上传为 `preview-packages` artifact；
-- workflow 的 `contents` 权限为只读，不创建 GitHub Release；CI 检查通过后由维护者手动发布；
+- 独立 job 汇总五种安装包、生成并验证 `SHA256SUMS`，上传为 `preview-packages` artifact；release job 使用同一 artifact 创建 Draft 并上传附件；
+- 默认 `contents` 权限为只读，仅 release job 获得 `contents: write`；维护者审核 Draft 后手动发布；
 - 本机不执行打包或生成安装包。Actions artifact 才是唯一可发布构建。
 
 ---
@@ -385,7 +360,7 @@ Windows 可用 `certutil -hashfile <file> SHA256` 对照。
 | 包体过大 | 完整字体 22MB + 二进制；40–60MB 已接受，无需子集化 |
 | 自动更新不可用 | 预览期手动下载；没有可信代码签名/公证的自动更新仍会被系统拦截 |
 | 用户数据丢失 | Release Notes 明确「预览版，勿用于生产数据」；工程格式可能变化 |
-| GitHub Actions 权限失败 | 检查 Actions 是否启用及 workflow 的只读 `contents: read` 权限 |
+| GitHub Actions 权限失败 | 检查 Actions 是否启用，以及 Draft Release job 的 `contents: write` 权限 |
 
 ---
 
