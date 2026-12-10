@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=CanScope
+Comment=CAN bus offline analysis and playback
+Exec=canscope-desktop
+Icon=canscope-desktop
+Terminal=false
+Categories=Development;
