@@ -29,6 +29,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            suffix: linux-x86_64
           - os: macos-15
             target: aarch64-apple-darwin
             suffix: macos-aarch64
@@ -42,6 +45,12 @@ jobs:
         with:
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
+
+      - name: Install Linux desktop build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxkbcommon-dev libwayland-dev libx11-xcb-dev libvulkan-dev libfuse2 pkg-config
 
       - name: Confirm native macOS architecture
         if: runner.os == 'macOS'
@@ -138,6 +147,23 @@ jobs:
           fi
           mv "${installers[0]}" "../../dist/CanScope_${VERSION}_windows-x86_64-setup.exe"
 
+      - name: Build Linux packages
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          mkdir -p dist
+          cd crates/canscope-desktop
+          cargo packager --release --target x86_64-unknown-linux-gnu --formats deb --out-dir ../../dist
+          cargo packager --release --target x86_64-unknown-linux-gnu --formats appimage --out-dir ../../dist
+          mapfile -d '' deb_packages < <(find ../../dist -maxdepth 1 -type f -iname '*.deb' -print0)
+          mapfile -d '' appimages < <(find ../../dist -maxdepth 1 -type f -iname '*.appimage' -print0)
+          if [[ "${#deb_packages[@]}" -ne 1 || "${#appimages[@]}" -ne 1 ]]; then
+            echo "Expected exactly one DEB and one AppImage package; found ${#deb_packages[@]} DEB and ${#appimages[@]} AppImage."
+            exit 1
+          fi
+          mv "${deb_packages[0]}" "../../dist/CanScope_${VERSION}_linux-x86_64.deb"
+          mv "${appimages[0]}" "../../dist/CanScope_${VERSION}_linux-x86_64.AppImage"
+
       - uses: actions/upload-artifact@v6
         with:
           name: package-${{ matrix.suffix }}
@@ -157,13 +183,13 @@ jobs:
       - name: Generate and verify checksums
         shell: bash
         run: |
-          files=(dist/*.dmg dist/*.exe)
-          if [[ "${#files[@]}" -ne 2 ]]; then
-            echo "Expected one DMG and one Windows installer, found ${#files[@]} package files."
+          files=(dist/*.dmg dist/*.exe dist/*.deb dist/*.AppImage)
+          if [[ "${#files[@]}" -ne 4 ]]; then
+            echo "Expected one DMG, one Windows installer, one DEB, and one AppImage; found ${#files[@]} package files."
             exit 1
           fi
           cd dist
-          sha256sum *.dmg *.exe > SHA256SUMS
+          sha256sum *.dmg *.exe *.deb *.AppImage > SHA256SUMS
           sha256sum -c SHA256SUMS
       - uses: actions/upload-artifact@v6
         with:
