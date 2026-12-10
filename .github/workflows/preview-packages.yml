@@ -221,3 +221,64 @@ jobs:
           path: dist/
           if-no-files-found: error
           retention-days: 30
+
+  draft-release:
+    name: Create draft GitHub Release
+    needs: checksums
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.ref }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v7
+        with:
+          name: preview-packages
+          path: dist
+      - name: Validate release notes and artifacts
+        shell: bash
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          notes="docs/releases/${version}.md"
+          if [[ ! -s "$notes" ]]; then
+            echo "Release notes not found: $notes"
+            exit 1
+          fi
+          packages=(dist/*.dmg dist/*.exe dist/*.deb dist/*.rpm)
+          if [[ "${#packages[@]}" -ne 5 || ! -s dist/SHA256SUMS ]]; then
+            echo "Expected five packages and SHA256SUMS in the preview-packages artifact."
+            exit 1
+          fi
+          (cd dist && sha256sum -c SHA256SUMS)
+      - name: Create or update draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          tag="$GITHUB_REF_NAME"
+          version="${tag#v}"
+          notes="docs/releases/${version}.md"
+          assets=(dist/*.dmg dist/*.exe dist/*.deb dist/*.rpm dist/SHA256SUMS)
+          release="$(gh release list --limit 1000 --json tagName,isDraft | jq -c --arg tag "$tag" '.[] | select(.tagName == $tag)')"
+          if [[ -n "$release" ]]; then
+            if [[ "$(jq -r '.isDraft' <<< "$release")" != "true" ]]; then
+              echo "Release $tag already exists and is published; refusing to modify it."
+              exit 1
+            fi
+            gh release edit "$tag" \
+              --draft \
+              --prerelease \
+              --title "CanScope $version" \
+              --notes-file "$notes"
+            gh release upload "$tag" "${assets[@]}" --clobber
+          else
+            gh release create "$tag" "${assets[@]}" \
+              --verify-tag \
+              --draft \
+              --prerelease \
+              --title "CanScope $version" \
+              --notes-file "$notes"
+          fi
