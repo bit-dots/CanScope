@@ -13,7 +13,7 @@
 
 - 本文是 **N5** 的实现级设计。开发者先读上位文档 §10（平台集成）与 §15 D7（更新机制）。
 - **沿用既有决策，不重新选型**：
-  1. 打包工具：`cargo-packager`（macOS `.app`/`.dmg`、Windows `.msi`、Linux `.deb`/`.AppImage`；便携版另行 zip）；
+  1. 打包工具：`cargo-packager`（macOS `.app`/`.dmg`、Windows `.msi`、Linux `.deb`）与 `cargo-generate-rpm`（Linux `.rpm`）；便携版另行 zip；
   2. 更新机制：**安装器优先**（D7）——内置「检查更新」下载并启动对应平台安装器；不做应用自替换；
   3. 字体：捆绑完整 IBM Plex Sans / JetBrains Mono / Noto Sans SC（D9），不做静态子集；
   4. 可执行：`canscope-desktop`；包标识 `com.canscope.CanScope`（与配置目录一致）。
@@ -28,7 +28,7 @@
 
 ### 1.1 N5 目标
 
-1. **可发布的安装包**：macOS（dmg，Developer ID 签名 + 公证）、Windows（msi，Authenticode 签名）、Linux（deb + AppImage），以及 Windows/macOS 便携版；
+1. **可发布的安装包**：macOS（dmg，Developer ID 签名 + 公证）、Windows（msi，Authenticode 签名）、Linux x86_64（deb + rpm），以及 Windows/macOS 便携版；
 2. **版本与元数据**：SemVer、应用图标、包标识、版权/许可声明、内置字体与 OFL 许可打包；
 3. **更新检查**：签名清单 + 校验下载 + 启动平台安装器（不自我替换），带检查 UI 与设置项；
 4. **日志与诊断**：可选的日志文件写入、滚动、panic 捕获、定位日志文件；
@@ -48,7 +48,7 @@
 |---|---|
 | `canscope-<ver>-macos-<arch>.dmg` | 签名 + 公证 + staple |
 | `canscope-<ver>-windows-x64.msi` | Authenticode 签名 |
-| `canscope-<ver>-linux-x86_64.deb` / `.AppImage` | 校验和 |
+| `canscope-<ver>-linux-x86_64.deb` / `.rpm` | 校验和 |
 | 便携版 zip | macOS `.app` zip / Windows 便携目录 zip |
 | `latest.json` + 签名 | 更新清单 |
 | CI 三平台流水线 | 构建/测试/打包/签名/上传 |
@@ -64,7 +64,7 @@
 |---|---|---|---|---|
 | macOS | 13 Ventura | Apple Silicon（首选）、x86_64（可选） | Metal | dmg / .app zip |
 | Windows | 10 (x64) | x86_64 | DX12（Vulkan 回退） | msi / 便携 zip |
-| Linux | Ubuntu 22.04+ | x86_64 | Vulkan（GL 回退） | deb / AppImage |
+| Linux | Ubuntu 22.04+（DEB）/ RPM 兼容发行版 | x86_64 | Vulkan（GL 回退） | deb / rpm |
 
 - 三平台均需实机跑 §12 验收；Linux 至少验证 Vulkan 与 GL 两种后端（`WGPU_BACKEND`）。
 - macOS 双架构：优先 arm64；x86_64 视签名/CI 成本决定（D-N5-6）。
@@ -87,7 +87,7 @@ assets/                 # 与源码仓库一致，构建时嵌入/复制
 
 ### 2.3 包体大小（现状估算）
 
-- 字体 **22MB**（Noto Sans SC Regular+Medium 各约 10MB）+ release 二进制 **13MB** + 系统/框架依赖 → 预计安装包 **约 40~60MB**（dmg/AppImage 压缩后）。
+- 字体 **22MB**（Noto Sans SC Regular+Medium 各约 10MB）+ release 二进制 **13MB** + 系统/框架依赖 → 预计安装包 **约 40~60MB**（dmg/deb/rpm 压缩后）。
 - 这与需求 §5.5「安装包 < 30MB」冲突。**D9 已决定使用完整 CJK 字体，不做静态子集**；N5 需在 §15 D-N5-1 明确：接受更大包体，或评估运行时按需子集（后续）。
 
 ---
@@ -108,8 +108,8 @@ assets/                 # 与源码仓库一致，构建时嵌入/复制
 
 - macOS：`.app` bundle + `.dmg`；`Info.plist`（标识、版本、最低系统、图标、类 `LSApplicationCategoryType`）。
 - Windows：`.msi`；开始菜单/桌面快捷方式；卸载项；图标；可选升级 GUID。
-- Linux：`.deb`（依赖声明、桌面文件 `.desktop`、图标安装、菜单分类）；`.AppImage`（自包含）。
-- 便携版：macOS `CanScope.app` zip；Windows 便携目录 zip；Linux AppImage 本身即便携。
+- Linux：`.deb` / `.rpm`（依赖声明、桌面文件 `.desktop`、图标安装、菜单分类）。
+- 便携版：macOS `CanScope.app` zip；Windows 便携目录 zip。
 
 ### 4.2 资源与路径
 
@@ -119,7 +119,7 @@ assets/                 # 与源码仓库一致，构建时嵌入/复制
 
 ### 4.3 安装/卸载/升级
 
-- 安装：dmg 拖入 Applications、msi 向导、deb 包管理器、AppImage 直接运行。
+- 安装：dmg 拖入 Applications、msi 向导、deb/rpm 包管理器。
 - 升级：由安装器覆盖安装；用户配置/最近工程/布局保留在 `config_dir`，不受升级影响。
 - 卸载：macOS 拖入废纸篓；Windows 卸载项；deb 包管理器；不自动删除用户配置（文档说明清理路径）。
 - legacy Tauri 版本与原生版共存：使用不同可执行名/包标识时避免冲突；共享 `.canscope` 工程格式，但配置目录不共享（原生 `com.canscope.CanScope`）。
@@ -166,7 +166,7 @@ assets/                 # 与源码仓库一致，构建时嵌入/复制
   "platforms": {
     "macos-aarch64": { "url": "https://…/CanScope-0.5.0-arm64.dmg", "sha256": "…", "size": 0 },
     "windows-x86_64": { "url": "https://…/CanScope-0.5.0-x64.msi", "sha256": "…", "size": 0 },
-    "linux-x86_64-appimage": { "url": "https://…/CanScope-0.5.0-x86_64.AppImage", "sha256": "…", "size": 0 }
+    "linux-x86_64-rpm": { "url": "https://…/CanScope-0.5.0-x86_64.rpm", "sha256": "…", "size": 0 }
   },
   "signature": "base64(ed25519(canonical_payload))"
 }
@@ -184,7 +184,7 @@ assets/                 # 与源码仓库一致，构建时嵌入/复制
 5. 启动安装器：
    - macOS：`open <dmg>`（用户拖入 Applications）；
    - Windows：`ShellExecute`/`cmd /c start msiexec /i <msi>`；
-   - Linux：deb 交给包管理器/文件管理器；AppImage 提示替换（或 `xdg-open` 所在目录）。
+   - Linux：deb/rpm 交给系统包管理器安装。
 6. 提示用户完成安装后重启应用；**应用不退出**（避免安装器等待文件占用；Windows msi 覆盖安装时可由用户关闭）。
 - 下载/校验逻辑放后台线程，UI 轮询状态（与 N4 文件对话框模式一致）。
 
@@ -242,7 +242,7 @@ assets/                 # 与源码仓库一致，构建时嵌入/复制
 | check | ubuntu | `cargo fmt --check`、`cargo clippy`、`cargo test`（headless） |
 | macOS | macos-14 (arm64) | build release、打包 `.app/.dmg`、签名、公证、staple、校验 |
 | Windows | windows-2022 | build release（MSVC）、`.msi`、Authenticode 签名、校验 |
-| Linux | ubuntu-22.04 | build release、`.deb`/AppImage、SHA256 |
+| Linux | ubuntu-22.04 | build release、`.deb`/`.rpm`、SHA256 |
 
 - 缓存 cargo 目标与 registry；发布构建固定 Rust 版本（与本地一致）。
 - 产物上传 GitHub Release；`latest.json` 由发布 job 生成并签名。
