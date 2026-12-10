@@ -88,6 +88,10 @@ jobs:
       - name: Install cargo-packager
         run: cargo install cargo-packager --locked
 
+      - name: Install create-dmg
+        if: runner.os == 'macOS'
+        run: brew install create-dmg
+
       - name: Build macOS DMG
         if: runner.os == 'macOS'
         shell: bash
@@ -102,8 +106,22 @@ jobs:
           fi
           codesign --force --deep --sign - "$app"
           codesign --verify --deep --strict --verbose=2 "$app"
-          hdiutil create -volname "CanScope" -srcfolder "$app" -ov -format UDZO \
-            "../../dist/CanScope_${VERSION}_macos-aarch64.dmg"
+          stage="../../dist/dmg-root"
+          mkdir -p "$stage"
+          cp -R "$app" "$stage/"
+          create-dmg \
+            --overwrite \
+            --volname "CanScope" \
+            --volicon "../../assets/icons/macos/AppIcon.icns" \
+            --window-pos 200 120 \
+            --window-size 640 420 \
+            --icon-size 100 \
+            --icon "CanScope.app" 160 200 \
+            --hide-extension "CanScope.app" \
+            --app-drop-link 480 200 \
+            --format UDZO \
+            "../../dist/CanScope_${VERSION}_macos-aarch64.dmg" \
+            "$stage"
 
       - name: Build Windows installer
         if: runner.os == 'Windows'
