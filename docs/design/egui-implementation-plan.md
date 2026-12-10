@@ -55,7 +55,7 @@
 | 配置目录 | `directories 6` | 跨平台配置/缓存路径 |
 | 序列化 | `serde` + `serde_json` | 工程文件、配置、布局 |
 | 测试 | `egui_kittest 0.37`（dev） | 无头 UI 快照/交互测试 |
-| 打包 | `cargo-packager 0.11` | dmg / msi / deb / AppImage |
+| 打包 | `cargo-packager 0.11` + `cargo-generate-rpm` | dmg / msi / deb / rpm（RPM 使用独立工具） |
 | 更新 | `self_update 1.3` 或安装器 | 阶段 N5 决策 |
 | 日志 | `tracing` + 文件 appender | 诊断与用户反馈 |
 
@@ -301,7 +301,7 @@ impl ChartDataStore {
 | 窗口/DPI | eframe 处理 DPI；多显示器与缩放需三平台实测 |
 | 菜单 | 应用内 Ribbon 为主；macOS 基础 App 菜单（可选） |
 | 配置/缓存 | `directories` 的 config/cache 目录；JSON + 原子写 |
-| 打包 | `cargo-packager`：macOS dmg、Windows msi、Linux deb/AppImage |
+| 打包 | `cargo-packager`：macOS dmg、Windows msi、Linux deb；`cargo-generate-rpm`：Linux rpm |
 | 更新 | `self_update` 或安装器；N5 定案 |
 | 日志 | `tracing` + 滚动文件；错误上报（可选） |
 | 单实例/文件关联 | N5 按需（单实例库/平台注册） |
@@ -448,7 +448,7 @@ main（legacy，可发布）
 | D4 | 表格组件（TableBuilder vs 自绘虚拟列表） | 先用 TableBuilder；不足再自绘 |
 | D5 | 设置迁移策略 | **已定：接受重置**（2026-12-01 决策）；不提供 legacy 设置迁移 |
 | D6 | 无障碍范围 | 键盘操作 + 高对比度；屏幕阅读器后续 |
-| D7 | 更新机制 | **推荐：安装器优先**——内置“检查更新”下载并启动对应平台安装器；后续可选平台更新器（Sparkle / WinSparkle / AppImageUpdate）。理由：三端自替换（尤其 macOS 签名/Windows 占用文件）风险高，安装器流程更可靠 |
+| D7 | 更新机制 | **推荐：安装器优先**——内置“检查更新”下载并启动对应平台安装器；后续可选平台更新器（Sparkle / WinSparkle），Linux 更新交由发行版包管理器。理由：三端自替换（尤其 macOS 签名/Windows 占用文件）风险高，安装器流程更可靠 |
 | D8 | Linux 目标发行版/后端 | **已定：使用 wgpu 默认后端**——macOS Metal、Windows DX12（Vulkan 回退）、Linux Vulkan（GL 回退）；Linux 实机验证 Vulkan 可用性，GL 作兜底 |
 | D9 | CJK 字体与子集策略 | **捆绑完整 Noto Sans SC（OFL）+ JetBrains Mono**；不做静态子集——DBC 信号名与用户输入可能包含任意中文字符，静态子集会缺字；后续若包体不可接受，再评估运行时按需子集 |
 | D10 | 是否引入 egui_dock | 默认否；浮动窗口自研保持现有 UX |

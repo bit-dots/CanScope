@@ -250,7 +250,7 @@ impl ChartDataStore {
 - 文件打开/保存对话框（`rfd` 或框架封装）；
 - 拖放文件打开；
 - 系统菜单（可选，应用内 Ribbon 优先）；
-- 安装包（macOS dmg/pkg、Windows msi/nsis、Linux AppImage/deb）；
+- 安装包（macOS dmg/pkg、Windows msi/nsis、Linux deb/rpm）；
 - 更新机制（自更新或安装器）；
 - 单实例、文件关联（可选）。
 

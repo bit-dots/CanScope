@@ -70,7 +70,7 @@ Release 标题与说明必须写清平台、签名状态、仅离线回放和数
 | macOS | aarch64（Apple Silicon） | `.dmg` | 首发目标 |
 | Windows | x86_64 | NSIS `.exe` 安装包 | 首发目标 |
 | Windows | ARM64 (`aarch64`) | NSIS `.exe` 安装包 | 首发目标 |
-| Linux（Ubuntu 22.04+） | x86_64 | `.deb` / `.AppImage` | 首发目标 |
+| Linux（Ubuntu 22.04+ / RPM 兼容发行版） | x86_64 | `.deb` / `.rpm` | 首发目标 |
 
 首版不构建 Intel macOS 或 Linux ARM64。CI workflow 仅生成 artifacts，不会自动创建 GitHub Release。
 
@@ -99,7 +99,7 @@ CanScope_0.1.0-preview.1_macos-aarch64.dmg
 CanScope_0.1.0-preview.1_windows-x86_64-setup.exe
 CanScope_0.1.0-preview.1_windows-aarch64-setup.exe
 CanScope_0.1.0-preview.1_linux-x86_64.deb
-CanScope_0.1.0-preview.1_linux-x86_64.AppImage
+CanScope_0.1.0-preview.1_linux-x86_64.rpm
 SHA256SUMS
 ```
 
@@ -203,14 +203,14 @@ cargo test -p canscope-desktop -p canscope-app-core --locked
 
 1. 推送符合版本号的 `v*-preview.*` tag，或手动运行 `.github/workflows/preview-packages.yml`；
 2. 等待测试、macOS ARM64、Windows x64/ARM64 与 Linux x86_64 构建及校验和 job 全部通过；
-3. 从 workflow run 下载唯一的 `preview-packages` artifact，其中包含 `.dmg`、`.exe`、`.deb`、`.AppImage` 和 `SHA256SUMS`；
+3. 从 workflow run 下载唯一的 `preview-packages` artifact，其中包含 `.dmg`、`.exe`、`.deb`、`.rpm` 和 `SHA256SUMS`；
 4. 确认 tag 与 Cargo 版本一致，并只使用此 CI artifact 进行后续发布。
 
 手动触发 workflow 只会生成 artifact，不会创建 GitHub Release。安装包不得通过本机重新打包或替换。
 
 ### 4.3 CI 校验和
 
-workflow 在 CI 中对 DMG、两个 Windows 安装器、DEB 与 AppImage 生成 `SHA256SUMS`，并验证清单后将五个安装包与校验清单上传到 `preview-packages` artifact。本机不生成或覆盖校验清单；发布时保留 CI 文件名与内容。
+workflow 在 CI 中对 DMG、两个 Windows 安装器、DEB 与 RPM 生成 `SHA256SUMS`，并验证清单后将五个安装包与校验清单上传到 `preview-packages` artifact。本机不生成或覆盖校验清单；发布时保留 CI 文件名与内容。
 
 ---
 
@@ -251,7 +251,7 @@ gh release create v0.1.0-preview.1 \
   CanScope_0.1.0-preview.1_windows-x86_64-setup.exe \
   CanScope_0.1.0-preview.1_windows-aarch64-setup.exe \
   CanScope_0.1.0-preview.1_linux-x86_64.deb \
-  CanScope_0.1.0-preview.1_linux-x86_64.AppImage \
+  CanScope_0.1.0-preview.1_linux-x86_64.rpm \
   SHA256SUMS \
   --prerelease \
   --title "CanScope 0.1.0-preview.1" \
@@ -264,7 +264,7 @@ gh release create v0.1.0-preview.1 \
 2. Choose a tag：`v0.1.0-preview.1`；
 3. Release title：`CanScope 0.1.0-preview.1`；
 4. 勾选 **Set as a pre-release**（不要勾 Latest）；
-5. 上传 CI `preview-packages` artifact 中的 DMG、两个 Windows 安装器、Linux DEB/AppImage 与 `SHA256SUMS`；
+5. 上传 CI `preview-packages` artifact 中的 DMG、两个 Windows 安装器、Linux DEB/RPM 与 `SHA256SUMS`；
 6. 粘贴发布说明（附录 A 模板）；
 7. **Publish release**。
 
@@ -299,7 +299,7 @@ git tag -d v0.1.0-preview.1
 
 - `workflow_dispatch` 可手动构建；推送 `v*-preview.*` tag 时自动构建；
 - 先运行格式检查和测试，再分别在 Apple Silicon macOS、`windows-latest` x64、`windows-11-arm` ARM64 与 Ubuntu 22.04 Linux x86_64 runner 构建；
-- macOS 产物 ad-hoc 签名并封装为 DMG；Windows 使用 NSIS 为 x64 和 ARM64 生成未签名安装器；Linux 生成 DEB 与 AppImage；
+- macOS 产物 ad-hoc 签名并封装为 DMG；Windows 使用 NSIS 为 x64 和 ARM64 生成未签名安装器；Linux x86_64 生成 DEB 与 RPM；
 - 独立 job 汇总五种安装包、生成并验证 `SHA256SUMS`，上传为 `preview-packages` artifact；
 - workflow 的 `contents` 权限为只读，不创建 GitHub Release；CI 检查通过后由维护者手动发布；
 - 本机不执行打包或生成安装包。Actions artifact 才是唯一可发布构建。
@@ -326,8 +326,8 @@ git tag -d v0.1.0-preview.1
 
 ### Linux
 
-- Ubuntu 22.04+ x86_64：使用 `.deb` 安装包，或下载 `.AppImage`；
-- 运行 AppImage 前先执行 `chmod +x CanScope_*_linux-x86_64.AppImage`，再双击或从终端启动；
+- Ubuntu 22.04+ x86_64：使用软件安装器安装 `.deb`，或运行 `sudo apt install ./CanScope_*_linux-x86_64.deb`；
+- RPM 兼容发行版 x86_64：运行 `sudo dnf install ./CanScope_*_linux-x86_64.rpm`；
 - 请校验 SHA256。
 
 ### 校验和
@@ -399,12 +399,12 @@ Windows 可用 `certutil -hashfile <file> SHA256` 对照。
 ## 平台
 - macOS Apple Silicon（aarch64）：CanScope_0.1.0-preview.1_macos-aarch64.dmg
 - Windows x64：CanScope_0.1.0-preview.1_windows-x86_64-setup.exe
-- Linux x86_64（Ubuntu 22.04+）：CanScope_0.1.0-preview.1_linux-x86_64.deb / CanScope_0.1.0-preview.1_linux-x86_64.AppImage
+- Linux x86_64：CanScope_0.1.0-preview.1_linux-x86_64.deb / CanScope_0.1.0-preview.1_linux-x86_64.rpm
 
 ## 安装
 - macOS：见下方 Gatekeeper 放行步骤
 - Windows：SmartScreen → 更多信息 → 仍要运行
-- Linux：DEB 包可由软件中心安装；AppImage 先执行 `chmod +x CanScope_*_linux-x86_64.AppImage` 再运行
+- Linux：DEB 包可由软件中心安装；RPM 包可通过 `sudo dnf install ./CanScope_*_linux-x86_64.rpm` 安装
 
 ## 已知限制
 - 仅离线回放；无在线采集/硬件连接
