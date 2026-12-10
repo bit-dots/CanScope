@@ -430,6 +430,12 @@ fn render_about_dialog(ctx: &egui::Context, open: &mut bool) {
                     );
                     ui.label("离线 CAN 日志解析、回放与 DBC 信号分析工具");
                 });
+                ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+                    if components::icon_button(ui, Lucide::X, 16.0, "关闭关于窗口", true).clicked()
+                    {
+                        *open = false;
+                    }
+                });
             });
 
             ui.add_space(16.0);
@@ -452,12 +458,6 @@ fn render_about_dialog(ctx: &egui::Context, open: &mut bool) {
             ui.horizontal_wrapped(|ui| {
                 ui.hyperlink_to("GPL-3.0-only", LICENSE_URL);
                 ui.hyperlink_to("第三方声明", THIRD_PARTY_NOTICES_URL);
-            });
-            ui.add_space(20.0);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if components::button(ui, "关闭", components::ButtonVariant::Default).clicked() {
-                    *open = false;
-                }
             });
         });
     if response.should_close() {
@@ -711,5 +711,12 @@ mod tests {
         assert!(harness.query_by_label(ABOUT_VERSION_LABEL).is_some());
         assert!(harness.query_by_label("GPL-3.0-only").is_some());
         assert!(harness.query_by_label("第三方声明").is_some());
+
+        let title_rect = harness.get_by_label("CanScope").rect();
+        let close_button = harness.get_by_role_and_label(egui::Role::Button, "关闭关于窗口");
+        assert!(close_button.rect().left() > title_rect.right());
+        close_button.click();
+        harness.run();
+        assert!(harness.query_by_label("CanScope").is_none());
     }
 }
