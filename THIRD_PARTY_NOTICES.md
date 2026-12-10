@@ -1,6 +1,6 @@
 # Third-Party Notices
 
-This notice covers the combined third-party Rust runtime dependencies for the CanScope desktop preview on `aarch64-apple-darwin` and `x86_64-pc-windows-msvc`. The first inventory lists the 209 macOS crates; the second lists 39 Windows-only crates, for 248 crates across both targets. Versions and SPDX license expressions come from Cargo package metadata. First-party workspace crates are covered by the root `GPL-3.0-only` license and are excluded here.
+This notice covers the combined third-party Rust runtime dependencies for the CanScope desktop preview on `aarch64-apple-darwin`, `x86_64-pc-windows-msvc`, and `aarch64-pc-windows-msvc`. The first inventory lists the 209 macOS crates; the second lists 40 Windows-only crates across both Windows architectures, for 249 crates across these targets. `core_detect` and `windows_x86_64_msvc` are x64-specific; `windows_aarch64_msvc` is ARM64-specific. Versions and SPDX license expressions come from Cargo package metadata. First-party workspace crates are covered by the root `GPL-3.0-only` license and are excluded here.
 
 The application uses `egui-lucide` for Lucide icons (https://lucide.dev). The Rust dependency inventory and applicable license texts, including package-specific copyright notices, follow.
 
@@ -228,10 +228,10 @@ The `aarch64-apple-darwin` runtime dependency graph contains 209 third-party cra
 | `zune-core` | 0.5.4 | `MIT OR Apache-2.0 OR Zlib` |
 | `zune-jpeg` | 0.5.15 | `MIT OR Apache-2.0 OR Zlib` |
 
-### Windows x64-only runtime dependencies
+### Windows-only runtime dependencies
 
-These 39 crates are additional to the macOS inventory above and are present in
-the `x86_64-pc-windows-msvc` runtime dependency graph.
+These 40 crates are additional to the macOS inventory above and are present in
+the Windows x64 and ARM64 runtime dependency graphs.
 
 | Crate | Version | SPDX license expression |
 |---|---:|---|
@@ -273,6 +273,7 @@ the `x86_64-pc-windows-msvc` runtime dependency graph.
 | `windows-sys` | 0.61.2 | `MIT OR Apache-2.0` |
 | `windows-targets` | 0.52.6 | `MIT OR Apache-2.0` |
 | `windows-threading` | 0.2.1 | `MIT OR Apache-2.0` |
+| `windows_aarch64_msvc` | 0.52.6 | `MIT OR Apache-2.0` |
 | `windows_x86_64_msvc` | 0.52.6 | `MIT OR Apache-2.0` |
 
 ## License texts and attributions
