@@ -139,7 +139,6 @@ jobs:
           create-dmg \
             --overwrite \
             --volname "CanScope" \
-            --volicon "../../assets/icons/macos/AppIcon.icns" \
             --window-pos 200 120 \
             --window-size 640 420 \
             --icon-size 100 \
