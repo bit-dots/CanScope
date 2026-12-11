@@ -66,3 +66,6 @@ thiserror.workspace = true
 
 [dev-dependencies]
 egui_kittest = "0.37"
+
+[build-dependencies]
+embed-resource = "3.0.12"
