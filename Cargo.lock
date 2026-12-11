@@ -856,6 +856,7 @@ dependencies = [
  "egui-wgpu",
  "egui_extras",
  "egui_kittest",
+ "embed-resource",
  "image",
  "parking_lot",
  "rfd 0.18.0",
