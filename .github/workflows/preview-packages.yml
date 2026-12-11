@@ -144,7 +144,6 @@ jobs:
             --window-size 640 420 \
             --icon-size 128 \
             --icon "CanScope.app" 160 200 \
-            --text-size 18 \
             --hide-extension "CanScope.app" \
             --app-drop-link 480 200 \
             --format UDZO \
