@@ -263,7 +263,7 @@ fn render_tab_content(
         RibbonTab::Project => {
             let can_edit_config = state.session.playback.state == PlaybackStatus::Stopped;
             group(ui, "项目资源", |ui| {
-                if ribbon_button(ui, Lucide::FolderTree, "资源管理器", true, "打开资源管理器")
+                if ribbon_button(ui, Lucide::FolderTree, "资源管理", true, "打开资源管理")
                     .clicked()
                 {
                     events.push(state.apply(Command::OpenPanel(PanelKind::Resource)));
@@ -679,7 +679,7 @@ mod tests {
 
         harness.get_by_label("项目").click();
         harness.run();
-        harness.get_by_label("资源管理器").click();
+        harness.get_by_label("资源管理").click();
         harness.run();
         drop(harness);
 

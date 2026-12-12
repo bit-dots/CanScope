@@ -243,7 +243,7 @@ fn render_content(
                 (
                     Lucide::ChartNoAxesCombined,
                     "CAN 分析",
-                    "打开报文监控与资源管理器，适合从 CAN 日志开始分析。",
+                    "打开报文监控与资源管理，适合从 CAN 日志开始分析。",
                     NewProjectTemplate::CanAnalysis,
                 ),
                 (
@@ -255,7 +255,7 @@ fn render_content(
                 (
                     Lucide::FolderOpen,
                     "空白工作区",
-                    "仅打开资源管理器，按自己的习惯安排工作区。",
+                    "仅打开资源管理，按自己的习惯安排工作区。",
                     NewProjectTemplate::BlankWorkspace,
                 ),
             ];
