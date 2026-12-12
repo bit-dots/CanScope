@@ -319,7 +319,7 @@ import { Database, FilePlus, Link, CircleHelp, X } from 'lucide-solid';
 | ✕ (关闭) | `X` | 标题栏关闭按钮 |
 | 📄 (文件) | `File` | 数据库管理 - 文件图标 |
 | 🗄 (数据库) | `Database` | Ribbon - 数据库按钮 |
-| 📁 (资源管理器) | `FolderOpen` | Ribbon - 资源管理器按钮 |
+| 📁 (资源管理) | `FolderOpen` | Ribbon - 资源管理按钮 |
 
 ---
 

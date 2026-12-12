@@ -201,7 +201,7 @@ egui-lucide = "0.2.0"                                    # 依赖 egui ^0.37
 | Ribbon：在线/启动/停止 | `Radio`、`Play`、`Square` |
 | Ribbon：报文发送/监控/曲线 | `Send`、`Monitor`、`ChartLine` |
 | Ribbon：记录器/开始/停止记录/数据回放 | `Circle`、`CircleDot`、`Square`、`FilePlay` |
-| Ribbon：通道/数据库/资源管理器 | `Network`、`Database`、`FolderOpen` |
+| Ribbon：通道/数据库/资源管理 | `Network`、`Database`、`FolderOpen` |
 | 错误/警告/成功 | `CircleAlert`、`TriangleAlert`、`CircleCheck` |
 
 - 替换现有文本符号：`×`→`X`、`—`→`Minus`、`●/○`→`Circle`/`CircleDot`、`▾/▸`→`ChevronDown/Right`；
@@ -234,7 +234,7 @@ egui-lucide = "0.2.0"                                    # 依赖 egui ^0.37
   - Tab 行 34px：`文件 / 项目 / 分析 / 标定 / 诊断 / 仿真 / 采集 / 视图 / 工具 / 帮助`；未打开工程时只显示「文件」，打开后全部显示；默认激活「分析」。
   - Tab 视觉：无边框、4px 上圆角；hover `bg-tertiary`；激活 `bg-tertiary` + 2px `ACCENT` 底边；「文件」特殊态打开 Backstage。
   - 内容区 ≥86px，按 Tab 显示分组：
-    - **项目**：资源管理器打开工作区左侧全高资源面板；通道配置、数据库管理分别打开独立对话框；
+    - **项目**：资源管理打开工作区左侧全高资源面板；通道配置、数据库管理分别打开独立对话框；
     - **分析**：连接/测量（在线/启动/停止，禁用态按回放状态）、报文（报文发送占位/报文监控/曲线）、记录与回放（记录器/开始记录/停止记录占位/数据回放）；
     - **标定/诊断/仿真/采集/视图/工具/帮助**：与 legacy 一致，全部显示「功能开发中」占位；**「工具」保持占位，不接设置**（2026-12-04 决策；设置入口仍在启动页/状态栏）。
   - 分组标题 11/600 + 16px Lucide 图标按钮；分组间 1px 分隔；横向溢出滚动（fade mask 可选）；按钮 active/disabled/tooltip。

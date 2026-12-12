@@ -320,7 +320,7 @@ pub struct DbcRegistry {
 - 解码：`decode_frame(logical_bus, &frame)`；停用通道不解码但报文照常显示。
 - 通道 0..15、显示 CAN 1..16；无绑定通道不解码。
 
-### 8.2 资源管理器（`ui/resource.rs`）
+### 8.2 资源管理（`ui/resource.rs`）
 
 - 左侧固定侧栏，两个 Tab：**项目资源**（数据库 / CAN 日志 / 工作区面板）与**网络**（`CAN N → sender → message → signal`，按 busId/sender 排序）。
 - 统一搜索（大小写不敏感，匹配路径/`CAN N`/ID（含 0x）/信号名/单位）；搜索时自动展开。
