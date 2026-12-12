@@ -152,7 +152,7 @@ impl AppState {
                             PanelKind::Chart => "图形曲线".to_string(),
                             PanelKind::FrameMonitor => "报文".to_string(),
                             PanelKind::Playback => "回放".to_string(),
-                            PanelKind::Resource => "资源管理器".to_string(),
+                            PanelKind::Resource => "资源管理".to_string(),
                             PanelKind::Placeholder => "面板".to_string(),
                         },
                         rect,
@@ -193,7 +193,7 @@ impl AppState {
                         id,
                         kind,
                         title: match kind {
-                            PanelKind::Resource => "资源管理器".to_string(),
+                            PanelKind::Resource => "资源管理".to_string(),
                             PanelKind::Placeholder => "面板".to_string(),
                             PanelKind::Chart => "图形曲线".to_string(),
                             PanelKind::FrameMonitor => "报文".to_string(),
@@ -762,7 +762,7 @@ mod tests {
         assert_eq!(second, Event::PanelFocused(first_id));
         assert_eq!(state.panels.len(), 1);
         assert_eq!(state.panels[0].kind, PanelKind::Resource);
-        assert_eq!(state.panels[0].title, "资源管理器");
+        assert_eq!(state.panels[0].title, "资源管理");
         assert_eq!(state.panels[0].snap, SnapState::Left);
         assert_eq!(state.panels[0].rect.width, 280.0);
     }
