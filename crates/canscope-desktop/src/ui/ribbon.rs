@@ -11,7 +11,7 @@ use crate::ui::resource::ResourcePanelState;
 const RIBBON_HEIGHT: f32 = 121.0;
 const TAB_HEIGHT: f32 = 34.0;
 const CONTENT_HEIGHT: f32 = RIBBON_HEIGHT - TAB_HEIGHT;
-const GROUP_BUTTON_SIZE: Vec2 = Vec2::new(72.0, 52.0);
+const GROUP_BUTTON_SIZE: Vec2 = Vec2::new(56.0, 52.0);
 const ABOUT_ICON_BYTES: &[u8] = include_bytes!("../../../../assets/icons/icon.png");
 const PROJECT_URL: &str = "https://github.com/bit-dots/CanScope";
 const ISSUES_URL: &str = "https://github.com/bit-dots/CanScope/issues";
@@ -473,7 +473,10 @@ fn render_about_dialog(ctx: &egui::Context, open: &mut bool) {
 fn group(ui: &mut Ui, label: &str, add_buttons: impl FnOnce(&mut Ui)) {
     let palette = crate::theme::palette(ui.ctx());
     ui.vertical(|ui| {
-        let buttons = ui.horizontal(|ui| add_buttons(ui));
+        let buttons = ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            add_buttons(ui);
+        });
         ui.add_space(2.0);
         ui.allocate_ui_with_layout(
             Vec2::new(buttons.response.rect.width(), 14.0),
@@ -598,6 +601,25 @@ mod tests {
         assert!(
             (caption.center().x - button_group_center).abs() <= 1.0,
             "Ribbon group caption should be horizontally centered below its buttons"
+        );
+    }
+
+    #[test]
+    fn ribbon_buttons_have_compact_spacing() {
+        let mut state = AppState::default();
+        let mut ribbon = RibbonState::default();
+        let mut resource_panel = ResourcePanelState::default();
+        let harness = Harness::builder().allow_missing_glyphs().build_ui(|ui| {
+            render_with_state(ui, &mut state, &mut ribbon, &mut resource_panel, true);
+        });
+
+        let first = harness.get_by_label("离线分析").rect();
+        let second = harness.get_by_label("在线采集").rect();
+
+        assert_eq!(first.width(), 56.0);
+        assert!(
+            (second.left() - first.right() - 2.0).abs() <= 1.0,
+            "Adjacent ribbon buttons should have a 2px gap"
         );
     }
 
