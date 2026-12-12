@@ -438,7 +438,7 @@ function App() {
   };
 
   const PANEL_DEFS = [
-    { id: 'resource-manager', title: '资源管理器', defaultVisible: true, defaultPosition: { x: 0, y: 0, width: 280, height: 600 } },
+    { id: 'resource-manager', title: '资源管理', defaultVisible: true, defaultPosition: { x: 0, y: 0, width: 280, height: 600 } },
     { id: 'signal-decode', title: '信号解析', defaultVisible: false, defaultPosition: { x: 340, y: 20, width: 300, height: 400 } },
     { id: 'frame-monitor', title: '报文监控', defaultVisible: false, defaultPosition: { x: 300, y: 0, width: 600, height: 400 } },
     { id: 'chart', title: '图形曲线', defaultVisible: false, defaultPosition: { x: 300, y: 24, width: 960, height: 540 } },

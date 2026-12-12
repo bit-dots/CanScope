@@ -164,7 +164,7 @@ const Ribbon: Component<RibbonProps> = (props) => {
         {activeTab() === 'project' && (
           <div class="ribbon__groups" onScroll={handleGroupsScroll} ref={groupsRef}>
             <RibbonGroup label="项目资源">
-              <RibbonButton icon={<FolderOpen size={16} />} label="资源管理器" onClick={props.onOpenResourceManager} />
+              <RibbonButton icon={<FolderOpen size={16} />} label="资源管理" onClick={props.onOpenResourceManager} />
               <RibbonButton
                 icon={<Network size={16} />}
                 label="通道"

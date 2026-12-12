@@ -33,7 +33,7 @@ const PROJECT_TEMPLATES: Array<{
   {
     id: 'can-analysis',
     name: 'CAN 分析',
-    description: '打开报文监控与资源管理器，适合从 CAN 日志开始分析。',
+    description: '打开报文监控与资源管理，适合从 CAN 日志开始分析。',
     icon: ChartLine,
   },
   {
@@ -45,7 +45,7 @@ const PROJECT_TEMPLATES: Array<{
   {
     id: 'blank-workspace',
     name: '空白工作区',
-    description: '仅打开资源管理器，按自己的习惯安排工作区。',
+    description: '仅打开资源管理，按自己的习惯安排工作区。',
     icon: FolderOpen,
   },
 ];
