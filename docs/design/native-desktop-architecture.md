@@ -22,7 +22,7 @@
 - 决策：原生 Rust UI + wgpu；接受重写全部 UI，并自行适配中文 IME / 文本编辑。
 - Tauri + WebView 版本保留为 legacy 可运行基线，直到功能对照通过。
 - Spike 完成：表格、图表、中文 IME / 文本编辑、多窗口 + 联动均已验证通过（§7.6）；§7.5 加权结果 **egui 4.45 / iced 3.90**，已选定 **egui / eframe**。详细实施方案见 [egui-implementation-plan.md](egui-implementation-plan.md)。
-- N1–N4 已完成（`egui-n1` 至 `egui-n4`）；N4.5 UI 设计系统与视觉打磨正在实施。N4.5 全页面视觉回归/三平台验收尚未完成；N4 真实窗口/WGPU 性能测量仍待补齐。N5 发布与 N6 稳定切换尚未开始，当前阶段状态以 [egui-implementation-plan.md](egui-implementation-plan.md) 为准。
+- N1–N4 已完成（`egui-n1` 至 `egui-n4`）；N4.5 UI 设计系统与三平台视觉验收已完成；N5 已按 v0.1.0-preview.1 预览版范围完成，真实窗口/WGPU 性能测量已纳入验收。代码签名/公证、自动更新、应用内日志文件写入与命令行/拖放打开延后至后续版本。N6 稳定与切换尚未开始；当前阶段状态以 [egui-implementation-plan.md](egui-implementation-plan.md) 为准。
 - 旧 WebView 方案中已提交的 `5f16c28` 仅存在于 legacy 代码，原生化后不再相关。
 
 **常用命令**

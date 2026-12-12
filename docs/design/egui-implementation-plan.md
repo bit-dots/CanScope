@@ -14,7 +14,7 @@
 - 开发者/agent 先读 [native-desktop-architecture.md](native-desktop-architecture.md) 的 §1（需求）、§2（决策）、§4（数据层），再按本文实施。
 - **Legacy 参照原则**：legacy 用于理解既有功能意图、交互语义和视觉方向，不是原生实现的模板；不得机械照搬 DOM/CSS 结构、像素布局或 Web 专属交互。应优先采用 egui 的布局、`Painter`、响应与状态模型实现；在保留用户目标和关键行为的前提下，按 egui 特性调整细节，并验证适配后的交互结果。
 - **不要更换技术栈**（egui/eframe + wgpu），除非本文 §15 的退出条件被触发并修订文档。
-- 当前状态（2026-12-07）：N0 Spike 完成；N1 `canscope-chartdata`（tag `egui-n1`）、N2 应用外壳（tag `egui-n2`）、N3 图表交互（tag `egui-n3`）完成；**N4 其余面板与真实数据接入完成（功能与手工验收，统一基准已接入；待真实窗口/WGPU 性能测量）**；N4.5 UI 设计系统详细设计已进入实施，图表面板交互与视觉持续打磨中；**N4.5 全页面视觉验收、回归截图及三平台验收尚未完成**；N5 平台集成与发布、N6 稳定与切换尚未开始，分别以 [n5-release-detailed-design.md](n5-release-detailed-design.md) 与本文 §12/§13 为计划依据。命令行/拖放打开、运行日志写文件按决策延后（不影响 N4），Ribbon 播放控制保留在回放面板。开发分支 `egui`，本地开发、暂不 push。
+- 当前状态（截至 2026-12-12）：N0 Spike、N1 `canscope-chartdata`（tag `egui-n1`）、N2 应用外壳（tag `egui-n2`）、N3 图表交互（tag `egui-n3`）和 N4 其余面板与真实数据接入均已完成；N4 真实窗口/WGPU 性能测量已在 N5 验收中完成。**N4.5 UI 设计系统与视觉打磨已完成**，包括全页面验收、回归截图及三平台/DPI 视觉回归。**N5 平台集成与发布已按 v0.1.0-preview.1 预览版范围完成**；代码签名/公证、自动更新、应用内日志文件写入及命令行/拖放打开不属于本次预览版交付，详见 [n5-release-detailed-design.md](n5-release-detailed-design.md)。N6 稳定与切换尚未开始。Ribbon 播放控制保留在回放面板。
 - 基准与结果见 [native-desktop-architecture.md](native-desktop-architecture.md) §7.6；基准代码与运行说明保留在 `spike` 分支（不纳入 main）。
 
 ---
@@ -56,12 +56,12 @@
 | 序列化 | `serde` + `serde_json` | 工程文件、配置、布局 |
 | 测试 | `egui_kittest 0.37`（dev） | 无头 UI 快照/交互测试 |
 | 打包 | `cargo-packager 0.11` + `cargo-generate-rpm` | dmg / msi / deb / rpm（RPM 使用独立工具） |
-| 更新 | `self_update 1.3` 或安装器 | 阶段 N5 决策 |
+| 更新 | 预览版不提供应用内自动更新；后续版本再决策 | N5 预览范围已明确 |
 | 日志 | `tracing` + 文件 appender | 诊断与用户反馈 |
 
 **版本纪律**：egui/eframe/egui-wgpu/egui_extras 固定同一 minor（0.37.x）；升级需单独评审（egui 仍为 0.x，API 会变）。
 
-**许可**：egui/eframe/egui_extras/wgpu/egui_kittest 均为 MIT/Apache-2.0；rfd 为 MIT/Apache；自更新与打包工具需在 N5 复核。
+**许可**：egui/eframe/egui_extras/wgpu/egui_kittest 均为 MIT/Apache-2.0；rfd 为 MIT/Apache；自更新未纳入当前预览版，打包与分发策略见 N5 完成记录。
 
 **字体体系**（详见 [typography.md](typography.md)）：
 - UI/标签：**IBM Plex Sans**（OFL-1.1）；
@@ -302,7 +302,7 @@ impl ChartDataStore {
 | 菜单 | 应用内 Ribbon 为主；macOS 基础 App 菜单（可选） |
 | 配置/缓存 | `directories` 的 config/cache 目录；JSON + 原子写 |
 | 打包 | `cargo-packager`：macOS dmg、Windows msi、Linux deb；`cargo-generate-rpm`：Linux rpm |
-| 更新 | `self_update` 或安装器；N5 定案 |
+| 更新 | 当前预览版不提供应用内自动更新；后续版本再定 |
 | 日志 | `tracing` + 滚动文件；错误上报（可选） |
 | 单实例/文件关联 | N5 按需（单实例库/平台注册） |
 
@@ -333,8 +333,8 @@ impl ChartDataStore {
 | N2 | 应用外壳 + 图表原型 | eframe 启动、Ribbon/侧栏/状态栏骨架、浮动窗口管理、单个图表窗口（wgpu） | 5~7 周 |
 | N3 | 图表交互完整（单面板） | 交互完整、分轨/独立轴、暂停/测量/吸附/时间格式；多图表窗口与联动不在本次迁移范围（留待未来产品升级） | 3~4 周 |
 | N4 | 迁移其余面板 + 真实数据接入（**已完成**） | 解析/回放/DBC 接入；报文表格、回放、资源/通道、信号树、工程/设置对话框、启动页；命令行/拖放打开延后至产品成型后 | 完成 |
-| N4.5 | UI 设计系统与打磨 | 设计 token/排版收口、组件库、Lucide 图标、Ribbon Tab + Backstage、表格/图表/对话框视觉、三平台快照；N5 发布前置 | 4~6 周 |
-| N5 | 平台集成与发布 | 打包、签名/公证、安装器优先更新、日志与诊断、三平台验证（rfd 已在 N4 接入；拖放/CLI 延后） | 3~5 周 |
+| N4.5 | UI 设计系统与打磨（**已完成**） | 设计 token/排版收口、组件库、Lucide 图标、Ribbon Tab + Backstage、表格/图表/对话框视觉、三平台快照 | 完成 |
+| N5 | 平台集成与发布（**预览版范围已完成**） | 三平台打包与发布、CI、平台验证；签名/公证、自动更新、日志文件写入及拖放/CLI 延后 | 完成 |
 | N6 | 稳定与切换 | 功能对照、性能回归、默认发布切换、legacy 保留 | 3~5 周 |
 
 合计约 **6~12 个月**（小团队，含稳定期）。

@@ -40,9 +40,11 @@ Release 标题与说明必须写清平台、签名状态、仅离线回放和数
 
 > 以下带 **[阻断]** 的项未完成，不得发布任何打包产物；其余项按预览范围决定。
 
+> **当前状态（2026-12-12）**：v0.1.0-preview.1 已按预览版范围完成发布。本文清单保留为后续发布复用的门禁；代码签名/公证与应用内自动更新不属于该预览版范围，具体限制见发布说明。
+
 ### 1.1 代码与构建
 
-- **[阻断] 字体可随包运行**。当前 `fonts.rs` 使用 `env!("CARGO_MANIFEST_DIR")` 从源码树读取字体，打包后路径失效（中文会回退失败/豆腐块）。必须改为内嵌或资源目录解析（见 §3.1）。
+- **[阻断] 字体可随包运行**。预览版打包已完成字体随包运行验证；后续打包仍须确保字体资源与许可文件一并分发（见 §3.1）。
 - **[阻断] 版本号**：`crates/canscope-desktop/Cargo.toml` 改为 `0.1.0-preview.1`（或对应 preview 序号）。
 - **[阻断] 打包元数据**：`[package.metadata.packager]` 配置产品名、标识、图标、许可资源（见 §3.2）。
 - **[阻断] 应用图标**：已有 `assets/icons/macos/AppIcon.icns`、`assets/icons/windows-round/app.ico`、`assets/icons/icon.png`，确认被 packager 引用；启动后 Dock/任务栏图标正确。
@@ -51,7 +53,7 @@ Release 标题与说明必须写清平台、签名状态、仅离线回放和数
 - **[阻断] 测试与格式**：`cargo test -p canscope-desktop -p canscope-app-core --locked` 全绿，`cargo fmt --check` 与 `cargo clippy --workspace --all-targets --locked` 通过（`--locked` 确保 `Cargo.lock` 一致性，CI 中不要使用 `--offline`）。
 - **[阻断] 发布说明**：`docs/releases/0.1.0-preview.1.md` 包含所有目标架构的安装步骤和限制；发布时附上与本次 CI artifacts 完全匹配的 `SHA256SUMS`。
 - **[建议] 日志与诊断**：应用内日志文件写入尚未实现；预览版至少说明如何用日志面板「导出 CSV」。对外公开预览建议先补文件日志与 panic 捕获。
-- **[建议] N4.5 视觉验收**：U9 的三平台/DPI/legacy 对照尚未完成；预览版需在说明中标注 UI 可能继续调整。
+- **[建议] N4.5 视觉验收**：U9 的逐页面 legacy 对照、三平台/DPI 视觉回归已完成（2026-12-12）。
 
 ### 1.2 GitHub 仓库前提
 
