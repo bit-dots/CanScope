@@ -1,8 +1,6 @@
-use std::collections::{HashMap, VecDeque};
-use std::sync::Arc;
-
-use canscope_core::{CanFrame, CanFrameStream, SeekError, StreamMetadata};
+use canscope_core::{CanFrame, SeekError, StreamMetadata, TraceRecord, TraceRecordStream};
 use canscope_dbc::{Dbc, DecodedSignal};
+use std::collections::{HashMap, VecDeque};
 
 use crate::error::PlaybackError;
 
@@ -19,17 +17,8 @@ pub enum PlaybackState {
 pub struct PlaybackFrame {
     pub timestamp: f64,
     pub source_index: Option<usize>,
-    pub source_bus_id: u8,
-    pub bus_id: u8,
-    pub can_id: u32,
-    pub is_extended: bool,
-    pub is_remote: bool,
-    pub is_fd: bool,
-    pub is_brs: bool,
-    pub is_error: bool,
-    pub is_tx: bool,
-    pub dlc: u8,
-    pub data: Arc<[u8; 64]>,
+    pub source_bus_id: Option<u8>,
+    pub record: TraceRecord,
     pub message_name: Option<String>,
     pub signals: Option<Vec<DecodedSignal>>,
 }
@@ -39,20 +28,32 @@ impl From<CanFrame> for PlaybackFrame {
         Self {
             timestamp: f.timestamp,
             source_index: None,
-            source_bus_id: f.bus_id,
-            bus_id: f.bus_id,
-            can_id: f.can_id,
-            is_extended: f.is_extended,
-            is_remote: f.is_remote,
-            is_fd: f.is_fd,
-            is_brs: f.is_brs,
-            is_error: f.is_error,
-            is_tx: f.is_tx,
-            dlc: f.dlc,
-            data: Arc::new(f.data),
+            source_bus_id: Some(f.bus_id),
+            record: TraceRecord::Can(f),
             message_name: None,
             signals: None,
         }
+    }
+}
+
+impl PlaybackFrame {
+    pub fn can_frame(&self) -> Option<&CanFrame> {
+        match &self.record {
+            TraceRecord::Can(frame) => Some(frame),
+            TraceRecord::Lin(_) => None,
+        }
+    }
+
+    pub fn can_frame_mut(&mut self) -> Option<&mut CanFrame> {
+        match &mut self.record {
+            TraceRecord::Can(frame) => Some(frame),
+            TraceRecord::Lin(_) => None,
+        }
+    }
+
+    pub fn set_timestamp(&mut self, timestamp: f64) {
+        self.timestamp = timestamp;
+        self.record.set_timestamp(timestamp);
     }
 }
 
@@ -68,7 +69,7 @@ pub struct PlaybackEngine<S> {
     recent_timestamps: VecDeque<f64>,
 }
 
-impl<S: CanFrameStream> PlaybackEngine<S> {
+impl<S: TraceRecordStream> PlaybackEngine<S> {
     pub fn new(stream: S) -> Self {
         Self {
             stream,
@@ -96,26 +97,44 @@ impl<S: CanFrameStream> PlaybackEngine<S> {
         frame: &mut PlaybackFrame,
         logical_bus_id: u8,
     ) -> Result<(), PlaybackError> {
-        frame.bus_id = logical_bus_id;
-        let can_frame = CanFrame {
-            timestamp: frame.timestamp,
-            bus_id: logical_bus_id,
-            can_id: frame.can_id,
-            is_extended: frame.is_extended,
-            is_remote: frame.is_remote,
-            is_fd: frame.is_fd,
-            is_brs: frame.is_brs,
-            is_error: frame.is_error,
-            is_tx: frame.is_tx,
-            dlc: frame.dlc,
-            data: *frame.data,
+        let Some(mut can_frame) = frame.can_frame().cloned() else {
+            return Ok(());
         };
-        let dbc = self.dbcs.get(&logical_bus_id).filter(|_| !frame.is_error);
+        can_frame.bus_id = logical_bus_id;
+        let dbc = self
+            .dbcs
+            .get(&logical_bus_id)
+            .filter(|_| !can_frame.is_error);
         frame.signals = dbc.map(|dbc| dbc.decode_frame(&can_frame)).transpose()?;
         frame.message_name = dbc
-            .and_then(|dbc| dbc.get_message_for_frame(frame.can_id, frame.is_extended))
+            .and_then(|dbc| dbc.get_message_for_frame(can_frame.can_id, can_frame.is_extended))
             .map(|message| message.name.clone());
+        frame.record = TraceRecord::Can(can_frame);
         Ok(())
+    }
+
+    fn playback_frame(&self, record: TraceRecord) -> Result<PlaybackFrame, PlaybackError> {
+        let source_bus_id = match &record {
+            TraceRecord::Can(frame) => Some(frame.bus_id),
+            TraceRecord::Lin(_) => None,
+        };
+        let mut playback_frame = PlaybackFrame {
+            timestamp: record.timestamp(),
+            source_index: None,
+            source_bus_id,
+            record,
+            message_name: None,
+            signals: None,
+        };
+        if let Some(source_bus_id) = source_bus_id {
+            let logical_bus_id = self
+                .channel_mapping
+                .get(&source_bus_id)
+                .copied()
+                .unwrap_or(source_bus_id);
+            self.remap_playback_frame(&mut playback_frame, logical_bus_id)?;
+        }
+        Ok(playback_frame)
     }
 
     pub fn state(&self) -> PlaybackState {
@@ -182,7 +201,7 @@ impl<S: CanFrameStream> PlaybackEngine<S> {
     }
 
     pub fn seek_to(&mut self, timestamp: f64) -> Result<(), PlaybackError> {
-        self.stream.seek(timestamp).map_err(|e| match e {
+        self.stream.seek_record(timestamp).map_err(|e| match e {
             SeekError::NotSupported => PlaybackError::SeekError(e.to_string()),
             SeekError::OutOfRange { .. } => PlaybackError::SeekError(e.to_string()),
             SeekError::IoError(_) => PlaybackError::SeekError(e.to_string()),
@@ -202,53 +221,24 @@ impl<S: CanFrameStream> PlaybackEngine<S> {
             None => return Ok(None),
         };
 
-        self.stream.seek(target_ts).map_err(|e| match e {
+        self.stream.seek_record(target_ts).map_err(|e| match e {
             SeekError::NotSupported => PlaybackError::SeekError(e.to_string()),
             SeekError::OutOfRange { .. } => PlaybackError::SeekError(e.to_string()),
             SeekError::IoError(_) => PlaybackError::SeekError(e.to_string()),
         })?;
 
-        let mut frame = match self
+        let record = match self
             .stream
-            .next()
+            .next_record()
             .map_err(|e| PlaybackError::SeekError(e.to_string()))?
         {
-            Some(f) => f,
+            Some(record) => record,
             None => return Ok(None),
         };
-        let source_bus_id = frame.bus_id;
-        frame.bus_id = self
-            .channel_mapping
-            .get(&source_bus_id)
-            .copied()
-            .unwrap_or(source_bus_id);
-
+        let frame = self.playback_frame(record)?;
         self.current_time = Some(frame.timestamp);
         self.frame_count = self.frame_count.saturating_sub(1);
-
-        let dbc = self.dbcs.get(&frame.bus_id).filter(|_| !frame.is_error);
-        let signals = dbc.map(|dbc| dbc.decode_frame(&frame)).transpose()?;
-        let message_name = dbc
-            .and_then(|dbc| dbc.get_message_for_frame(frame.can_id, frame.is_extended))
-            .map(|message| message.name.clone());
-
-        Ok(Some(PlaybackFrame {
-            timestamp: frame.timestamp,
-            source_index: None,
-            source_bus_id,
-            bus_id: frame.bus_id,
-            can_id: frame.can_id,
-            is_extended: frame.is_extended,
-            is_remote: frame.is_remote,
-            is_fd: frame.is_fd,
-            is_brs: frame.is_brs,
-            is_error: frame.is_error,
-            is_tx: frame.is_tx,
-            dlc: frame.dlc,
-            data: Arc::new(frame.data),
-            message_name,
-            signals,
-        }))
+        Ok(Some(frame))
     }
 
     pub fn next_batch(&mut self, max_count: usize) -> Result<Vec<PlaybackFrame>, PlaybackError> {
@@ -260,16 +250,11 @@ impl<S: CanFrameStream> PlaybackEngine<S> {
         while remaining > 0 {
             match self
                 .stream
-                .next()
+                .next_record()
                 .map_err(|e| PlaybackError::SeekError(e.to_string()))?
             {
-                Some(mut frame) => {
-                    let source_bus_id = frame.bus_id;
-                    frame.bus_id = self
-                        .channel_mapping
-                        .get(&source_bus_id)
-                        .copied()
-                        .unwrap_or(source_bus_id);
+                Some(record) => {
+                    let frame = self.playback_frame(record)?;
                     let ts = frame.timestamp;
 
                     if self.recent_timestamps.len() >= STEP_BACK_BUFFER {
@@ -280,29 +265,7 @@ impl<S: CanFrameStream> PlaybackEngine<S> {
                     self.current_time = Some(ts);
                     self.frame_count += 1;
 
-                    let dbc = self.dbcs.get(&frame.bus_id).filter(|_| !frame.is_error);
-                    let signals = dbc.map(|dbc| dbc.decode_frame(&frame)).transpose()?;
-                    let message_name = dbc
-                        .and_then(|dbc| dbc.get_message_for_frame(frame.can_id, frame.is_extended))
-                        .map(|message| message.name.clone());
-
-                    batch.push(PlaybackFrame {
-                        timestamp: ts,
-                        source_index: None,
-                        source_bus_id,
-                        bus_id: frame.bus_id,
-                        can_id: frame.can_id,
-                        is_extended: frame.is_extended,
-                        is_remote: frame.is_remote,
-                        is_fd: frame.is_fd,
-                        is_brs: frame.is_brs,
-                        is_error: frame.is_error,
-                        is_tx: frame.is_tx,
-                        dlc: frame.dlc,
-                        data: Arc::new(frame.data),
-                        message_name,
-                        signals,
-                    });
+                    batch.push(frame);
                     remaining -= 1;
                 }
                 None => {
@@ -312,7 +275,7 @@ impl<S: CanFrameStream> PlaybackEngine<S> {
                             self.state = PlaybackState::Stopped;
                             break;
                         }
-                        let _ = self.stream.seek(0.0);
+                        let _ = self.stream.seek_record(0.0);
                         self.recent_timestamps.clear();
                         self.frame_count = 0;
                         self.current_time = None;
@@ -331,6 +294,7 @@ impl<S: CanFrameStream> PlaybackEngine<S> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use canscope_core::{CanFrameStream, TraceRecord};
     use std::path::PathBuf;
 
     struct MockStream {
@@ -366,6 +330,7 @@ mod tests {
             if self.cursor >= self.frames.len() {
                 return Ok(None);
             }
+
             let frame = self.frames[self.cursor].clone();
             self.cursor += 1;
             Ok(Some(frame))
@@ -392,6 +357,20 @@ mod tests {
                 return Some(0.0);
             }
             Some(self.cursor as f64 / self.frames.len() as f64)
+        }
+    }
+
+    impl TraceRecordStream for MockStream {
+        fn next_record(&mut self) -> Result<Option<TraceRecord>, SeekError> {
+            self.next().map(|frame| frame.map(TraceRecord::Can))
+        }
+
+        fn seek_record(&mut self, timestamp: f64) -> Result<(), SeekError> {
+            self.seek(timestamp)
+        }
+
+        fn record_count(&self) -> u64 {
+            self.frames.len() as u64
         }
     }
 
@@ -455,8 +434,8 @@ mod tests {
         let batch = engine.next_batch(5).unwrap();
 
         assert_eq!(batch.len(), 5);
-        assert_eq!(batch[0].can_id, 0x100);
-        assert_eq!(batch[4].can_id, 0x104);
+        assert_eq!(batch[0].can_frame().unwrap().can_id, 0x100);
+        assert_eq!(batch[4].can_frame().unwrap().can_id, 0x104);
         assert_eq!(engine.current_time(), Some(4.0));
         assert_eq!(engine.frame_count(), 5);
     }
@@ -489,8 +468,8 @@ mod tests {
 
         let batch1 = engine.next_batch(5).unwrap();
         assert_eq!(batch1.len(), 5);
-        assert_eq!(batch1[0].can_id, 0x200);
-        assert_eq!(batch1[3].can_id, 0x200);
+        assert_eq!(batch1[0].can_frame().unwrap().can_id, 0x200);
+        assert_eq!(batch1[3].can_frame().unwrap().can_id, 0x200);
 
         assert_eq!(engine.state(), PlaybackState::Playing);
     }
@@ -523,13 +502,13 @@ mod tests {
 
         let batch = engine.next_batch(3).unwrap();
         assert_eq!(batch.len(), 3);
-        assert_eq!(batch[2].can_id, 0x102);
+        assert_eq!(batch[2].can_frame().unwrap().can_id, 0x102);
 
         let prev = engine.step_back().unwrap().unwrap();
-        assert_eq!(prev.can_id, 0x101);
+        assert_eq!(prev.can_frame().unwrap().can_id, 0x101);
 
         let prev2 = engine.step_back().unwrap().unwrap();
-        assert_eq!(prev2.can_id, 0x100);
+        assert_eq!(prev2.can_frame().unwrap().can_id, 0x100);
 
         assert!(engine.step_back().unwrap().is_none());
     }
