@@ -8,7 +8,8 @@ use std::sync::Mutex;
 use std::time::UNIX_EPOCH;
 
 use canscope_core::{
-    BusType, CanFrame, CanFrameStream, FileFormat, SeekError, SourceType, StreamMetadata,
+    BusType, CanFrame, CanFrameStream, FileFormat, LinFrame, SeekError, SourceType, StreamMetadata,
+    TraceRecord, TraceRecordStream,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -19,10 +20,17 @@ const MONTH_NAMES: [&str; 12] = [
 ];
 const READ_PAGE_SIZE: usize = 512;
 const MAX_PAGE_SIZE: usize = 4096;
-const INDEX_SCHEMA_VERSION: i64 = 5;
+const INDEX_SCHEMA_VERSION: i64 = 6;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TraceRecordType {
+    Can,
+    Lin,
+}
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FrameQuery {
+    pub record_type: Option<TraceRecordType>,
     pub can_id: Option<u32>,
     pub time_start: Option<f64>,
     pub time_end: Option<f64>,
@@ -87,6 +95,70 @@ fn frame_query_where(query: &FrameQuery) -> Option<(String, Vec<rusqlite::types:
     Some((where_clause, values))
 }
 
+fn trace_query_where(query: &FrameQuery) -> Option<(String, Vec<rusqlite::types::Value>)> {
+    let mut predicates = Vec::new();
+    let mut values = Vec::new();
+    if let Some(record_type) = query.record_type {
+        predicates.push("record_type = ?".to_string());
+        values.push(rusqlite::types::Value::Integer(match record_type {
+            TraceRecordType::Can => 0,
+            TraceRecordType::Lin => 1,
+        }));
+    }
+    if let Some(bus_ids) = &query.bus_ids {
+        if bus_ids.is_empty() {
+            return None;
+        }
+        predicates.push(format!(
+            "(CASE WHEN record_type = 0 THEN CAST(channel AS INTEGER) ELSE CAST(substr(channel, 2) AS INTEGER) END) IN ({})",
+            std::iter::repeat_n("?", bus_ids.len())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+        values.extend(
+            bus_ids
+                .iter()
+                .map(|bus_id| rusqlite::types::Value::Integer(i64::from(*bus_id))),
+        );
+    }
+    if let Some(can_id) = query.can_id {
+        predicates.push("identifier = ?".to_string());
+        values.push(rusqlite::types::Value::Integer(i64::from(can_id)));
+    }
+    if let Some(time_start) = query.time_start {
+        predicates.push("timestamp >= ?".to_string());
+        values.push(rusqlite::types::Value::Real(time_start));
+    }
+    if let Some(time_end) = query.time_end {
+        predicates.push("timestamp <= ?".to_string());
+        values.push(rusqlite::types::Value::Real(time_end));
+    }
+    if query.flags_mask != 0 {
+        predicates.push("(flags & ?) = ?".to_string());
+        values.push(rusqlite::types::Value::Integer(i64::from(query.flags_mask)));
+        values.push(rusqlite::types::Value::Integer(i64::from(
+            query.flags_value & query.flags_mask,
+        )));
+        if query.flags_mask & 7 != 0 {
+            predicates.push("record_type = 0".to_string());
+        }
+    }
+    if let Some(dlc) = query.dlc {
+        predicates.push("dlc = ?".to_string());
+        values.push(rusqlite::types::Value::Integer(i64::from(dlc)));
+    }
+    if let Some(data_hex) = query.data_hex_contains.as_deref() {
+        predicates.push("instr(hex(substr(data, 1, dlc)), ?) > 0".to_string());
+        values.push(rusqlite::types::Value::Text(data_hex.to_ascii_uppercase()));
+    }
+    let where_clause = if predicates.is_empty() {
+        String::new()
+    } else {
+        format!(" WHERE {}", predicates.join(" AND "))
+    };
+    Some((where_clause, values))
+}
+
 fn normalized_csv_header(value: &str) -> String {
     value
         .trim_start_matches('\u{feff}')
@@ -103,6 +175,27 @@ fn find_csv_column(headers: &[String], aliases: &[&str]) -> Option<usize> {
     headers
         .iter()
         .position(|header| aliases.contains(&header.as_str()))
+}
+
+fn is_trigger_block_marker(line: &str, action: &str) -> bool {
+    let mut parts = line.split_whitespace();
+    parts
+        .next()
+        .is_some_and(|part| part.eq_ignore_ascii_case(action))
+        && parts
+            .next()
+            .is_some_and(|part| part.eq_ignore_ascii_case("TriggerBlock"))
+}
+
+fn is_measurement_marker(line: &str) -> bool {
+    let Some((timestamp, marker)) = line.split_once(char::is_whitespace) else {
+        return false;
+    };
+    timestamp.parse::<f64>().is_ok_and(f64::is_finite)
+        && matches!(
+            marker.trim().to_ascii_lowercase().as_str(),
+            "start of measurement" | "end of measurement"
+        )
 }
 
 fn parse_csv_timestamp(value: &str, header: &str) -> Result<f64, ()> {
@@ -261,11 +354,14 @@ fn parse_asc_date(raw: &str) -> Option<String> {
 pub struct AscReader {
     metadata: StreamMetadata,
     timestamp_origin: f64,
+    can_frame_count: u64,
     index_path: PathBuf,
     connection: Mutex<Connection>,
     count_cache: Mutex<Option<(FrameQuery, u64)>>,
     cursor: u64,
     page: VecDeque<CanFrame>,
+    trace_cursor: u64,
+    trace_page: VecDeque<TraceRecord>,
 }
 
 impl AscReader {
@@ -344,8 +440,27 @@ impl AscReader {
                     dlc INTEGER NOT NULL,
                     data BLOB NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS trace_records (
+                    seq INTEGER PRIMARY KEY,
+                    timestamp REAL NOT NULL,
+                    record_type INTEGER NOT NULL,
+                    channel TEXT NOT NULL,
+                    identifier INTEGER NOT NULL,
+                    flags INTEGER NOT NULL,
+                    dlc INTEGER NOT NULL,
+                    data BLOB NOT NULL,
+                    checksum INTEGER
+                );
+                CREATE TABLE IF NOT EXISTS trace_metadata (
+                    id INTEGER PRIMARY KEY CHECK (id = 1),
+                    total_records INTEGER NOT NULL,
+                    can_records INTEGER NOT NULL,
+                    lin_records INTEGER NOT NULL
+                );
                 CREATE INDEX IF NOT EXISTS frames_timestamp_idx ON frames(timestamp, seq);
-                CREATE INDEX IF NOT EXISTS frames_can_time_idx ON frames(can_id, timestamp, seq);",
+                CREATE INDEX IF NOT EXISTS frames_can_time_idx ON frames(can_id, timestamp, seq);
+                CREATE INDEX IF NOT EXISTS trace_timestamp_idx ON trace_records(timestamp, seq);
+                CREATE INDEX IF NOT EXISTS trace_identifier_idx ON trace_records(identifier, timestamp, seq);",
             )
             .map_err(|e| ParseError::IndexError(e.to_string()))?;
 
@@ -399,14 +514,21 @@ impl AscReader {
                 },
             )
             .map_err(|e| ParseError::IndexError(e.to_string()))?;
+        let (can_frame_count, lin_frame_count) = connection
+            .query_row(
+                "SELECT can_records, lin_records FROM trace_metadata WHERE id = 1",
+                [],
+                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
+            )
+            .map_err(|e| ParseError::IndexError(e.to_string()))?;
         let timestamp_origin = connection
-            .query_row("SELECT MIN(timestamp) FROM frames", [], |row| {
+            .query_row("SELECT MIN(timestamp) FROM trace_records", [], |row| {
                 row.get::<_, Option<f64>>(0)
             })
             .map_err(|e| ParseError::IndexError(e.to_string()))?
             .unwrap_or(0.0);
 
-        let metadata = StreamMetadata {
+        let mut metadata = StreamMetadata {
             source_type: SourceType::File {
                 path: canonical_path,
                 format: source_format,
@@ -419,15 +541,21 @@ impl AscReader {
                 .1
                 .map(|last_timestamp| (last_timestamp - timestamp_origin).max(0.0)),
         };
+        if lin_frame_count > 0 {
+            metadata.bus_type = BusType::Unknown;
+        }
 
         Ok(Self {
             metadata,
             timestamp_origin,
+            can_frame_count: can_frame_count as u64,
             index_path: cache_path,
             connection: Mutex::new(connection),
             count_cache: Mutex::new(None),
             cursor: 0,
             page: VecDeque::new(),
+            trace_cursor: 0,
+            trace_page: VecDeque::new(),
         })
     }
 
@@ -445,14 +573,25 @@ impl AscReader {
         connection
             .busy_timeout(std::time::Duration::from_secs(30))
             .map_err(|error| ParseError::IndexError(error.to_string()))?;
+        let can_frame_count = connection
+            .query_row(
+                "SELECT can_records FROM trace_metadata WHERE id = 1",
+                [],
+                |row| row.get::<_, i64>(0),
+            )
+            .map_err(|error| ParseError::IndexError(error.to_string()))?
+            as u64;
         Ok(Self {
             metadata,
             timestamp_origin,
+            can_frame_count,
             index_path: index_path.to_path_buf(),
             connection: Mutex::new(connection),
             count_cache: Mutex::new(None),
             cursor: 0,
             page: VecDeque::new(),
+            trace_cursor: 0,
+            trace_page: VecDeque::new(),
         })
     }
 
@@ -565,12 +704,25 @@ impl AscReader {
             .execute("DELETE FROM frames", [])
             .map_err(|e| ParseError::IndexError(e.to_string()))?;
         transaction
+            .execute("DELETE FROM trace_records", [])
+            .map_err(|e| ParseError::IndexError(e.to_string()))?;
+        transaction
             .execute("DELETE FROM source_metadata", [])
+            .map_err(|e| ParseError::IndexError(e.to_string()))?;
+        transaction
+            .execute("DELETE FROM trace_metadata", [])
             .map_err(|e| ParseError::IndexError(e.to_string()))?;
         let mut insert_frame = transaction
             .prepare_cached(
                 "INSERT INTO frames (seq, timestamp, bus_id, can_id, flags, dlc, data)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            )
+            .map_err(|e| ParseError::IndexError(e.to_string()))?;
+        let mut insert_trace = transaction
+            .prepare_cached(
+                "INSERT INTO trace_records
+                 (seq, timestamp, record_type, channel, identifier, flags, dlc, data, checksum)
+                 VALUES (?1, ?2, 0, ?3, ?4, ?5, ?6, ?7, NULL)",
             )
             .map_err(|e| ParseError::IndexError(e.to_string()))?;
 
@@ -675,6 +827,17 @@ impl AscReader {
                     &data[..],
                 ])
                 .map_err(|e| ParseError::IndexError(e.to_string()))?;
+            insert_trace
+                .execute(params![
+                    frame_count as i64,
+                    timestamp,
+                    bus_id,
+                    can_id,
+                    flags,
+                    dlc,
+                    &data[..],
+                ])
+                .map_err(|e| ParseError::IndexError(e.to_string()))?;
 
             min_timestamp = min_timestamp.min(timestamp);
             max_timestamp = max_timestamp.max(timestamp);
@@ -693,6 +856,14 @@ impl AscReader {
         }
         progress(frame_count).map_err(ParseError::IndexError)?;
         drop(insert_frame);
+        drop(insert_trace);
+        transaction
+            .execute(
+                "INSERT INTO trace_metadata (id, total_records, can_records, lin_records)
+                 VALUES (1, ?1, ?1, 0)",
+                [frame_count as i64],
+            )
+            .map_err(|e| ParseError::IndexError(e.to_string()))?;
         transaction
             .execute(
                 "INSERT INTO source_metadata
@@ -753,7 +924,13 @@ impl AscReader {
             .execute("DELETE FROM frames", [])
             .map_err(|e| ParseError::IndexError(e.to_string()))?;
         transaction
+            .execute("DELETE FROM trace_records", [])
+            .map_err(|e| ParseError::IndexError(e.to_string()))?;
+        transaction
             .execute("DELETE FROM source_metadata", [])
+            .map_err(|e| ParseError::IndexError(e.to_string()))?;
+        transaction
+            .execute("DELETE FROM trace_metadata", [])
             .map_err(|e| ParseError::IndexError(e.to_string()))?;
         let mut insert_frame = transaction
             .prepare_cached(
@@ -761,7 +938,16 @@ impl AscReader {
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             )
             .map_err(|e| ParseError::IndexError(e.to_string()))?;
+        let mut insert_trace = transaction
+            .prepare_cached(
+                "INSERT INTO trace_records
+                 (seq, timestamp, record_type, channel, identifier, flags, dlc, data, checksum)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            )
+            .map_err(|e| ParseError::IndexError(e.to_string()))?;
         let mut frame_count: u64 = 0;
+        let mut trace_count: u64 = 0;
+        let mut lin_count: u64 = 0;
         let mut last_timestamp = None;
         let mut in_data = false;
         let mut max_bus: u8 = 0;
@@ -788,7 +974,7 @@ impl AscReader {
                 if trimmed.starts_with("base ") || trimmed.starts_with("no ") {
                     continue;
                 }
-                if trimmed.starts_with("Begin Triggerblock") {
+                if is_trigger_block_marker(trimmed, "Begin") {
                     in_data = true;
                     continue;
                 }
@@ -801,42 +987,84 @@ impl AscReader {
                 }
             }
 
-            if trimmed.starts_with("End Triggerblock") {
+            if is_trigger_block_marker(trimmed, "End") {
                 break;
             }
 
-            let frame = Self::parse_frame_line(trimmed).map_err(|()| ParseError::InvalidFrame {
-                line: line_num,
-                text: trimmed.to_string(),
-            })?;
+            if is_measurement_marker(trimmed) {
+                continue;
+            }
 
-            max_bus = max_bus.max(frame.bus_id.saturating_add(1));
-            let flags = i64::from(frame.is_extended)
-                | (i64::from(frame.is_remote) << 1)
-                | (i64::from(frame.is_fd) << 2)
-                | (i64::from(frame.is_tx) << 3)
-                | (i64::from(frame.is_brs) << 4)
-                | (i64::from(frame.is_error) << 5);
-            insert_frame
-                .execute(params![
-                    frame_count as i64,
-                    frame.timestamp,
-                    frame.bus_id,
-                    frame.can_id,
-                    flags,
-                    frame.dlc,
-                    &frame.data[..],
-                ])
-                .map_err(|e| ParseError::IndexError(e.to_string()))?;
-            frame_count += 1;
-            last_timestamp = Some(frame.timestamp);
-            if frame_count % 10_000 == 0 {
-                progress(frame_count).map_err(ParseError::IndexError)?;
+            if let Ok(frame) = Self::parse_frame_line(trimmed) {
+                max_bus = max_bus.max(frame.bus_id.saturating_add(1));
+                let flags = i64::from(frame.is_extended)
+                    | (i64::from(frame.is_remote) << 1)
+                    | (i64::from(frame.is_fd) << 2)
+                    | (i64::from(frame.is_tx) << 3)
+                    | (i64::from(frame.is_brs) << 4)
+                    | (i64::from(frame.is_error) << 5);
+                insert_frame
+                    .execute(params![
+                        frame_count as i64,
+                        frame.timestamp,
+                        frame.bus_id,
+                        frame.can_id,
+                        flags,
+                        frame.dlc,
+                        &frame.data[..],
+                    ])
+                    .map_err(|e| ParseError::IndexError(e.to_string()))?;
+                insert_trace
+                    .execute(params![
+                        trace_count as i64,
+                        frame.timestamp,
+                        0,
+                        frame.bus_id.to_string(),
+                        frame.can_id,
+                        flags,
+                        frame.dlc,
+                        &frame.data[..],
+                        Option::<u8>::None,
+                    ])
+                    .map_err(|e| ParseError::IndexError(e.to_string()))?;
+                frame_count += 1;
+                last_timestamp = Some(
+                    last_timestamp.map_or(frame.timestamp, |last: f64| last.max(frame.timestamp)),
+                );
+            } else if let Ok(frame) = Self::parse_lin_frame_line(trimmed) {
+                let flags = i64::from(frame.is_tx) << 3;
+                insert_trace
+                    .execute(params![
+                        trace_count as i64,
+                        frame.timestamp,
+                        1,
+                        frame.channel,
+                        frame.id,
+                        flags,
+                        frame.dlc,
+                        &frame.data[..],
+                        frame.checksum,
+                    ])
+                    .map_err(|e| ParseError::IndexError(e.to_string()))?;
+                lin_count += 1;
+                last_timestamp = Some(
+                    last_timestamp.map_or(frame.timestamp, |last: f64| last.max(frame.timestamp)),
+                );
+            } else {
+                return Err(ParseError::InvalidFrame {
+                    line: line_num,
+                    text: trimmed.to_string(),
+                });
+            }
+            trace_count += 1;
+            if trace_count % 10_000 == 0 {
+                progress(trace_count).map_err(ParseError::IndexError)?;
             }
         }
 
-        progress(frame_count).map_err(ParseError::IndexError)?;
+        progress(trace_count).map_err(ParseError::IndexError)?;
         drop(insert_frame);
+        drop(insert_trace);
         transaction
             .execute(
                 "INSERT INTO source_metadata
@@ -846,7 +1074,7 @@ impl AscReader {
                     INDEX_SCHEMA_VERSION,
                     source_size,
                     modified_ns,
-                    frame_count as i64,
+                    trace_count as i64,
                     last_timestamp,
                     max_bus,
                     metadata.start_time,
@@ -854,12 +1082,144 @@ impl AscReader {
             )
             .map_err(|e| ParseError::IndexError(e.to_string()))?;
         transaction
+            .execute(
+                "INSERT INTO trace_metadata (id, total_records, can_records, lin_records)
+                 VALUES (1, ?1, ?2, ?3)",
+                params![trace_count as i64, frame_count as i64, lin_count as i64],
+            )
+            .map_err(|e| ParseError::IndexError(e.to_string()))?;
+        if lin_count > 0 {
+            metadata.bus_type = BusType::Unknown;
+        }
+        transaction
             .commit()
             .map_err(|e| ParseError::IndexError(e.to_string()))
     }
 
     pub fn frame_count(&self) -> u64 {
+        self.can_frame_count
+    }
+
+    pub fn trace_record_count(&self) -> u64 {
         self.metadata.total_frames.unwrap_or(0)
+    }
+
+    pub fn read_trace_page(
+        &self,
+        start: u64,
+        limit: usize,
+    ) -> Result<Vec<TraceRecord>, ParseError> {
+        let limit = limit.min(MAX_PAGE_SIZE);
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|error| ParseError::IndexError(error.to_string()))?;
+        let mut statement = connection
+            .prepare(
+                "SELECT timestamp, record_type, channel, identifier, flags, dlc, data, checksum
+                 FROM trace_records WHERE seq >= ?1 ORDER BY seq LIMIT ?2",
+            )
+            .map_err(|error| ParseError::IndexError(error.to_string()))?;
+        let rows = statement
+            .query_map(
+                params![start.min(i64::MAX as u64) as i64, limit as i64],
+                Self::trace_record_from_row,
+            )
+            .map_err(|error| ParseError::IndexError(error.to_string()))?;
+        rows.map(|row| row.map_err(|error| ParseError::IndexError(error.to_string())))
+            .collect()
+    }
+
+    pub fn query_trace_page(
+        &self,
+        offset: u64,
+        limit: usize,
+        query: &FrameQuery,
+    ) -> Result<(u64, Vec<TraceRecord>), ParseError> {
+        let Some((where_clause, mut values)) = trace_query_where(query) else {
+            return Ok((0, Vec::new()));
+        };
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|error| ParseError::IndexError(error.to_string()))?;
+        let total = connection
+            .query_row(
+                &format!("SELECT COUNT(*) FROM trace_records{where_clause}"),
+                rusqlite::params_from_iter(values.iter()),
+                |row| row.get::<_, i64>(0),
+            )
+            .map_err(|error| ParseError::IndexError(error.to_string()))? as u64;
+        let mut statement = connection
+            .prepare(&format!(
+                "SELECT timestamp, record_type, channel, identifier, flags, dlc, data, checksum
+                 FROM trace_records{where_clause}
+                 ORDER BY timestamp, seq LIMIT ? OFFSET ?"
+            ))
+            .map_err(|error| ParseError::IndexError(error.to_string()))?;
+        values.push(rusqlite::types::Value::Integer(
+            limit.min(MAX_PAGE_SIZE) as i64
+        ));
+        values.push(rusqlite::types::Value::Integer(
+            offset.min(i64::MAX as u64) as i64
+        ));
+        let rows = statement
+            .query_map(
+                rusqlite::params_from_iter(values.iter()),
+                Self::trace_record_from_row,
+            )
+            .map_err(|error| ParseError::IndexError(error.to_string()))?;
+        let records = rows
+            .map(|row| row.map_err(|error| ParseError::IndexError(error.to_string())))
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok((total, records))
+    }
+
+    fn trace_record_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<TraceRecord> {
+        let timestamp: f64 = row.get(0)?;
+        let record_type: i64 = row.get(1)?;
+        let channel: String = row.get(2)?;
+        let identifier: u32 = row.get(3)?;
+        let flags: i64 = row.get(4)?;
+        let dlc: u8 = row.get(5)?;
+        let bytes: Vec<u8> = row.get(6)?;
+        if record_type == 0 {
+            let mut data = [0; 64];
+            let copy_len = bytes.len().min(data.len());
+            data[..copy_len].copy_from_slice(&bytes[..copy_len]);
+            Ok(TraceRecord::Can(CanFrame {
+                timestamp,
+                bus_id: channel.parse::<u8>().map_err(|error| {
+                    rusqlite::Error::FromSqlConversionFailure(
+                        2,
+                        rusqlite::types::Type::Text,
+                        Box::new(error),
+                    )
+                })?,
+                can_id: identifier,
+                is_extended: flags & 1 != 0,
+                is_remote: flags & 2 != 0,
+                is_fd: flags & 4 != 0,
+                is_tx: flags & 8 != 0,
+                is_brs: flags & 16 != 0,
+                is_error: flags & 32 != 0,
+                dlc,
+                data,
+            }))
+        } else {
+            let mut data = [0; 8];
+            let copy_len = bytes.len().min(data.len());
+            data[..copy_len].copy_from_slice(&bytes[..copy_len]);
+            Ok(TraceRecord::Lin(LinFrame {
+                timestamp,
+                channel,
+                id: identifier as u8,
+                is_tx: flags & 8 != 0,
+                dlc,
+                data,
+                checksum: row.get(7)?,
+            }))
+        }
     }
 
     pub fn read_page(&self, start: u64, limit: usize) -> Result<Vec<CanFrame>, ParseError> {
@@ -1098,6 +1458,70 @@ impl AscReader {
             // 标准 CAN 格式
             Self::parse_standard_can_line(timestamp, &parts)
         }
+    }
+
+    fn parse_lin_frame_line(line: &str) -> Result<LinFrame, ()> {
+        let parts: Vec<&str> = line.split_whitespace().collect();
+        if parts.len() < 5 {
+            return Err(());
+        }
+
+        let timestamp = parts[0].parse::<f64>().map_err(|_| ())?;
+        if !timestamp.is_finite() || timestamp < 0.0 {
+            return Err(());
+        }
+
+        let channel = parts[1];
+        let channel_number = channel
+            .strip_prefix('L')
+            .or_else(|| channel.strip_prefix('l'))
+            .filter(|number| !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit()))
+            .ok_or(())?;
+        channel_number.parse::<u16>().map_err(|_| ())?;
+
+        let id = u8::from_str_radix(parts[2], 16).map_err(|_| ())?;
+        if id > 0x3f {
+            return Err(());
+        }
+        let is_tx = match parts[3].to_ascii_lowercase().as_str() {
+            "tx" => true,
+            "rx" => false,
+            _ => return Err(()),
+        };
+        let dlc = parts[4].parse::<u8>().map_err(|_| ())?;
+        if dlc > 8 {
+            return Err(());
+        }
+
+        let data_end = 5 + dlc as usize;
+        if parts.len() < data_end {
+            return Err(());
+        }
+        let mut data = [0; 8];
+        for (index, byte) in parts[5..data_end].iter().enumerate() {
+            data[index] = u8::from_str_radix(byte, 16).map_err(|_| ())?;
+        }
+
+        let checksum = if parts.len() == data_end {
+            None
+        } else if parts.len() == data_end + 3
+            && parts[data_end].eq_ignore_ascii_case("checksum")
+            && parts[data_end + 1] == "="
+        {
+            Some(u8::from_str_radix(parts[data_end + 2], 16).map_err(|_| ())?)
+        } else {
+            return Err(());
+        };
+
+        Ok(LinFrame {
+            timestamp,
+            channel: format!("L{channel_number}"),
+            id,
+            is_tx,
+            dlc,
+            data,
+            checksum,
+        })
     }
 
     fn parse_standard_can_line(timestamp: f64, parts: &[&str]) -> Result<CanFrame, ()> {
@@ -1402,13 +1826,68 @@ impl CanFrameStream for AscReader {
     }
 }
 
+impl TraceRecordStream for AscReader {
+    fn next_record(&mut self) -> Result<Option<TraceRecord>, SeekError> {
+        if self.trace_page.is_empty() && self.trace_cursor < self.trace_record_count() {
+            let connection = self
+                .connection
+                .lock()
+                .map_err(|error| SeekError::IoError(error.to_string()))?;
+            let mut statement = connection
+                .prepare(
+                    "SELECT timestamp, record_type, channel, identifier, flags, dlc, data, checksum
+                     FROM trace_records WHERE seq >= ?1 ORDER BY seq LIMIT ?2",
+                )
+                .map_err(|error| SeekError::IoError(error.to_string()))?;
+            let rows = statement
+                .query_map(
+                    params![self.trace_cursor as i64, READ_PAGE_SIZE as i64],
+                    Self::trace_record_from_row,
+                )
+                .map_err(|error| SeekError::IoError(error.to_string()))?;
+            for row in rows {
+                self.trace_page
+                    .push_back(row.map_err(|error| SeekError::IoError(error.to_string()))?);
+            }
+        }
+        let record = self.trace_page.pop_front();
+        if record.is_some() {
+            self.trace_cursor += 1;
+        }
+        Ok(record)
+    }
+
+    fn seek_record(&mut self, timestamp: f64) -> Result<(), SeekError> {
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|error| SeekError::IoError(error.to_string()))?;
+        self.trace_cursor = connection
+            .query_row(
+                "SELECT seq FROM trace_records WHERE timestamp >= ?1 ORDER BY timestamp, seq LIMIT 1",
+                [timestamp],
+                |row| row.get::<_, i64>(0),
+            )
+            .optional()
+            .map_err(|error| SeekError::IoError(error.to_string()))?
+            .map(|sequence| sequence as u64)
+            .unwrap_or_else(|| self.trace_record_count());
+        self.trace_page.clear();
+        Ok(())
+    }
+
+    fn record_count(&self) -> u64 {
+        self.trace_record_count()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::io::Write;
 
-    use canscope_core::{CanFrameStream, FileFormat};
+    use canscope_core::{CanFrameStream, FileFormat, TraceRecord, TraceRecordStream};
 
-    use crate::{AscReader, FrameQuery};
+    use crate::{AscReader, FrameQuery, TraceRecordType};
 
     fn write_temp_asc(name: &str, content: &str) -> String {
         let dir = std::env::temp_dir();
@@ -1514,6 +1993,93 @@ End Triggerblock
         assert_eq!(f3.dlc, 3);
 
         assert!(reader.next().unwrap().is_none());
+    }
+
+    #[test]
+    fn indexes_lin_rows_and_measurement_markers_without_changing_can_reads() {
+        let asc = r#"date Mon Dec 7 22:21:54.816 PM 2026
+Begin TriggerBlock Mon Dec 7 22:21:54.816 PM 2026
+0.000000 Start of measurement
+0.000000 L17 1A Rx 8 00 50 32 00 00 00 00 00 checksum = 00
+0.000010 1 100 Rx d 1 AA
+0.000020 L18 17 Tx 2 80 00 checksum = 4F
+End TriggerBlock
+"#;
+        let path = write_temp_asc("mixed_lin_can", asc);
+        let cache = std::env::temp_dir().join(format!(
+            "canscope_test_cache_{}_mixed_lin_can",
+            std::process::id()
+        ));
+        let mut reader = AscReader::open_with_cache(&path, &cache).unwrap();
+
+        assert_eq!(reader.metadata().total_frames, Some(3));
+        assert_eq!(reader.frame_count(), 1);
+        assert_eq!(reader.trace_record_count(), 3);
+        assert_eq!(reader.timestamp_origin(), 0.0);
+
+        let (lin_count, lin_records) = reader
+            .query_trace_page(
+                0,
+                10,
+                &FrameQuery {
+                    record_type: Some(TraceRecordType::Lin),
+                    ..FrameQuery::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(lin_count, 2);
+        assert_eq!(lin_records.len(), 2);
+        let TraceRecord::Lin(first_lin) = &lin_records[0] else {
+            panic!("expected LIN record");
+        };
+        assert_eq!(first_lin.channel, "L17");
+        assert_eq!(first_lin.id, 0x1a);
+        assert!(!first_lin.is_tx);
+        assert_eq!(first_lin.dlc, 8);
+        assert_eq!(&first_lin.data, &[0x00, 0x50, 0x32, 0, 0, 0, 0, 0]);
+        assert_eq!(first_lin.checksum, Some(0));
+        let TraceRecord::Lin(second_lin) = &lin_records[1] else {
+            panic!("expected LIN record");
+        };
+        assert_eq!(second_lin.channel, "L18");
+        assert!(second_lin.is_tx);
+        assert_eq!(second_lin.checksum, Some(0x4f));
+
+        let mut records = Vec::new();
+        while let Some(record) = reader.next_record().unwrap() {
+            records.push(record);
+        }
+        assert!(matches!(records[0], TraceRecord::Lin(_)));
+        assert!(matches!(records[1], TraceRecord::Can(_)));
+        assert!(matches!(records[2], TraceRecord::Lin(_)));
+
+        reader.seek_record(0.000005).unwrap();
+        assert!(matches!(
+            reader.next_record().unwrap(),
+            Some(TraceRecord::Can(_))
+        ));
+
+        let can = reader.next().unwrap().unwrap();
+        assert_eq!(can.can_id, 0x100);
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn rejects_malformed_lin_row_instead_of_treating_it_as_can() {
+        let asc = "Begin TriggerBlock\n\
+                   0.000000 L17 1A Rx 8 00 50 checksum = ZZ\n\
+                   End TriggerBlock\n";
+        let path = write_temp_asc("malformed_lin", asc);
+        let cache = std::env::temp_dir().join(format!(
+            "canscope_test_cache_{}_malformed_lin",
+            std::process::id()
+        ));
+        let error = match AscReader::open_with_cache(&path, cache) {
+            Ok(_) => panic!("malformed LIN row should fail parsing"),
+            Err(error) => error,
+        };
+        assert!(error.to_string().contains("L17"));
+        std::fs::remove_file(path).ok();
     }
 
     #[test]
@@ -1744,6 +2310,7 @@ End Triggerblock
         assert_eq!(empty_total, 0);
         assert!(empty_frames.is_empty());
         let query = FrameQuery {
+            record_type: None,
             can_id: Some(0x100),
             time_start: Some(0.01),
             time_end: Some(0.02),
