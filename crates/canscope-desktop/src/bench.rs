@@ -487,7 +487,7 @@ mod tests {
         let mut log = crate::data::session_runtime::FrameLog::default();
         for index in 0..200_000 {
             log.append_test_row(FrameRow {
-                frame: CanFrame {
+                frame: canscope_core::TraceRecord::Can(CanFrame {
                     timestamp: index as f64 / 1000.0,
                     bus_id: 0,
                     can_id: 0x100,
@@ -499,7 +499,7 @@ mod tests {
                     is_tx: false,
                     dlc: 8,
                     data: [0xAA; 64],
-                },
+                }),
                 message_name: Some("EngineStatus".into()),
                 time_origin: 0.0,
                 start_time: Some("2025-12-31T13:15:30".into()),

@@ -25,6 +25,10 @@ const FRAME_LOG_LIMIT: usize = 200_000;
 const FRAME_LOG_CHUNK_CAPACITY: usize = 400;
 const FRAME_LOG_BYTES_PER_ROW_ESTIMATE: u64 = 256;
 
+fn trace_record_is_error(record: &canscope_core::TraceRecord) -> bool {
+    matches!(record, canscope_core::TraceRecord::Can(frame) if frame.is_error)
+}
+
 pub struct SessionRuntime {
     pub store: Arc<RwLock<ChartDataStore>>,
     driver: PlaybackDriver,
@@ -130,13 +134,6 @@ impl FrameLog {
         self.len >= self.limit
     }
 
-    fn last_timestamp(&self) -> Option<f64> {
-        self.chunks
-            .back()
-            .and_then(|chunk| chunk.rows.last())
-            .map(|(_, row)| row.frame.timestamp)
-    }
-
     pub fn row(&self, sequence: u64) -> Option<&FrameRow> {
         let offset = sequence.checked_sub(self.first_sequence())?;
         if offset >= self.len as u64 {
@@ -169,22 +166,9 @@ impl FrameLog {
     }
 
     fn append(&mut self, frame: &PlaybackFrame, driver: &PlaybackDriver) {
-        let can_frame = CanFrame {
-            timestamp: frame.timestamp,
-            bus_id: frame.bus_id,
-            can_id: frame.can_id,
-            is_extended: frame.is_extended,
-            is_remote: frame.is_remote,
-            is_fd: frame.is_fd,
-            is_brs: frame.is_brs,
-            is_error: frame.is_error,
-            is_tx: frame.is_tx,
-            dlc: frame.dlc,
-            data: *frame.data,
-        };
         let (time_origin, start_time) = driver.frame_time_context(frame);
         self.append_row(FrameRow {
-            frame: can_frame,
+            frame: frame.record.clone(),
             message_name: frame.message_name.clone(),
             time_origin,
             start_time,
@@ -210,7 +194,7 @@ impl FrameLog {
         if self.len >= self.limit {
             self.evict_oldest();
         }
-        self.update_monitor_counts(row.frame.is_tx, row.frame.is_error, true);
+        self.update_monitor_counts(row.frame.is_tx(), trace_record_is_error(&row.frame), true);
 
         let sequence = self.next_sequence;
         if let Some(chunk) = self
@@ -235,8 +219,8 @@ impl FrameLog {
             .front()
             .and_then(|chunk| chunk.rows.get(self.first_offset))
         {
-            let is_tx = row.frame.is_tx;
-            let is_error = row.frame.is_error;
+            let is_tx = row.frame.is_tx();
+            let is_error = trace_record_is_error(&row.frame);
             self.update_monitor_counts(is_tx, is_error, false);
         }
         self.first_offset += 1;
@@ -966,23 +950,8 @@ impl SessionRuntime {
     }
 
     fn append_tick(&mut self, tick: &PlaybackTick) -> Result<(), SessionRuntimeError> {
-        let chartdata_reset = self.append_decoded(tick)?;
-        let frame_rollback_start = tick
-            .frames
-            .windows(2)
-            .rposition(|pair| pair[1].timestamp < pair[0].timestamp)
-            .map(|index| index + 1);
-        let crossed_previous_tick = tick.frames.first().is_some_and(|frame| {
-            self.frame_log
-                .last_timestamp()
-                .is_some_and(|last| frame.timestamp < last)
-        });
-        if chartdata_reset || frame_rollback_start.is_some() || crossed_previous_tick {
-            self.frame_log.clear();
-        }
-        let frame_start = frame_rollback_start.unwrap_or(0);
-        self.frame_log
-            .append_batch(&tick.frames[frame_start..], &self.driver);
+        self.append_decoded(tick)?;
+        self.frame_log.append_batch(&tick.frames, &self.driver);
         self.apply_cache_full_policy()
     }
 
@@ -1022,16 +991,15 @@ impl SessionRuntime {
         Ok(())
     }
 
-    fn append_decoded(&mut self, tick: &PlaybackTick) -> Result<bool, SessionRuntimeError> {
+    fn append_decoded(&mut self, tick: &PlaybackTick) -> Result<(), SessionRuntimeError> {
         if tick.decoded.is_empty() {
-            return Ok(false);
+            return Ok(());
         }
         let rollback_start = tick
             .decoded
             .windows(2)
             .rposition(|pair| pair[1].timestamp < pair[0].timestamp)
             .map_or(0, |index| index + 1);
-        let mut reset = rollback_start > 0;
         if rollback_start > 0 {
             self.store.read().clear();
             self.register_selected_signals()?;
@@ -1043,7 +1011,7 @@ impl SessionRuntime {
             let first_at_or_after_floor =
                 decoded.partition_point(|sample| sample.timestamp < resume_floor);
             if first_at_or_after_floor == decoded.len() {
-                return Ok(false);
+                return Ok(());
             }
             decoded = &decoded[first_at_or_after_floor..];
             self.chartdata_resume_floor = None;
@@ -1051,7 +1019,6 @@ impl SessionRuntime {
             .last_appended_timestamp
             .is_some_and(|last| decoded[0].timestamp < last)
         {
-            reset = true;
             self.store.read().clear();
             self.register_selected_signals()?;
             self.last_appended_timestamp = None;
@@ -1066,7 +1033,7 @@ impl SessionRuntime {
         let batch = grouped.into_iter().collect::<Vec<_>>();
         self.store.read().append_batch(&batch)?;
         self.last_appended_timestamp = decoded.last().map(|sample| sample.timestamp);
-        Ok(reset)
+        Ok(())
     }
 
     fn register_selected_signals(&self) -> Result<(), SessionRuntimeError> {
@@ -1114,7 +1081,7 @@ mod tests {
 
     fn frame_log_row(timestamp: f64) -> FrameRow {
         FrameRow {
-            frame: CanFrame {
+            frame: canscope_core::TraceRecord::Can(CanFrame {
                 timestamp,
                 bus_id: 0,
                 can_id: 0x100,
@@ -1126,7 +1093,7 @@ mod tests {
                 is_tx: false,
                 dlc: 0,
                 data: [0; 64],
-            },
+            }),
             message_name: None,
             time_origin: 0.0,
             start_time: None,
@@ -1139,10 +1106,14 @@ mod tests {
         log.set_limit(2);
         log.append_test_row(frame_log_row(0.0));
         let mut transmitted = frame_log_row(1.0);
-        transmitted.frame.is_tx = true;
+        if let canscope_core::TraceRecord::Can(frame) = &mut transmitted.frame {
+            frame.is_tx = true;
+        }
         log.append_test_row(transmitted);
         let mut error = frame_log_row(2.0);
-        error.frame.is_error = true;
+        if let canscope_core::TraceRecord::Can(frame) = &mut error.frame {
+            frame.is_error = true;
+        }
         log.append_test_row(error);
 
         assert_eq!(log.monitor_counts(), (1, 1, 1));
@@ -1265,10 +1236,10 @@ mod tests {
         assert_eq!(log.len(), FRAME_LOG_CHUNK_CAPACITY);
         assert_eq!(log.first_sequence(), 1);
         assert_eq!(log.row(0), None);
-        assert_eq!(log.row(1).unwrap().frame.timestamp, 1.0);
+        assert_eq!(log.row(1).unwrap().frame.timestamp(), 1.0);
         assert_eq!(snapshot.len(), FRAME_LOG_CHUNK_CAPACITY);
         assert_eq!(snapshot.first_sequence(), 0);
-        assert_eq!(snapshot.row(0).unwrap().frame.timestamp, 0.0);
+        assert_eq!(snapshot.row(0).unwrap().frame.timestamp(), 0.0);
         assert_eq!(snapshot.row(FRAME_LOG_CHUNK_CAPACITY as u64), None);
     }
 
@@ -1440,7 +1411,7 @@ mod tests {
         let tick = runtime.tick(Instant::now()).unwrap();
 
         assert_eq!(tick.frames.len(), 1);
-        assert_eq!(tick.frames[0].bus_id, 0);
+        assert_eq!(tick.frames[0].can_frame().unwrap().bus_id, 0);
         assert_eq!(tick.decoded.len(), 1);
         assert_eq!(tick.decoded[0].value, 42.0);
         assert_eq!(runtime.store.read().session_info().total_samples, 1);
@@ -1461,6 +1432,111 @@ mod tests {
         let replayed = runtime.tick(Instant::now()).unwrap();
         assert_eq!(replayed.decoded.len(), 1);
         assert_eq!(runtime.store.read().session_info().total_samples, 1);
+        drop(runtime);
+        fs::remove_dir_all(test_dir).unwrap();
+    }
+
+    #[test]
+    fn playback_frame_log_keeps_rows_after_timestamp_origin_normalization() {
+        let test_dir = std::env::temp_dir().join(format!(
+            "canscope_session_runtime_{}_frame_log_origin",
+            std::process::id()
+        ));
+        fs::create_dir_all(&test_dir).unwrap();
+        let asc_path = test_dir.join("trace.asc");
+        let cache_dir = test_dir.join("cache");
+        fs::write(
+            &asc_path,
+            "date Wed Dec 31 00:00:00 2025\n\
+             base hex timestamps absolute\n\
+             Begin Triggerblock Wed Dec 31 00:00:00 2025\n\
+             10.000000 1 100 Rx d 1 AA\n\
+             10.100000 1 100 Rx d 1 BB\n\
+             End Triggerblock\n",
+        )
+        .unwrap();
+
+        let mut runtime = SessionRuntime::default();
+        runtime.begin_add_asc(&asc_path, &cache_dir);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !runtime.poll_index_task().unwrap() {
+            assert!(Instant::now() < deadline, "ASC indexing timed out");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        runtime.play().unwrap();
+
+        let start = Instant::now();
+        let first = runtime.tick(start).unwrap();
+        let second = runtime.tick(start + Duration::from_millis(200)).unwrap();
+
+        assert_eq!(first.frames[0].timestamp, 0.0);
+        assert!((second.frames[0].timestamp - 0.1).abs() < 1e-9);
+        assert_eq!(runtime.frame_log().len(), 2);
+        assert!(
+            (runtime
+                .frame_log()
+                .row(runtime.frame_log().first_sequence() + 1)
+                .unwrap()
+                .frame
+                .timestamp()
+                - 0.1)
+                .abs()
+                < 1e-9
+        );
+
+        drop(runtime);
+        fs::remove_dir_all(test_dir).unwrap();
+    }
+
+    #[test]
+    fn mixed_playback_frame_log_keeps_rows_after_timestamp_regression() {
+        let test_dir = std::env::temp_dir().join(format!(
+            "canscope_session_runtime_{}_mixed_frame_log",
+            std::process::id()
+        ));
+        fs::create_dir_all(&test_dir).unwrap();
+        let asc_path = test_dir.join("trace.asc");
+        let cache_dir = test_dir.join("cache");
+        fs::write(
+            &asc_path,
+            "date Wed Dec 31 00:00:00 2025\n\
+             base hex timestamps absolute\n\
+             Begin Triggerblock Wed Dec 31 00:00:00 2025\n\
+             10.000000 1 100 Rx d 1 AA\n\
+             10.100000 CANFD 1 101 Rx 0 0 d 1 1 BB\n\
+             10.050000 L17 1A Rx 1 CC checksum = 00\n\
+             10.200000 1 102 Rx d 1 DD\n\
+             End Triggerblock\n",
+        )
+        .unwrap();
+
+        let mut runtime = SessionRuntime::default();
+        runtime.begin_add_asc(&asc_path, &cache_dir);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !runtime.poll_index_task().unwrap() {
+            assert!(Instant::now() < deadline, "ASC indexing timed out");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        runtime.play().unwrap();
+
+        let start = Instant::now();
+        runtime.tick(start).unwrap();
+        runtime.tick(start + Duration::from_millis(200)).unwrap();
+        runtime.tick(start + Duration::from_millis(400)).unwrap();
+
+        assert_eq!(runtime.frame_log().len(), 4);
+        let first = runtime.frame_log().first_sequence();
+        let rows = (first..first + 4)
+            .map(|sequence| runtime.frame_log().row(sequence).unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            rows.iter()
+                .map(|row| row.frame.type_label())
+                .collect::<Vec<_>>(),
+            ["CAN", "CAN FD", "LIN", "CAN"]
+        );
+        assert!((rows[2].frame.timestamp() - 0.05).abs() < 1e-9);
+
         drop(runtime);
         fs::remove_dir_all(test_dir).unwrap();
     }
@@ -1571,7 +1647,7 @@ mod tests {
     }
 
     #[test]
-    fn loop_wrap_clears_chartdata_before_appending_restarted_timestamps() {
+    fn loop_wrap_clears_chartdata_but_preserves_frame_log_rows() {
         let test_dir = std::env::temp_dir().join(format!(
             "canscope_session_runtime_{}_loop",
             std::process::id()
@@ -1629,16 +1705,19 @@ mod tests {
         assert_eq!(wrapped.decoded.first().unwrap().timestamp, 0.01);
         assert_eq!(wrapped.decoded.last().unwrap().timestamp, 0.0);
         assert_eq!(runtime.store.read().session_info().total_samples, 1);
-        assert_eq!(runtime.frame_log().len(), 1);
-        assert_eq!(
-            runtime
+        let expected_frames = initial
+            .frames
+            .iter()
+            .chain(&wrapped.frames)
+            .collect::<Vec<_>>();
+        assert_eq!(runtime.frame_log().len(), expected_frames.len());
+        for (index, frame) in expected_frames.into_iter().enumerate() {
+            let logged = runtime
                 .frame_log()
-                .row(runtime.frame_log().first_sequence())
-                .unwrap()
-                .frame
-                .timestamp,
-            0.0
-        );
+                .row(runtime.frame_log().first_sequence() + index as u64)
+                .unwrap();
+            assert!((logged.frame.timestamp() - frame.timestamp).abs() < 1e-9);
+        }
         assert_eq!(
             runtime
                 .store

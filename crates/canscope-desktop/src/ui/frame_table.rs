@@ -7,7 +7,7 @@ use std::time::Duration;
 use canscope_app_core::{
     AppState, Command, Event, FrameColumn, FrameDirection, FrameFilter, FramePage, FrameRow,
     FrameTimeFormat, FrameType, LoadState, PanelKind, PlaybackDriver, PlaybackStatus,
-    SourceQuerySnapshot, format_frame_time, matches_frame_filter_with_time,
+    SourceQuerySnapshot, format_frame_time, matches_trace_filter_with_time,
 };
 use egui::{Align, Layout, Sense, Ui, UiBuilder, Vec2};
 use egui_lucide::Lucide;
@@ -285,21 +285,17 @@ impl FrameTableState {
                     let previous_timestamp = sequence
                         .checked_sub(1)
                         .and_then(|previous| log.row(previous))
-                        .filter(|previous| {
-                            previous.frame.bus_id == row.frame.bus_id
-                                && previous.frame.can_id == row.frame.can_id
-                                && previous.frame.is_extended == row.frame.is_extended
-                        })
-                        .map(|previous| previous.frame.timestamp);
+                        .filter(|previous| previous.frame.same_identity(&row.frame))
+                        .map(|previous| previous.frame.timestamp());
                     Some(format_frame_time(
-                        row.frame.timestamp,
+                        row.frame.timestamp(),
                         previous_timestamp,
                         row.time_origin,
                         self.applied_filter.time_format,
                         row.start_time.as_deref().or(start_time),
                     ))
                 };
-                if matches_frame_filter_with_time(
+                if matches_trace_filter_with_time(
                     &row.frame,
                     row.message_name.as_deref(),
                     &self.applied_filter,
@@ -514,17 +510,20 @@ impl FrameTableState {
             let Some(row) = log.row(sequence) else {
                 continue;
             };
-            let key = (row.frame.bus_id, row.frame.can_id, row.frame.is_extended);
+            let Some(can_frame) = row.frame.can_frame() else {
+                continue;
+            };
+            let key = (can_frame.bus_id, can_frame.can_id, can_frame.is_extended);
             let changed = self
                 .last_frame_by_key
                 .get(&key)
-                .map(|(_, previous)| changed_byte_mask(&row.frame, previous))
+                .map(|(_, previous)| changed_can_byte_mask(can_frame, previous))
                 .unwrap_or_default();
             if changed != 0 {
                 self.changed_by_sequence.insert(sequence, (changed, now));
             }
             self.last_frame_by_key
-                .insert(key, (sequence, row.frame.clone()));
+                .insert(key, (sequence, can_frame.clone()));
         }
         self.last_seen_sequence = next;
     }
@@ -978,6 +977,7 @@ fn short_frame_type_label(frame_type: FrameType) -> &'static str {
         FrameType::Any => "全部",
         FrameType::Can => "CAN",
         FrameType::CanFd => "FD",
+        FrameType::Lin => "LIN",
         FrameType::Error => "错误",
     }
 }
@@ -1169,7 +1169,7 @@ pub fn render(
         state.selected_previous_timestamp = sequence
             .checked_sub(1)
             .and_then(|previous| display_log.row(previous))
-            .map(|previous| previous.frame.timestamp);
+            .map(|previous| previous.frame.timestamp());
         state.selected_byte_index = None;
         state.scroll_to_index = Some(index);
     }
@@ -1337,7 +1337,7 @@ pub fn render(
                                                 };
                                                 (
                                                     row,
-                                                    previous_row.map(|frame| frame.timestamp),
+                                                    previous_row.map(|frame| frame.timestamp()),
                                                     previous_row.cloned(),
                                                     None,
                                                 )
@@ -1355,16 +1355,12 @@ pub fn render(
                                                     .checked_sub(1)
                                                     .and_then(|previous| display_log.row(previous))
                                                     .filter(|previous| {
-                                                        previous.frame.bus_id == row.frame.bus_id
-                                                            && previous.frame.can_id
-                                                                == row.frame.can_id
-                                                            && previous.frame.is_extended
-                                                                == row.frame.is_extended
+                                                        previous.frame.same_identity(&row.frame)
                                                     });
                                                 (
                                                     row,
                                                     previous_row
-                                                        .map(|previous| previous.frame.timestamp),
+                                                        .map(|previous| previous.frame.timestamp()),
                                                     previous_row
                                                         .map(|previous| previous.frame.clone()),
                                                     Some(sequence),
@@ -1376,7 +1372,7 @@ pub fn render(
                                             previous_frame
                                                 .as_ref()
                                                 .map(|previous| {
-                                                    changed_byte_mask(&row.frame, previous)
+                                                    changed_trace_byte_mask(&row.frame, previous)
                                                 })
                                                 .unwrap_or_default()
                                         } else if app_state.settings.frame.highlight_changes {
@@ -1486,24 +1482,22 @@ pub fn render(
                                                 let width = widths[column_index(*column)];
                                                 let text = match column {
                                                     FrameColumn::Time => format_frame_time(
-                                                        row.frame.timestamp,
+                                                        row.frame.timestamp(),
                                                         previous_timestamp,
                                                         row.time_origin,
                                                         time_format,
                                                         row.start_time.as_deref().or(start_time),
                                                     ),
                                                     FrameColumn::Channel => {
-                                                        format!("CAN {}", row.frame.bus_id + 1)
+                                                        row.frame.channel_label()
                                                     }
                                                     FrameColumn::CanId => format!(
                                                         "{}{:0width$X}",
                                                         if can_id_prefix { "0x" } else { "" },
-                                                        row.frame.can_id,
-                                                        width = if row.frame.is_extended {
-                                                            8
-                                                        } else {
-                                                            3
-                                                        }
+                                                        row.frame.identifier(),
+                                                        width = if row.frame.is_extended() {
+                                                            if row.frame.can_frame().is_some() { 8 } else { 2 }
+                                                        } else { 3 }
                                                     ),
                                                     FrameColumn::Name => row
                                                         .message_name
@@ -1511,13 +1505,13 @@ pub fn render(
                                                         .unwrap_or("无")
                                                         .to_string(),
                                                     FrameColumn::Type => {
-                                                        frame_type_name(&row.frame)
+                                                        row.frame.type_label().to_string()
                                                     }
                                                     FrameColumn::Direction => {
-                                                        if row.frame.is_tx { "TX" } else { "RX" }
+                                                        if row.frame.is_tx() { "TX" } else { "RX" }
                                                             .into()
                                                     }
-                                                    FrameColumn::Dlc => row.frame.dlc.to_string(),
+                                                    FrameColumn::Dlc => row.frame.length().to_string(),
                                                     FrameColumn::Data => String::new(),
                                                     FrameColumn::Signals => String::new(),
                                                 };
@@ -1531,7 +1525,7 @@ pub fn render(
                                                         animate_highlight,
                                                         now,
                                                     );
-                                                } else if *column == disclosure_column {
+                                                } else                                                 if *column == disclosure_column {
                                                     let expanded =
                                                         state.expanded_rows.contains_key(&index);
                                                     expand_clicked = render_disclosure_cell(
@@ -1550,7 +1544,7 @@ pub fn render(
                                                                 session,
                                                                 index,
                                                                 sequence.unwrap_or(
-                                                                    row.frame.timestamp.to_bits(),
+                                                                    row.frame.timestamp().to_bits(),
                                                                 ),
                                                                 &row,
                                                             )
@@ -1576,7 +1570,7 @@ pub fn render(
                                                         }
                                                         FrameColumn::Direction => {
                                                             let (foreground, alpha) =
-                                                                if row.frame.is_tx {
+                                                                if row.frame.is_tx() {
                                                                     (palette.accent, 0.14)
                                                                 } else {
                                                                     (palette.text_secondary, 0.10)
@@ -1689,11 +1683,11 @@ pub fn render(
                                                 ui.ctx().copy_text(copy_row(&row));
                                                 ui.close();
                                             }
-                                            if ui.button("复制 CAN ID").clicked() {
+                                            if ui.button("复制 ID").clicked() {
                                                 ui.ctx().copy_text(format!(
                                                     "{}{:X}",
                                                     if can_id_prefix { "0x" } else { "" },
-                                                    row.frame.can_id
+                                                    row.frame.identifier()
                                                 ));
                                                 ui.close();
                                             }
@@ -1710,7 +1704,7 @@ pub fn render(
                                                     state,
                                                     session,
                                                     sequence
-                                                        .unwrap_or(row.frame.timestamp.to_bits()),
+                                                        .unwrap_or(row.frame.timestamp().to_bits()),
                                                     &row,
                                                 );
                                                 let copied = decoded.map_or_else(
@@ -1741,16 +1735,17 @@ pub fn render(
                                                     .as_ref()
                                                     .map(|chart| chart.signals.clone())
                                                     .unwrap_or_default();
-                                                for signal in session.dbc_signals(row.frame.bus_id)
-                                                {
-                                                    if signal.key.can_id == row.frame.can_id
-                                                        && signal.key.is_extended
-                                                            == row.frame.is_extended
-                                                        && !signals.iter().any(|current| {
-                                                            current.key == signal.key
-                                                        })
-                                                    {
-                                                        signals.push(signal);
+                                                if let Some(frame) = row.frame.can_frame() {
+                                                    for signal in session.dbc_signals(frame.bus_id) {
+                                                        if signal.key.can_id == frame.can_id
+                                                            && signal.key.is_extended
+                                                                == frame.is_extended
+                                                            && !signals.iter().any(|current| {
+                                                                current.key == signal.key
+                                                            })
+                                                        {
+                                                            signals.push(signal);
+                                                        }
                                                     }
                                                 }
                                                 if !signals.is_empty() {
@@ -1762,12 +1757,11 @@ pub fn render(
                                                 }
                                                 ui.close();
                                             }
-                                            if ui.button("按此 CAN ID 过滤").clicked() {
+                                            if ui.button("按此 ID 过滤").clicked() {
                                                 state.filter.can_id =
-                                                    format!("0x{:X}", row.frame.can_id);
+                                                    format!("0x{:X}", row.frame.identifier());
                                                 state.filter.channel = None;
-                                                state.filter.channel_text =
-                                                    format!("CAN {}", row.frame.bus_id + 1);
+                                                state.filter.channel_text = row.frame.channel_label();
                                                 ui.close();
                                             }
                                             if ui.button("查看报文属性").clicked() {
@@ -2390,30 +2384,19 @@ fn render_column_header(
     total_width
 }
 
-fn frame_type_name(frame: &canscope_core::CanFrame) -> String {
-    if frame.is_error {
-        "Error".into()
-    } else if frame.is_fd {
-        "CAN FD".into()
-    } else {
-        "CAN".into()
-    }
-}
-
 fn color_with_alpha(color: egui::Color32, alpha: f32) -> egui::Color32 {
     color.gamma_multiply(alpha.clamp(0.0, 1.0))
 }
 
 fn frame_type_badge_colors(
-    frame: &canscope_core::CanFrame,
+    frame: &canscope_core::TraceRecord,
     palette: &crate::theme::Palette,
 ) -> (egui::Color32, egui::Color32) {
-    let (foreground, alpha) = if frame.is_error {
-        (palette.error, 0.18)
-    } else if frame.is_fd {
-        (palette.accent, 0.18)
-    } else {
-        (palette.success, 0.16)
+    let (foreground, alpha) = match frame {
+        canscope_core::TraceRecord::Can(frame) if frame.is_error => (palette.error, 0.18),
+        canscope_core::TraceRecord::Can(frame) if frame.is_fd => (palette.accent, 0.18),
+        canscope_core::TraceRecord::Can(_) => (palette.success, 0.16),
+        canscope_core::TraceRecord::Lin(_) => (palette.text_secondary, 0.12),
     };
     (foreground, color_with_alpha(foreground, alpha))
 }
@@ -2486,7 +2469,31 @@ fn should_highlight_changed_bytes(
         }
 }
 
-fn changed_byte_mask(current: &canscope_core::CanFrame, previous: &canscope_core::CanFrame) -> u64 {
+fn changed_can_byte_mask(
+    current: &canscope_core::CanFrame,
+    previous: &canscope_core::CanFrame,
+) -> u64 {
+    let previous_payload = previous.payload();
+    current
+        .payload()
+        .iter()
+        .enumerate()
+        .fold(0_u64, |mask, (index, current)| {
+            if previous_payload.get(index) != Some(current) {
+                mask | (1 << index)
+            } else {
+                mask
+            }
+        })
+}
+
+fn changed_trace_byte_mask(
+    current: &canscope_core::TraceRecord,
+    previous: &canscope_core::TraceRecord,
+) -> u64 {
+    if !current.same_identity(previous) {
+        return 0;
+    }
     let previous_payload = previous.payload();
     current
         .payload()
@@ -2503,7 +2510,7 @@ fn changed_byte_mask(current: &canscope_core::CanFrame, previous: &canscope_core
 
 fn render_data_cell(
     ui: &mut Ui,
-    frame: &canscope_core::CanFrame,
+    frame: &canscope_core::TraceRecord,
     width: f32,
     changed_mask: u64,
     highlight_active: bool,
@@ -2546,17 +2553,20 @@ fn decode_cached(
     sequence: u64,
     row: &FrameRow,
 ) -> Result<Vec<canscope_app_core::DecodedSignal>, String> {
+    let Some(frame) = row.frame.can_frame() else {
+        return Ok(Vec::new());
+    };
     let key = (
         sequence,
-        row.frame.bus_id,
-        row.frame.can_id,
-        row.frame.is_extended,
-        row.frame.data,
+        frame.bus_id,
+        frame.can_id,
+        frame.is_extended,
+        frame.data,
     );
     if let Some(signals) = state.decoded_cache.get(&key) {
         return signals.clone();
     }
-    match session.decode_frame_signals(&row.frame) {
+    match session.decode_frame_signals(frame) {
         Ok(signals) => {
             if state.decoded_cache.len() >= 1_024 {
                 state.decoded_cache.clear();
@@ -2639,9 +2649,9 @@ fn matches_search(row: &FrameRow, query: &str, case_sensitive: bool, whole_word:
         .filter(|character| !character.is_whitespace() && *character != '_')
         .collect();
     let id = if case_sensitive {
-        format!("{:X}", row.frame.can_id)
+        format!("{:X}", row.frame.identifier())
     } else {
-        format!("{:x}", row.frame.can_id)
+        format!("{:x}", row.frame.identifier())
     };
     let hex = row
         .frame
@@ -2680,7 +2690,7 @@ fn matches_search(row: &FrameRow, query: &str, case_sensitive: bool, whole_word:
         }
 }
 
-fn payload_hex(frame: &canscope_core::CanFrame) -> String {
+fn payload_hex(frame: &canscope_core::TraceRecord) -> String {
     frame
         .payload()
         .iter()
@@ -2689,7 +2699,7 @@ fn payload_hex(frame: &canscope_core::CanFrame) -> String {
         .join(" ")
 }
 
-fn payload_binary(frame: &canscope_core::CanFrame) -> String {
+fn payload_binary(frame: &canscope_core::TraceRecord) -> String {
     frame
         .payload()
         .iter()
@@ -2700,12 +2710,12 @@ fn payload_binary(frame: &canscope_core::CanFrame) -> String {
 
 fn copy_row(row: &FrameRow) -> String {
     format!(
-        "{:.6}\tCAN {}\t0x{:X}\t{}\t{}\t{}",
-        row.frame.timestamp,
-        row.frame.bus_id + 1,
-        row.frame.can_id,
+        "{:.6}\t{}\t0x{:X}\t{}\t{}\t{}",
+        row.frame.timestamp(),
+        row.frame.channel_label(),
+        row.frame.identifier(),
         row.message_name.as_deref().unwrap_or(""),
-        if row.frame.is_tx { "TX" } else { "RX" },
+        if row.frame.is_tx() { "TX" } else { "RX" },
         payload_hex(&row.frame)
     )
 }
@@ -2834,54 +2844,61 @@ fn render_properties(
                         ui,
                         "时间戳",
                         &format_frame_time(
-                            row.frame.timestamp,
+                            row.frame.timestamp(),
                             previous_timestamp,
                             row.time_origin,
                             state.filter.time_format,
                             row.start_time.as_deref(),
                         ),
                     );
-                    render_property_value(ui, "通道", &format!("CAN {}", row.frame.bus_id + 1));
-                    render_property_value(
-                        ui,
-                        "CAN ID",
-                        &format!(
-                            "{:0width$X}",
-                            row.frame.can_id,
-                            width = if row.frame.is_extended { 8 } else { 3 }
-                        ),
-                    );
-                    render_property_value(
-                        ui,
-                        "帧格式",
-                        if row.frame.is_extended {
-                            "扩展帧"
-                        } else {
-                            "标准帧"
-                        },
-                    );
-                    let frame_type = if row.frame.is_error {
-                        "ErrorFrame"
-                    } else if row.frame.is_fd {
-                        "CAN FD"
-                    } else {
-                        "CAN"
+                    render_property_value(ui, "通道", &row.frame.channel_label());
+                    let frame_type = match &row.frame {
+                        canscope_core::TraceRecord::Can(frame) => {
+                            render_property_value(
+                                ui,
+                                "CAN ID",
+                                &format!(
+                                    "{:0width$X}",
+                                    frame.can_id,
+                                    width = if frame.is_extended { 8 } else { 3 }
+                                ),
+                            );
+                            render_property_value(
+                                ui,
+                                "帧格式",
+                                if frame.is_extended {
+                                    "扩展帧"
+                                } else {
+                                    "标准帧"
+                                },
+                            );
+                            if frame.is_fd {
+                                render_property_value(
+                                    ui,
+                                    "BRS",
+                                    if frame.is_brs { "启用" } else { "未启用" },
+                                );
+                            }
+                            if frame.is_error {
+                                "ErrorFrame"
+                            } else if frame.is_fd {
+                                "CAN FD"
+                            } else {
+                                "CAN"
+                            }
+                        }
+                        canscope_core::TraceRecord::Lin(frame) => {
+                            render_property_value(ui, "LIN ID", &format!("{:02X}", frame.id));
+                            if let Some(checksum) = frame.checksum {
+                                render_property_value(ui, "Checksum", &format!("{checksum:02X}"));
+                            }
+                            "LIN"
+                        }
                     };
                     let (foreground, background) = frame_type_badge_colors(&row.frame, palette);
                     render_property_badge(ui, "帧类型", frame_type, foreground, background);
-                    if row.frame.is_fd {
-                        render_property_value(
-                            ui,
-                            "BRS",
-                            if row.frame.is_brs {
-                                "启用"
-                            } else {
-                                "未启用"
-                            },
-                        );
-                    }
-                    render_property_value(ui, "方向", if row.frame.is_tx { "TX" } else { "RX" });
-                    render_property_value(ui, "DLC", &row.frame.dlc.to_string());
+                    render_property_value(ui, "方向", if row.frame.is_tx() { "TX" } else { "RX" });
+                    render_property_value(ui, "长度", &row.frame.length().to_string());
                     render_property_value(
                         ui,
                         "数据长度",
@@ -2896,7 +2913,7 @@ fn render_properties(
                         render_property_value(ui, "报文名称", name);
                     });
             }
-            match decode_cached(state, session, row.frame.timestamp.to_bits(), row) {
+            match decode_cached(state, session, row.frame.timestamp().to_bits(), row) {
                 Ok(signals) if !signals.is_empty() => {
                     egui::CollapsingHeader::new("信号值")
                         .id_salt("frame-properties-signals")
@@ -2980,7 +2997,7 @@ fn render_property_data(ui: &mut Ui, state: &mut FrameTableState, row: &FrameRow
     ui.separator();
     if bytes.is_empty() {
         ui.vertical_centered_justified(|ui| {
-            ui.label(if row.frame.is_error {
+            ui.label(if row.frame.is_error() {
                 "错误帧，无数据负载"
             } else {
                 "无数据负载"
@@ -3067,6 +3084,7 @@ fn frame_type_label(frame_type: FrameType) -> &'static str {
         FrameType::Any => "所有类型",
         FrameType::Can => "CAN",
         FrameType::CanFd => "CAN FD",
+        FrameType::Lin => "LIN",
         FrameType::Error => "错误帧",
     }
 }
@@ -3159,7 +3177,7 @@ pub(crate) fn benchmark_scroll_p95() -> Result<serde_json::Value, String> {
     let mut log = FrameLog::default();
     for index in 0..100_000 {
         log.append_benchmark_row(FrameRow {
-            frame: canscope_core::CanFrame {
+            frame: canscope_core::TraceRecord::Can(canscope_core::CanFrame {
                 timestamp: index as f64 * 0.01,
                 bus_id: 0,
                 can_id: 0x100,
@@ -3171,7 +3189,7 @@ pub(crate) fn benchmark_scroll_p95() -> Result<serde_json::Value, String> {
                 is_tx: false,
                 dlc: 8,
                 data: [0; 64],
-            },
+            }),
             message_name: None,
             time_origin: 0.0,
             start_time: None,
@@ -3546,7 +3564,7 @@ mod tests {
                 previous_timestamp: None,
                 previous_frame: None,
                 rows: vec![FrameRow {
-                    frame: canscope_core::CanFrame {
+                    frame: canscope_core::TraceRecord::Can(canscope_core::CanFrame {
                         timestamp: 0.0,
                         bus_id: 0,
                         can_id: 0x100,
@@ -3558,7 +3576,7 @@ mod tests {
                         is_tx: false,
                         dlc: 64,
                         data: [0xAA; 64],
-                    },
+                    }),
                     message_name: None,
                     time_origin: 0.0,
                     start_time: None,
@@ -3723,8 +3741,10 @@ mod tests {
         session.import_dbc(&dbc_path).unwrap();
         session.bind_dbc(0, true, vec![dbc_path.clone()]).unwrap();
         let mut row = frame(1.0, 291);
-        row.frame.dlc = 1;
-        row.frame.data[0] = 42;
+        if let canscope_core::TraceRecord::Can(frame) = &mut row.frame {
+            frame.dlc = 1;
+            frame.data[0] = 42;
+        }
         row.message_name = Some("ExampleMessage".into());
         let mut log = FrameLog::default();
         log.append_test_row(row);
@@ -3765,16 +3785,22 @@ mod tests {
     fn change_highlights_compare_bytes_against_last_same_id_frame() {
         let mut log = FrameLog::default();
         let mut first = frame(0.0, 0x100);
-        first.frame.dlc = 2;
-        first.frame.data[0] = 0x11;
-        first.frame.data[1] = 0x22;
+        if let canscope_core::TraceRecord::Can(frame) = &mut first.frame {
+            frame.dlc = 2;
+            frame.data[0] = 0x11;
+            frame.data[1] = 0x22;
+        }
         let mut other_id = frame(0.1, 0x200);
-        other_id.frame.dlc = 2;
-        other_id.frame.data[0] = 0x33;
+        if let canscope_core::TraceRecord::Can(frame) = &mut other_id.frame {
+            frame.dlc = 2;
+            frame.data[0] = 0x33;
+        }
         let mut changed = frame(0.2, 0x100);
-        changed.frame.dlc = 2;
-        changed.frame.data[0] = 0x11;
-        changed.frame.data[1] = 0x44;
+        if let canscope_core::TraceRecord::Can(frame) = &mut changed.frame {
+            frame.dlc = 2;
+            frame.data[0] = 0x11;
+            frame.data[1] = 0x44;
+        }
         log.append_test_row(first);
         log.append_test_row(other_id);
         log.append_test_row(changed);
@@ -3864,8 +3890,10 @@ mod tests {
     #[test]
     fn search_matches_message_id_and_payload_case_insensitively() {
         let mut row = frame(0.0, 0x18FEF100);
-        row.frame.dlc = 2;
-        row.frame.data[..2].copy_from_slice(&[0xAA, 0xBB]);
+        if let canscope_core::TraceRecord::Can(frame) = &mut row.frame {
+            frame.dlc = 2;
+            frame.data[..2].copy_from_slice(&[0xAA, 0xBB]);
+        }
         row.message_name = Some("EngineStatus".into());
         assert!(matches_search(&row, "enginestatus", false, false));
         assert!(matches_search(&row, "0x18FEF100", false, false));
@@ -3994,10 +4022,14 @@ mod tests {
     fn statusbar_shows_legacy_cache_and_direction_metrics() {
         let mut log = FrameLog::default();
         let mut received = frame(0.0, 0x100);
-        received.frame.is_error = true;
+        if let canscope_core::TraceRecord::Can(frame) = &mut received.frame {
+            frame.is_error = true;
+        }
         log.append_test_row(received);
         let mut transmitted = frame(0.1, 0x101);
-        transmitted.frame.is_tx = true;
+        if let canscope_core::TraceRecord::Can(frame) = &mut transmitted.frame {
+            frame.is_tx = true;
+        }
         log.append_test_row(transmitted);
         let mut state = FrameTableState::default();
         state.table_paused = true;
@@ -4134,12 +4166,14 @@ mod tests {
     #[test]
     fn properties_panel_renders_legacy_sections_and_selectable_bytes() {
         let mut row = frame(1.0, 0x123);
-        row.frame.is_fd = true;
-        row.frame.is_brs = true;
-        row.frame.dlc = 3;
-        row.frame.data[..3].copy_from_slice(&[0x41, 0x20, 0xff]);
+        if let canscope_core::TraceRecord::Can(frame) = &mut row.frame {
+            frame.is_fd = true;
+            frame.is_brs = true;
+            frame.dlc = 3;
+            frame.data[..3].copy_from_slice(&[0x41, 0x20, 0xff]);
+        }
         row.message_name = Some("ExampleMessage".into());
-        assert_eq!(frame_type_name(&row.frame), "CAN FD");
+        assert_eq!(row.frame.type_label(), "CAN FD");
         let mut log = FrameLog::default();
         log.append_test_row(row.clone());
         let session = SessionRuntime::default();
@@ -4432,7 +4466,7 @@ mod tests {
                         );
                         ui.set_width(total_width);
 
-                        let frame = CanFrame {
+                        let frame = canscope_core::TraceRecord::Can(CanFrame {
                             timestamp: 0.0,
                             bus_id: 0,
                             can_id: 0x100,
@@ -4444,7 +4478,7 @@ mod tests {
                             is_tx: false,
                             dlc: 64,
                             data: [0xAA; 64],
-                        };
+                        });
                         let body = egui::ScrollArea::vertical()
                             .id_salt("frame-table-alignment-rows-test")
                             .auto_shrink([false, false])
@@ -4483,7 +4517,7 @@ mod tests {
                                             render_badge_cell(
                                                 ui,
                                                 width,
-                                                &frame_type_name(&frame),
+                                                frame.type_label(),
                                                 foreground,
                                                 background,
                                             );
@@ -4530,7 +4564,7 @@ mod tests {
     fn matching_rows_track_and_reset_the_longest_payload() {
         let mut log = FrameLog::default();
         log.append_test_row(FrameRow {
-            frame: canscope_core::CanFrame {
+            frame: canscope_core::TraceRecord::Can(canscope_core::CanFrame {
                 timestamp: 0.0,
                 bus_id: 0,
                 can_id: 0x100,
@@ -4542,7 +4576,7 @@ mod tests {
                 is_tx: false,
                 dlc: 64,
                 data: [0xAA; 64],
-            },
+            }),
             message_name: None,
             time_origin: 0.0,
             start_time: None,
@@ -4917,7 +4951,7 @@ mod tests {
 
     fn frame(timestamp: f64, can_id: u32) -> FrameRow {
         FrameRow {
-            frame: CanFrame {
+            frame: canscope_core::TraceRecord::Can(CanFrame {
                 timestamp,
                 bus_id: 0,
                 can_id,
@@ -4929,7 +4963,7 @@ mod tests {
                 is_tx: false,
                 dlc: 0,
                 data: [0; 64],
-            },
+            }),
             message_name: None,
             time_origin: 0.0,
             start_time: None,
