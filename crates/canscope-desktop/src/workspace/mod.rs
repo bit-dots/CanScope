@@ -173,7 +173,7 @@ pub fn render(
                         .corner_radius(0.0)
                         .inner_margin(0.0);
                     frame.show(ui, |ui| {
-                        ui.set_min_size(rect.size());
+                        ui.take_available_space();
                         let item_spacing_y = ui.spacing().item_spacing.y;
                         ui.spacing_mut().item_spacing.y = 0.0;
                         let title_bar = ui.allocate_rect(
@@ -706,12 +706,13 @@ fn render_detached_frame_monitor(
         let maximized = ui.input(|input| input.viewport().maximized.unwrap_or(false));
         let frame = egui::Frame::new()
             .fill(palette.bg_secondary)
-            .stroke(egui::Stroke::new(1.0, palette.border))
+            .stroke(egui::Stroke::NONE)
             .corner_radius(0.0)
-            .inner_margin(0.0);
+            .inner_margin(egui::Margin::same(1));
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
             .show(ui, |ui| {
+                let viewport_rect = ui.max_rect();
                 frame.show(ui, |ui| {
                     let (title_rect, title_bar) = ui.allocate_exact_size(
                         egui::vec2(ui.available_width(), PANEL_TITLE_BAR_HEIGHT),
@@ -845,6 +846,31 @@ fn render_detached_frame_monitor(
                     });
                     render_viewport_resize_handles(ui);
                 });
+                let border_painter = ui
+                    .ctx()
+                    .layer_painter(LayerId::new(
+                        Order::Foreground,
+                        Id::unique(("detached-frame-monitor-border", panel_id.0)),
+                    ))
+                    .with_clip_rect(viewport_rect);
+                let border_rect = viewport_rect.shrink(1.0);
+                let border_stroke = egui::Stroke::new(1.0, palette.border);
+                border_painter.line_segment(
+                    [border_rect.left_top(), border_rect.right_top()],
+                    border_stroke,
+                );
+                border_painter.line_segment(
+                    [border_rect.left_top(), border_rect.left_bottom()],
+                    border_stroke,
+                );
+                border_painter.line_segment(
+                    [border_rect.right_top(), border_rect.right_bottom()],
+                    border_stroke,
+                );
+                border_painter.line_segment(
+                    [border_rect.left_bottom(), border_rect.right_bottom()],
+                    border_stroke,
+                );
             });
     });
     events
