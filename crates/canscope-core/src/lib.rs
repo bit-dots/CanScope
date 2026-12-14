@@ -53,6 +53,132 @@ impl CanFrame {
     }
 }
 
+/// A LIN frame read from a trace file.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LinFrame {
+    /// Relative timestamp in seconds.
+    pub timestamp: f64,
+    /// Original ASC channel label, for example `L17`.
+    pub channel: String,
+    /// Six-bit LIN frame identifier.
+    pub id: u8,
+    /// Whether the frame was transmitted.
+    pub is_tx: bool,
+    /// Payload length and bytes.
+    pub dlc: u8,
+    pub data: [u8; 8],
+    /// Checksum recorded by the ASC exporter, when present.
+    pub checksum: Option<u8>,
+}
+
+/// A typed record in a multi-bus trace.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum TraceRecord {
+    Can(CanFrame),
+    Lin(LinFrame),
+}
+
+impl TraceRecord {
+    pub fn timestamp(&self) -> f64 {
+        match self {
+            Self::Can(frame) => frame.timestamp,
+            Self::Lin(frame) => frame.timestamp,
+        }
+    }
+
+    pub fn channel_label(&self) -> String {
+        match self {
+            Self::Can(frame) => format!("CAN {}", frame.bus_id + 1),
+            Self::Lin(frame) => format!("LIN {}", frame.channel.trim_start_matches('L')),
+        }
+    }
+
+    pub fn payload(&self) -> &[u8] {
+        match self {
+            Self::Can(frame) => frame.payload(),
+            Self::Lin(frame) => &frame.data[..frame.dlc as usize],
+        }
+    }
+
+    pub fn set_timestamp(&mut self, timestamp: f64) {
+        match self {
+            Self::Can(frame) => frame.timestamp = timestamp,
+            Self::Lin(frame) => frame.timestamp = timestamp,
+        }
+    }
+
+    pub fn is_tx(&self) -> bool {
+        match self {
+            Self::Can(frame) => frame.is_tx,
+            Self::Lin(frame) => frame.is_tx,
+        }
+    }
+
+    pub fn identifier(&self) -> u32 {
+        match self {
+            Self::Can(frame) => frame.can_id,
+            Self::Lin(frame) => u32::from(frame.id),
+        }
+    }
+
+    pub fn length(&self) -> u8 {
+        match self {
+            Self::Can(frame) => frame.dlc,
+            Self::Lin(frame) => frame.dlc,
+        }
+    }
+
+    pub fn can_frame(&self) -> Option<&CanFrame> {
+        match self {
+            Self::Can(frame) => Some(frame),
+            Self::Lin(_) => None,
+        }
+    }
+
+    pub fn is_fd(&self) -> bool {
+        matches!(self, Self::Can(frame) if frame.is_fd)
+    }
+
+    pub fn is_error(&self) -> bool {
+        matches!(self, Self::Can(frame) if frame.is_error)
+    }
+
+    pub fn is_brs(&self) -> bool {
+        matches!(self, Self::Can(frame) if frame.is_brs)
+    }
+
+    pub fn is_extended(&self) -> bool {
+        matches!(self, Self::Can(frame) if frame.is_extended)
+    }
+
+    pub fn can_bus_id(&self) -> Option<u8> {
+        self.can_frame().map(|frame| frame.bus_id)
+    }
+
+    pub fn type_label(&self) -> &'static str {
+        match self {
+            Self::Can(frame) if frame.is_error => "Error",
+            Self::Can(frame) if frame.is_fd => "CAN FD",
+            Self::Can(_) => "CAN",
+            Self::Lin(_) => "LIN",
+        }
+    }
+
+    pub fn same_identity(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Can(left), Self::Can(right)) => {
+                left.bus_id == right.bus_id
+                    && left.can_id == right.can_id
+                    && left.is_extended == right.is_extended
+            }
+            (Self::Lin(left), Self::Lin(right)) => {
+                left.channel == right.channel && left.id == right.id
+            }
+            _ => false,
+        }
+    }
+}
+
 /// 数据源类型。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum SourceType {
@@ -159,4 +285,11 @@ pub trait CanFrameStream: Send + Sync {
     ///
     /// 文件源返回已消费数据的比例；实时源因无法预知终点，返回 `None`。
     fn progress(&self) -> Option<f64>;
+}
+
+/// A stream that may contain records from multiple bus protocols.
+pub trait TraceRecordStream: CanFrameStream {
+    fn next_record(&mut self) -> Result<Option<TraceRecord>, SeekError>;
+    fn seek_record(&mut self, timestamp: f64) -> Result<(), SeekError>;
+    fn record_count(&self) -> u64;
 }
