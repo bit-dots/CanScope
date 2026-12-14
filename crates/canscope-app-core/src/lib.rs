@@ -29,7 +29,7 @@ pub use dbc::{
 pub use frames::{
     FrameDirection, FrameFilter, FramePage, FrameRow, FrameTimeFormat, FrameType,
     format_frame_time, logical_bus_id, matches_frame_filter, matches_frame_filter_with_time,
-    parse_can_id,
+    matches_trace_filter_with_time, parse_can_id,
 };
 pub use mode::WorkMode;
 pub use panel::{PanelId, PanelKind, PanelRect, PanelSize, PanelWindow, SnapState};

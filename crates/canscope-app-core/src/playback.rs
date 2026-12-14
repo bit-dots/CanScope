@@ -4,8 +4,8 @@ use std::sync::Mutex;
 use std::time::Instant;
 
 use canscope_chartdata::SeriesKey;
-use canscope_core::{CanFrame, CanFrameStream, StreamMetadata};
-use canscope_parser::{AscReader, FrameQuery, ParseError};
+use canscope_core::{CanFrame, CanFrameStream, StreamMetadata, TraceRecord};
+use canscope_parser::{AscReader, FrameQuery, ParseError, TraceRecordType};
 use canscope_playback::{
     LoopScope, PlaybackEngine, PlaybackError, PlaybackFrame, PlaybackMode, PlaybackState,
     PlaylistEngine, PlaylistEntry,
@@ -15,7 +15,7 @@ use thiserror::Error;
 use crate::{
     DbcBinding, DbcConflictPolicy, DbcRegistryError, FrameFilter, FramePage, FrameRow, LoadState,
     PlaybackSnapshot, PlaybackStatus, ProjectConfig, SessionState, SourceChannelMapping,
-    format_frame_time, matches_frame_filter_with_time,
+    format_frame_time, matches_trace_filter_with_time,
     source::{AscSource, FrameSource},
 };
 
@@ -637,18 +637,22 @@ impl PlaybackDriver {
             }
 
             let mapping = engine.file_channel_mapping(&entry.file_path);
-            let bus_ids = filter.channel.map(|logical_bus| {
-                (0..16)
-                    .filter(|source_bus| {
-                        mapping.get(source_bus).copied().unwrap_or(*source_bus) == logical_bus
-                    })
-                    .collect::<Vec<_>>()
-            });
-            let (type_mask, type_value) = match filter.frame_type {
-                crate::FrameType::Any => (0, 0),
-                crate::FrameType::Can => (4 | 32, 0),
-                crate::FrameType::CanFd => (4, 4),
-                crate::FrameType::Error => (32, 32),
+            let bus_ids = (filter.frame_type != crate::FrameType::Lin)
+                .then(|| filter.channel)
+                .flatten()
+                .map(|logical_bus| {
+                    (0..16)
+                        .filter(|source_bus| {
+                            mapping.get(source_bus).copied().unwrap_or(*source_bus) == logical_bus
+                        })
+                        .collect::<Vec<_>>()
+                });
+            let (record_type, type_mask, type_value) = match filter.frame_type {
+                crate::FrameType::Any => (None, 0, 0),
+                crate::FrameType::Can => (Some(TraceRecordType::Can), 4 | 32, 0),
+                crate::FrameType::CanFd => (Some(TraceRecordType::Can), 4, 4),
+                crate::FrameType::Lin => (Some(TraceRecordType::Lin), 0, 0),
+                crate::FrameType::Error => (Some(TraceRecordType::Can), 32, 32),
             };
             let (direction_mask, direction_value) = match filter.direction {
                 crate::FrameDirection::Any => (0, 0),
@@ -662,6 +666,7 @@ impl PlaybackDriver {
                 .collect::<String>()
                 .to_ascii_uppercase();
             let query = FrameQuery {
+                record_type,
                 can_id: None,
                 time_start: Some(query_start),
                 time_end: Some(query_end),
@@ -671,7 +676,7 @@ impl PlaybackDriver {
                 dlc: filter.dlc,
                 data_hex_contains: (!data_hex_contains.is_empty()).then_some(data_hex_contains),
             };
-            let candidate_count = source.count_by_filter(&query)?;
+            let (candidate_count, _) = source.query_trace_page(0, 0, &query)?;
             source_queries.push(SourceQuery {
                 entry_index,
                 query,
@@ -705,21 +710,18 @@ impl PlaybackDriver {
                     let read_offset = source_offset - u64::from(include_previous);
                     let read_limit =
                         (selected_end - selected_start) as usize + usize::from(include_previous);
-                    let mut frames = source.read_query_page_by_filter(
-                        read_offset,
-                        read_limit,
-                        &source_query.query,
-                    )?;
+                    let (_, mut records) =
+                        source.query_trace_page(read_offset, read_limit, &source_query.query)?;
                     if include_previous {
-                        if let Some(frame) = frames.first() {
-                            let mapped = map_source_frame(frame.clone(), entry, &mapping);
-                            previous_timestamp = Some(mapped.timestamp);
+                        if let Some(record) = records.first() {
+                            let mapped = map_source_record(record.clone(), entry, &mapping);
+                            previous_timestamp = Some(mapped.timestamp());
                             previous_frame = Some(mapped);
                         }
-                        frames.remove(0);
+                        records.remove(0);
                     }
-                    rows.extend(frames.into_iter().map(|frame| {
-                        self.frame_row(map_source_frame(frame, entry, &mapping), entry)
+                    rows.extend(records.into_iter().map(|record| {
+                        self.frame_row(map_source_record(record, entry, &mapping), entry)
                     }));
                 } else if offset.checked_sub(1).is_some_and(|previous_index| {
                     previous_index >= global_start && previous_index < global_end
@@ -727,14 +729,14 @@ impl PlaybackDriver {
                     let previous_index = offset - 1;
                     let (entry, mapping) = source_entry(engine, source_query.entry_index);
                     let source = entry.engine.stream();
-                    let mut previous = source.read_query_page_by_filter(
+                    let (_, mut previous) = source.query_trace_page(
                         previous_index - global_start,
                         1,
                         &source_query.query,
                     )?;
-                    if let Some(frame) = previous.pop() {
-                        let mapped = map_source_frame(frame, entry, &mapping);
-                        previous_timestamp = Some(mapped.timestamp);
+                    if let Some(record) = previous.pop() {
+                        let mapped = map_source_record(record, entry, &mapping);
+                        previous_timestamp = Some(mapped.timestamp());
                         previous_frame = Some(mapped);
                     }
                 }
@@ -758,26 +760,26 @@ impl PlaybackDriver {
             let (entry, mapping) = source_entry(engine, source_query.entry_index);
             let source = entry.engine.stream();
             for source_offset in (0..source_query.candidate_count).step_by(SOURCE_QUERY_PAGE_SIZE) {
-                let frames = source.read_query_page_by_filter(
+                let (_, records) = source.query_trace_page(
                     source_offset,
                     SOURCE_QUERY_PAGE_SIZE,
                     &source_query.query,
                 )?;
-                for frame in frames {
-                    let row = self.frame_row(map_source_frame(frame, entry, &mapping), entry);
+                for record in records {
+                    let row = self.frame_row(map_source_record(record, entry, &mapping), entry);
                     let formatted_time = if filter.time_text.trim().is_empty() {
                         None
                     } else {
                         Some(format_frame_time(
-                            row.frame.timestamp,
+                            row.frame.timestamp(),
                             previous_candidate_timestamp,
                             row.time_origin,
                             filter.time_format,
                             row.start_time.as_deref(),
                         ))
                     };
-                    previous_candidate_timestamp = Some(row.frame.timestamp);
-                    if !matches_frame_filter_with_time(
+                    previous_candidate_timestamp = Some(row.frame.timestamp());
+                    if !matches_trace_filter_with_time(
                         &row.frame,
                         row.message_name.as_deref(),
                         filter,
@@ -786,7 +788,7 @@ impl PlaybackDriver {
                         continue;
                     }
                     if total.checked_add(1) == Some(offset) {
-                        previous_timestamp = Some(row.frame.timestamp);
+                        previous_timestamp = Some(row.frame.timestamp());
                         previous_frame = Some(row.frame.clone());
                     }
                     if total >= offset && total < page_end {
@@ -818,12 +820,15 @@ impl PlaybackDriver {
         })
     }
 
-    fn frame_row(&self, frame: CanFrame, entry: &PlaylistEntry<AscSource>) -> FrameRow {
-        let message_name = self
-            .session
-            .dbc
-            .message_name(frame.bus_id, frame.can_id, frame.is_extended)
-            .map(str::to_owned);
+    fn frame_row(&self, frame: TraceRecord, entry: &PlaylistEntry<AscSource>) -> FrameRow {
+        let message_name = match &frame {
+            TraceRecord::Can(can_frame) => self
+                .session
+                .dbc
+                .message_name(can_frame.bus_id, can_frame.can_id, can_frame.is_extended)
+                .map(str::to_owned),
+            TraceRecord::Lin(_) => None,
+        };
         FrameRow {
             frame,
             message_name,
@@ -1215,31 +1220,37 @@ fn source_entry(
     (entry, mapping)
 }
 
-fn map_source_frame(
-    mut frame: CanFrame,
+fn map_source_record(
+    mut record: TraceRecord,
     entry: &PlaylistEntry<AscSource>,
     mapping: &HashMap<u8, u8>,
-) -> CanFrame {
+) -> TraceRecord {
     let origin = entry.engine.stream().timestamp_origin();
-    frame.bus_id = mapping.get(&frame.bus_id).copied().unwrap_or(frame.bus_id);
-    frame.timestamp =
-        entry.global_start_offset + frame.timestamp - origin - entry.play_start_offset;
-    frame
+    if let TraceRecord::Can(frame) = &mut record {
+        frame.bus_id = mapping.get(&frame.bus_id).copied().unwrap_or(frame.bus_id);
+    }
+    let timestamp =
+        entry.global_start_offset + record.timestamp() - origin - entry.play_start_offset;
+    record.set_timestamp(timestamp);
+    record
 }
 
 fn decoded_samples(
     frame: &PlaybackFrame,
     requested: &std::collections::BTreeSet<SeriesKey>,
 ) -> Vec<DecodedSample> {
+    let Some(can_frame) = frame.can_frame() else {
+        return Vec::new();
+    };
     frame
         .signals
         .iter()
         .flatten()
         .filter_map(|signal| {
             let key = SeriesKey {
-                bus_id: frame.bus_id,
-                can_id: frame.can_id,
-                is_extended: frame.is_extended,
+                bus_id: can_frame.bus_id,
+                can_id: can_frame.can_id,
+                is_extended: can_frame.is_extended,
                 signal_name: signal.name.clone().into_boxed_str(),
             };
             requested.contains(&key).then(|| DecodedSample {
@@ -1450,8 +1461,8 @@ mod tests {
         let first = driver.query_frame_page(&filter, 0, 1).unwrap();
         assert_eq!(first.total, 4);
         assert_eq!(first.rows.len(), 1);
-        assert_eq!(first.rows[0].frame.bus_id, 3);
-        assert_eq!(first.rows[0].frame.timestamp, 0.0);
+        assert_eq!(first.rows[0].frame.can_frame().unwrap().bus_id, 3);
+        assert_eq!(first.rows[0].frame.timestamp(), 0.0);
         assert_eq!(first.rows[0].time_origin, 10.0);
         assert_eq!(
             first.rows[0].start_time.as_deref(),
@@ -1463,16 +1474,20 @@ mod tests {
         assert_eq!(second.total, 4);
         assert_eq!(second.rows.len(), 1);
         assert_eq!(
-            second.previous_frame.as_ref().map(|frame| frame.can_id),
+            second
+                .previous_frame
+                .as_ref()
+                .and_then(TraceRecord::can_frame)
+                .map(|frame| frame.can_id),
             Some(0x100)
         );
-        assert_eq!(second.rows[0].frame.can_id, 0x200);
-        assert!((second.rows[0].frame.timestamp - 0.1).abs() < 1e-9);
+        assert_eq!(second.rows[0].frame.identifier(), 0x200);
+        assert!((second.rows[0].frame.timestamp() - 0.1).abs() < 1e-9);
         assert_eq!(second.previous_timestamp, Some(0.0));
 
         let third = driver.query_frame_page(&filter, 2, 1).unwrap();
-        assert_eq!(third.rows[0].frame.can_id, 0x400);
-        assert!((third.rows[0].frame.timestamp - 0.2).abs() < 1e-9);
+        assert_eq!(third.rows[0].frame.identifier(), 0x400);
+        assert!((third.rows[0].frame.timestamp() - 0.2).abs() < 1e-9);
         assert!((third.previous_timestamp.unwrap() - 0.1).abs() < 1e-9);
         assert!((third.rows[0].time_origin - 19.8).abs() < 1e-9);
         assert_eq!(
@@ -1481,7 +1496,7 @@ mod tests {
         );
         assert_eq!(
             crate::format_frame_time(
-                third.rows[0].frame.timestamp,
+                third.rows[0].frame.timestamp(),
                 None,
                 third.rows[0].time_origin,
                 crate::FrameTimeFormat::Absolute,
@@ -1498,9 +1513,9 @@ mod tests {
         let first_name_page = driver.query_frame_page(&name_filter, 0, 1).unwrap();
         let second_name_page = driver.query_frame_page(&name_filter, 1, 1).unwrap();
         assert_eq!(first_name_page.total, 2);
-        assert_eq!(first_name_page.rows[0].frame.can_id, 0x100);
+        assert_eq!(first_name_page.rows[0].frame.identifier(), 0x100);
         assert_eq!(second_name_page.total, 2);
-        assert_eq!(second_name_page.rows[0].frame.can_id, 0x400);
+        assert_eq!(second_name_page.rows[0].frame.identifier(), 0x400);
         assert_eq!(second_name_page.previous_timestamp, Some(0.0));
 
         let time_filter = FrameFilter {
@@ -1511,7 +1526,7 @@ mod tests {
         };
         let time_page = driver.query_frame_page(&time_filter, 0, 10).unwrap();
         assert_eq!(time_page.total, 1);
-        assert_eq!(time_page.rows[0].frame.can_id, 0x200);
+        assert_eq!(time_page.rows[0].frame.identifier(), 0x200);
 
         let legacy_text_filter = FrameFilter {
             time_text: "0.100000".into(),
@@ -1522,7 +1537,7 @@ mod tests {
         };
         let text_page = driver.query_frame_page(&legacy_text_filter, 0, 10).unwrap();
         assert_eq!(text_page.total, 1);
-        assert_eq!(text_page.rows[0].frame.can_id, 0x200);
+        assert_eq!(text_page.rows[0].frame.identifier(), 0x200);
 
         let query_driver = driver.source_query_snapshot().open_driver().unwrap();
         let snapshot_page = query_driver.query_frame_page(&name_filter, 1, 1).unwrap();
@@ -1578,6 +1593,65 @@ mod tests {
         std::fs::remove_file(path).ok();
         std::fs::remove_file(second_path).ok();
         std::fs::remove_file(dbc_path).ok();
+        std::fs::remove_dir_all(cache_dir).ok();
+    }
+
+    #[test]
+    fn source_query_exposes_lin_records_without_treating_them_as_can() {
+        let path = std::env::temp_dir().join(format!(
+            "canscope_source_query_lin_{}.asc",
+            std::process::id()
+        ));
+        let cache_dir = std::env::temp_dir().join(format!(
+            "canscope_source_query_lin_cache_{}",
+            std::process::id()
+        ));
+        std::fs::write(
+            &path,
+            b"date Wed Dec 31 10:00:00 2025\n\
+              base hex timestamps absolute\n\
+              Begin Triggerblock Wed Dec 31 10:00:00 2025\n\
+              0.000000 Start of measurement\n\
+              0.000000 1 100 Rx d 1 AA\n\
+              0.010000 L17 1A Rx 2 00 50 checksum = 00\n\
+              0.020000 1 200 Tx d 1 BB\n\
+              End Triggerblock\n",
+        )
+        .unwrap();
+
+        let reader = AscReader::open_with_cache(&path, &cache_dir).unwrap();
+        let mut driver = PlaybackDriver::default();
+        driver.add_reader(reader, &path).unwrap();
+
+        let page = driver
+            .query_frame_page(&FrameFilter::default(), 0, 10)
+            .unwrap();
+        assert_eq!(page.total, 3);
+        assert!(matches!(page.rows[0].frame, TraceRecord::Can(_)));
+        let TraceRecord::Lin(lin_frame) = &page.rows[1].frame else {
+            panic!("expected LIN record between CAN records");
+        };
+        assert_eq!(lin_frame.channel, "L17");
+        assert_eq!(lin_frame.id, 0x1a);
+        assert_eq!(&lin_frame.data[..2], &[0x00, 0x50]);
+        assert_eq!(page.rows[1].message_name, None);
+        assert!(matches!(page.rows[2].frame, TraceRecord::Can(_)));
+
+        let lin_page = driver
+            .query_frame_page(
+                &FrameFilter {
+                    frame_type: crate::FrameType::Lin,
+                    ..FrameFilter::default()
+                },
+                0,
+                10,
+            )
+            .unwrap();
+        assert_eq!(lin_page.total, 1);
+        assert!(matches!(lin_page.rows[0].frame, TraceRecord::Lin(_)));
+
+        drop(driver);
+        std::fs::remove_file(path).ok();
         std::fs::remove_dir_all(cache_dir).ok();
     }
 }
