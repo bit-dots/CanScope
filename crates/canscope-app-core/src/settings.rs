@@ -19,7 +19,7 @@ pub enum FrameColumn {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
+#[serde(rename_all = "camelCase")]
 pub struct FrameSettings {
     pub visible_columns: Vec<FrameColumn>,
     pub column_widths: Vec<f32>,
@@ -54,7 +54,7 @@ impl Default for FrameSettings {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
+#[serde(rename_all = "camelCase")]
 pub struct CacheSettings {
     pub memory_limit_mb: Option<u32>,
     pub full_policy: String,
@@ -70,7 +70,7 @@ impl Default for CacheSettings {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
+#[serde(rename_all = "camelCase")]
 pub struct LogSettings {
     pub max_rows: usize,
     pub time_format: String,
@@ -101,7 +101,7 @@ pub enum ThemePreference {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
+#[serde(rename_all = "camelCase")]
 pub struct AppSettings {
     pub frame: FrameSettings,
     pub chart: crate::ChartViewJson,
@@ -208,24 +208,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn missing_settings_fields_use_defaults() {
-        let settings = AppSettings::from_json("{}").unwrap();
-        assert_eq!(settings.frame.monitor_refresh_rate, 10);
-        assert_eq!(settings.frame.column_widths.len(), 9);
-        assert_eq!(
-            settings.frame.time_format,
-            crate::FrameTimeFormat::RelativeToStart
-        );
-        assert_eq!(settings.theme_preference, ThemePreference::System);
-        assert!(!settings.restore_last_project_on_startup);
-        assert!(settings.chart.grid_enabled);
+    fn settings_deserialization_rejects_missing_current_fields() {
+        assert!(AppSettings::from_json("{}").is_err());
     }
 
     #[test]
-    fn theme_preference_round_trips_and_defaults_for_legacy_settings() {
-        let legacy = AppSettings::from_json(r#"{"restoreLastProjectOnStartup":true}"#).unwrap();
-        assert_eq!(legacy.theme_preference, ThemePreference::System);
-
+    fn theme_preference_round_trips() {
         let settings = AppSettings {
             theme_preference: ThemePreference::System,
             ..AppSettings::default()
@@ -237,8 +225,9 @@ mod tests {
 
     #[test]
     fn frame_time_format_deserializes_from_settings() {
-        let settings =
-            AppSettings::from_json(r#"{"frame":{"timeFormat":"relative-to-prev"}}"#).unwrap();
+        let mut settings = AppSettings::default();
+        settings.frame.time_format = crate::FrameTimeFormat::RelativeToPrev;
+        let settings = AppSettings::from_json(&settings.to_json().unwrap()).unwrap();
         assert_eq!(
             settings.frame.time_format,
             crate::FrameTimeFormat::RelativeToPrev
@@ -263,15 +252,19 @@ mod tests {
 
     #[test]
     fn invalid_settings_are_normalized_before_ui_use() {
-        let settings = AppSettings::from_json(
-            r#"{
-                "frame":{"visibleColumns":[],"columnWidths":[12],"monitorRefreshRate":0},
-                "cache":{"memoryLimitMb":1,"fullPolicy":"unknown"},
-                "log":{"maxRows":1,"timeFormat":"unknown","levels":["verbose"]},
-                "chart":{"timeFormat":"unknown","viewMode":"unknown","yAxisViewportWidth":999}
-            }"#,
-        )
-        .unwrap();
+        let mut invalid_settings = AppSettings::default();
+        invalid_settings.frame.visible_columns.clear();
+        invalid_settings.frame.column_widths = vec![12.0];
+        invalid_settings.frame.monitor_refresh_rate = 0;
+        invalid_settings.cache.memory_limit_mb = Some(1);
+        invalid_settings.cache.full_policy = "unknown".into();
+        invalid_settings.log.max_rows = 1;
+        invalid_settings.log.time_format = "unknown".into();
+        invalid_settings.log.levels = vec!["verbose".into()];
+        invalid_settings.chart.time_format = "unknown".into();
+        invalid_settings.chart.view_mode = "unknown".into();
+        invalid_settings.chart.y_axis_viewport_width = 999.0;
+        let settings = AppSettings::from_json(&invalid_settings.to_json().unwrap()).unwrap();
 
         assert_eq!(
             settings.frame.visible_columns,
