@@ -1,10 +1,13 @@
 use std::path::{Path, PathBuf};
 
-use canscope_core::{CanFrame, CanFrameStream, SeekError, StreamMetadata};
+use canscope_core::{
+    CanFrame, CanFrameStream, SeekError, StreamMetadata, TraceRecord, TraceRecordStream,
+};
 use canscope_parser::{AscReader, FrameQuery, ParseError};
 
-pub trait FrameSource: CanFrameStream {
+pub trait FrameSource: CanFrameStream + TraceRecordStream {
     fn frame_count(&self) -> u64;
+    fn trace_record_count(&self) -> u64;
     fn read_page(&self, start: u64, limit: usize) -> Result<Vec<CanFrame>, ParseError>;
     fn query_page(
         &self,
@@ -42,6 +45,12 @@ pub trait FrameSource: CanFrameStream {
         end: f64,
         visit: &mut dyn FnMut(CanFrame) -> Result<(), String>,
     ) -> Result<(), ParseError>;
+    fn query_trace_page(
+        &self,
+        offset: u64,
+        limit: usize,
+        query: &FrameQuery,
+    ) -> Result<(u64, Vec<TraceRecord>), ParseError>;
 }
 
 pub struct AscSource {
@@ -86,6 +95,10 @@ impl AscSource {
 impl FrameSource for AscSource {
     fn frame_count(&self) -> u64 {
         self.reader.frame_count()
+    }
+
+    fn trace_record_count(&self) -> u64 {
+        self.reader.trace_record_count()
     }
 
     fn read_page(&self, start: u64, limit: usize) -> Result<Vec<CanFrame>, ParseError> {
@@ -147,6 +160,15 @@ impl FrameSource for AscSource {
     ) -> Result<(), ParseError> {
         self.reader.for_each_frame(start, end, visit)
     }
+
+    fn query_trace_page(
+        &self,
+        offset: u64,
+        limit: usize,
+        query: &FrameQuery,
+    ) -> Result<(u64, Vec<TraceRecord>), ParseError> {
+        self.reader.query_trace_page(offset, limit, query)
+    }
 }
 
 impl CanFrameStream for AscSource {
@@ -168,5 +190,19 @@ impl CanFrameStream for AscSource {
 
     fn progress(&self) -> Option<f64> {
         self.reader.progress()
+    }
+}
+
+impl TraceRecordStream for AscSource {
+    fn next_record(&mut self) -> Result<Option<TraceRecord>, SeekError> {
+        self.reader.next_record()
+    }
+
+    fn seek_record(&mut self, timestamp: f64) -> Result<(), SeekError> {
+        self.reader.seek_record(timestamp)
+    }
+
+    fn record_count(&self) -> u64 {
+        self.reader.trace_record_count()
     }
 }

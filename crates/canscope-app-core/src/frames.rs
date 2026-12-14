@@ -1,4 +1,4 @@
-use canscope_core::CanFrame;
+use canscope_core::{CanFrame, TraceRecord};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -8,6 +8,7 @@ pub enum FrameType {
     Any,
     Can,
     CanFd,
+    Lin,
     Error,
 }
 
@@ -49,7 +50,7 @@ pub struct FrameFilter {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct FrameRow {
-    pub frame: CanFrame,
+    pub frame: TraceRecord,
     pub message_name: Option<String>,
     pub time_origin: f64,
     pub start_time: Option<String>,
@@ -60,7 +61,7 @@ pub struct FramePage {
     pub total: u64,
     pub offset: u64,
     pub previous_timestamp: Option<f64>,
-    pub previous_frame: Option<CanFrame>,
+    pub previous_frame: Option<TraceRecord>,
     pub rows: Vec<FrameRow>,
 }
 
@@ -103,6 +104,20 @@ pub fn matches_frame_filter_with_time(
     filter: &FrameFilter,
     formatted_time: Option<&str>,
 ) -> bool {
+    matches_trace_filter_with_time(
+        &TraceRecord::Can(frame.clone()),
+        message_name,
+        filter,
+        formatted_time,
+    )
+}
+
+pub fn matches_trace_filter_with_time(
+    record: &TraceRecord,
+    message_name: Option<&str>,
+    filter: &FrameFilter,
+    formatted_time: Option<&str>,
+) -> bool {
     let time_text = filter.time_text.trim().to_ascii_lowercase();
     if !time_text.is_empty()
         && !formatted_time.is_some_and(|time| time.to_ascii_lowercase().contains(&time_text))
@@ -112,7 +127,8 @@ pub fn matches_frame_filter_with_time(
 
     let channel_text = filter.channel_text.trim().to_ascii_lowercase();
     if !channel_text.is_empty()
-        && !format!("can {}", frame.bus_id + 1)
+        && !record
+            .channel_label()
             .to_ascii_lowercase()
             .contains(&channel_text)
     {
@@ -120,46 +136,52 @@ pub fn matches_frame_filter_with_time(
     }
 
     let dlc_text = filter.dlc_text.trim();
-    if !dlc_text.is_empty() && frame.dlc.to_string() != dlc_text {
+    if !dlc_text.is_empty() && record.length().to_string() != dlc_text {
         return false;
     }
 
     if filter
         .time_start
-        .is_some_and(|start| frame.timestamp < start)
-        || filter.time_end.is_some_and(|end| frame.timestamp > end)
-        || filter
-            .channel
-            .is_some_and(|channel| frame.bus_id != channel)
-        || filter.dlc.is_some_and(|dlc| frame.dlc != dlc)
+        .is_some_and(|start| record.timestamp() < start)
+        || filter.time_end.is_some_and(|end| record.timestamp() > end)
+        || filter.dlc.is_some_and(|dlc| record.length() != dlc)
+        || filter.channel.is_some_and(|channel| match record {
+            TraceRecord::Can(frame) => frame.bus_id != channel,
+            TraceRecord::Lin(_) => true,
+        })
     {
         return false;
     }
 
     let can_id_filter = filter.can_id.trim().to_ascii_lowercase();
     if !can_id_filter.is_empty() {
-        let hex_id = format!(
-            "{:0width$x}",
-            frame.can_id,
-            width = if frame.is_extended { 8 } else { 3 }
-        );
+        let hex_id = match record {
+            TraceRecord::Can(frame) => format!(
+                "{:0width$x}",
+                frame.can_id,
+                width = if frame.is_extended { 8 } else { 3 }
+            ),
+            TraceRecord::Lin(frame) => format!("{:02x}", frame.id),
+        };
+        let identifier = record.identifier();
         let hex_prefix = can_id_filter.strip_prefix("0x").unwrap_or(&can_id_filter);
-        if !hex_id.starts_with(hex_prefix) && !frame.can_id.to_string().starts_with(&can_id_filter)
-        {
+        if !hex_id.starts_with(hex_prefix) && !identifier.to_string().starts_with(&can_id_filter) {
             return false;
         }
     }
 
-    let type_matches = match filter.frame_type {
-        FrameType::Any => true,
-        FrameType::Can => !frame.is_fd && !frame.is_error,
-        FrameType::CanFd => frame.is_fd,
-        FrameType::Error => frame.is_error,
+    let type_matches = match (filter.frame_type, record) {
+        (FrameType::Any, _) => true,
+        (FrameType::Can, TraceRecord::Can(frame)) => !frame.is_fd && !frame.is_error,
+        (FrameType::CanFd, TraceRecord::Can(frame)) => frame.is_fd,
+        (FrameType::Lin, TraceRecord::Lin(_)) => true,
+        (FrameType::Error, TraceRecord::Can(frame)) => frame.is_error,
+        _ => false,
     };
     let direction_matches = match filter.direction {
         FrameDirection::Any => true,
-        FrameDirection::Rx => !frame.is_tx,
-        FrameDirection::Tx => frame.is_tx,
+        FrameDirection::Rx => !record.is_tx(),
+        FrameDirection::Tx => record.is_tx(),
     };
     if !type_matches || !direction_matches {
         return false;
@@ -171,15 +193,16 @@ pub fn matches_frame_filter_with_time(
         .filter(|character| !character.is_whitespace())
         .flat_map(char::to_lowercase)
         .collect();
-    let data = frame
+    let data = record
         .payload()
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect::<String>();
     let data_matches = data_filter.is_empty() || data.contains(&data_filter);
     let name_matches = filter.name.is_empty()
-        || message_name
-            .is_some_and(|name| name.to_lowercase().contains(&filter.name.to_lowercase()));
+        || matches!(record, TraceRecord::Can(_))
+            && message_name
+                .is_some_and(|name| name.to_lowercase().contains(&filter.name.to_lowercase()));
     data_matches && name_matches
 }
 
