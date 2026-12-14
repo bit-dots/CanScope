@@ -35,17 +35,11 @@ pub struct ChartViewState {
     pub x: XView,
     pub lanes: LaneMode,
     pub y: YOverride,
-    #[serde(default)]
     pub primary_signal: Option<SeriesKey>,
-    #[serde(default = "default_y_axis_viewport_width")]
     pub y_axis_viewport_width: f32,
-    #[serde(default = "default_true")]
     pub grid_enabled: bool,
-    #[serde(default)]
     pub sample_markers: bool,
-    #[serde(default = "default_true")]
     pub snap_to_samples: bool,
-    #[serde(default = "default_true")]
     pub y_auto_fit: bool,
     pub time_format: super::TimeFormat,
     #[serde(skip)]
@@ -81,10 +75,6 @@ impl Default for ChartViewState {
 
 fn default_y_axis_viewport_width() -> f32 {
     56.0
-}
-
-fn default_true() -> bool {
-    true
 }
 
 impl ChartViewState {
@@ -345,20 +335,11 @@ mod tests {
         assert_eq!(restored.y_auto_fit, view.y_auto_fit);
         assert_eq!(restored.y_axis_viewport_width, view.y_axis_viewport_width);
 
-        let mut legacy_json = serde_json::to_value(view).unwrap();
-        let legacy_object = legacy_json.as_object_mut().unwrap();
-        legacy_object.remove("primary_signal");
-        legacy_object.remove("grid_enabled");
-        legacy_object.remove("sample_markers");
-        legacy_object.remove("snap_to_samples");
-        legacy_object.remove("y_auto_fit");
-        legacy_object.remove("y_axis_viewport_width");
-        let legacy: ChartViewState = serde_json::from_value(legacy_json).unwrap();
-        assert_eq!(legacy.primary_signal, None);
-        assert!(legacy.grid_enabled);
-        assert!(!legacy.sample_markers);
-        assert!(legacy.snap_to_samples);
-        assert!(legacy.y_auto_fit);
-        assert_eq!(legacy.y_axis_viewport_width, 56.0);
+        let mut incomplete_json = serde_json::to_value(view).unwrap();
+        incomplete_json
+            .as_object_mut()
+            .unwrap()
+            .remove("grid_enabled");
+        assert!(serde_json::from_value::<ChartViewState>(incomplete_json).is_err());
     }
 }
