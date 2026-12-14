@@ -1,7 +1,7 @@
 use canscope_app_core::{
     AppState, ChartSignalJson, ChartWindowState, Command, DbcCommand, Event, FilterConfigJson,
-    PanelId, PanelKind, PanelLayoutJson, PlaybackCommand, ProjectConfig, RecentProjectEntry,
-    UI_LAYOUT_VERSION, UiLayout, UiLayoutJson,
+    PanelId, PanelKind, PlaybackCommand, ProjectConfig, RecentProjectEntry, UI_LAYOUT_VERSION,
+    UiLayout,
 };
 use canscope_chartdata::SeriesKey;
 use canscope_dbc::{Dbc, parse_dbc};
@@ -1367,30 +1367,6 @@ impl CanScopeApp {
             chart_view.update_from_state(&chart.view);
         }
         project.chart_view = Some(chart_view);
-        project.ui_layout = UiLayoutJson {
-            panel_width: f64::from(self.state.ui.sidebar_width),
-            chart_height: self
-                .state
-                .panels
-                .iter()
-                .find(|panel| panel.kind == PanelKind::Chart)
-                .map_or(200.0, |panel| f64::from(panel.rect.height)),
-            panels: self
-                .state
-                .panels
-                .iter()
-                .map(|panel| PanelLayoutJson {
-                    id: panel.id.0.to_string(),
-                    visible: panel.visible,
-                    minimized: panel.minimized,
-                    x: f64::from(panel.rect.x),
-                    y: f64::from(panel.rect.y),
-                    width: f64::from(panel.rect.width),
-                    height: f64::from(panel.rect.height),
-                    z_index: panel.z.max(0) as u32,
-                })
-                .collect(),
-        };
 
         match config::save_project(&path, &project) {
             Ok(()) => {
@@ -2278,7 +2254,6 @@ mod tests {
         let project = empty_project_for_path(std::path::Path::new("/tmp/drive-cycle.canscope"));
 
         assert_eq!(project.name, "drive-cycle");
-        assert!(project.can_log_path.is_none());
         assert!(project.dbc_resources.is_empty());
         assert!(project.dbc_bindings.is_empty());
         assert!(project.channel_ids.is_empty());
