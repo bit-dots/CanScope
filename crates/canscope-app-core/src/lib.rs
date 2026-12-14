@@ -40,8 +40,7 @@ pub use playback::{
 };
 pub use project::{
     ChartSignalJson, ChartViewJson, DbcBinding, FileChannelMapping, FilterConfigJson,
-    PanelLayoutJson, PlaylistEntryJson, ProjectConfig, RecentProjectEntry, SourceChannelMapping,
-    UiLayoutJson,
+    PlaylistEntryJson, ProjectConfig, RecentProjectEntry, SourceChannelMapping,
 };
 pub use session::{
     LoadState, PlaybackSnapshot, PlaybackStatus, ProjectState, SessionMetadata, SessionSnapshot,
