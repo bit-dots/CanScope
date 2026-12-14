@@ -122,43 +122,62 @@ fn render_project_tree(
         toggle_node(&mut panel_state.expanded_nodes, key);
     }
 
-    let log_path = state.session.project.config.can_log_path.clone();
-    let log_matches = log_path.as_deref().is_some_and(|path| {
-        query.is_empty()
-            || path.to_lowercase().contains(query)
-            || path_basename(Path::new(path))
-                .to_lowercase()
-                .contains(query)
-    });
+    let trace_entries = state
+        .session
+        .project
+        .config
+        .playlist
+        .as_deref()
+        .unwrap_or_default()
+        .iter()
+        .filter(|entry| {
+            query.is_empty()
+                || entry.file_path.to_lowercase().contains(query)
+                || path_basename(Path::new(&entry.file_path))
+                    .to_lowercase()
+                    .contains(query)
+        })
+        .collect::<Vec<_>>();
+    let trace_count = state
+        .session
+        .project
+        .config
+        .playlist
+        .as_ref()
+        .map_or(0, Vec::len);
+    let trace_count_label = trace_count.to_string();
     let key = "project:logs";
     let clicked = tree_node(
         ui,
         key,
         Lucide::FileText,
-        "CAN 日志",
+        "报文文件",
         None,
-        Some(if log_path.is_some() { "1" } else { "0" }),
+        Some(&trace_count_label),
         panel_state.expanded_nodes.contains(key),
         !query.is_empty(),
         |ui| {
-            if let Some(path) = log_path.as_deref().filter(|_| log_matches) {
-                tree_leaf(
-                    ui,
-                    Lucide::FileText,
-                    &path_basename(Path::new(path)),
-                    Some(path),
-                    None,
-                    Some(path),
-                    false,
-                    palette.text_primary,
-                );
+            if !trace_entries.is_empty() {
+                for entry in &trace_entries {
+                    let path = &entry.file_path;
+                    tree_leaf(
+                        ui,
+                        Lucide::FileText,
+                        &path_basename(Path::new(path)),
+                        Some(path),
+                        None,
+                        Some(path),
+                        false,
+                        palette.text_primary,
+                    );
+                }
             } else {
                 tree_empty(
                     ui,
-                    if log_path.is_some() {
-                        "没有匹配的 CAN 日志"
+                    if trace_count > 0 {
+                        "没有匹配的报文文件"
                     } else {
-                        "工程中尚未加载 CAN 日志"
+                        "工程中尚未加载报文文件"
                     },
                 );
             }
