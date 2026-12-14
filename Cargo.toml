@@ -9,7 +9,6 @@ members = [
     "crates/canscope-playback",
     "crates/canscope-export",
     "crates/canscope-adapter",
-    "crates/canscope-app",
 ]
 resolver = "2"
 
