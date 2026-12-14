@@ -359,10 +359,6 @@ impl SessionRuntime {
 
         project.normalize();
         let project_parent = project_path.parent().unwrap_or_else(|| Path::new("."));
-        if let Some(path) = &project.can_log_path {
-            let path = resolve_project_path(project_parent, path);
-            project.can_log_path = path.is_file().then(|| path.to_string_lossy().into_owned());
-        }
         let resolved_dbc_resources = project
             .dbc_resources
             .iter()
@@ -446,15 +442,6 @@ impl SessionRuntime {
                 }
             }
             playlist.retain(|entry| Path::new(&entry.file_path).is_file());
-        } else if let Some(path) = &project.can_log_path {
-            let path = resolve_project_path(project_parent, path);
-            if path.is_file() {
-                trace_paths.push(path.clone());
-                project.can_log_path = Some(path.to_string_lossy().into_owned());
-            } else {
-                tracing::warn!(path = %path.display(), "project trace source is missing");
-                project.can_log_path = None;
-            }
         }
         for mapping in &mut project.channel_mappings {
             let path = resolve_project_path(project_parent, &mapping.file_path);
