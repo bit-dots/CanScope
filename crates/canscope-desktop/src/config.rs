@@ -275,13 +275,14 @@ mod tests {
     }
 
     #[test]
-    fn project_save_and_load_round_trip_with_legacy_normalization() {
+    fn project_save_and_load_round_trip_with_current_schema() {
         let directory = test_directory();
         let path = directory.join("project.canscope");
-        let project = ProjectConfig::from_json(
-            r#"{"name":"legacy","canLogPath":"trace.asc","dbcBindings":[{"busId":1,"path":"engine.dbc"}]}"#,
-        )
-        .unwrap();
+        let project = ProjectConfig {
+            name: "current".into(),
+            playlist: Some(Vec::new()),
+            ..ProjectConfig::default()
+        };
 
         save_project(&path, &project).unwrap();
 
