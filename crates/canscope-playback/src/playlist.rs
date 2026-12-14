@@ -1,14 +1,14 @@
 use std::collections::HashMap;
 use std::time::Instant;
 
-use canscope_core::CanFrameStream;
+use canscope_core::TraceRecordStream;
 use canscope_dbc::Dbc;
 
 use crate::engine::{PlaybackEngine, PlaybackFrame, PlaybackState};
 use crate::error::PlaybackError;
 
 /// 播放列表中的一个文件条目
-pub struct PlaylistEntry<S: CanFrameStream> {
+pub struct PlaylistEntry<S: TraceRecordStream> {
     pub engine: PlaybackEngine<S>,
     pub file_name: String,
     pub file_path: String,
@@ -42,7 +42,7 @@ pub enum LoopScope {
 /// 文件按原始时间戳自动排序。启用复选框的文件参与串联播放：
 /// File1 (0~30min) → File2 (30~45min) → File3 (45~55min)
 /// 时间轴无间隙，平滑衔接。
-pub struct PlaylistEngine<S: CanFrameStream> {
+pub struct PlaylistEngine<S: TraceRecordStream> {
     entries: Vec<PlaylistEntry<S>>,
     state: PlaybackState,
     speed: f64,
@@ -59,7 +59,7 @@ pub struct PlaylistEngine<S: CanFrameStream> {
     resume_from_stopped_seek: bool,
 }
 
-impl<S: CanFrameStream> PlaylistEngine<S> {
+impl<S: TraceRecordStream> PlaylistEngine<S> {
     pub fn new() -> Self {
         Self {
             entries: Vec::new(),
@@ -132,8 +132,11 @@ impl<S: CanFrameStream> PlaylistEngine<S> {
         if let Some(frame) = self.pending_frame.as_mut() {
             if let Some(index) = frame.source_index {
                 if let Some(entry) = self.entries.get(index) {
-                    let logical_bus_id = frame.bus_id;
-                    entry.engine.remap_playback_frame(frame, logical_bus_id)?;
+                    if let Some(logical_bus_id) =
+                        frame.can_frame().map(|can_frame| can_frame.bus_id)
+                    {
+                        entry.engine.remap_playback_frame(frame, logical_bus_id)?;
+                    }
                 }
             }
         }
@@ -162,13 +165,15 @@ impl<S: CanFrameStream> PlaylistEngine<S> {
         }
         if let Some(index) = pending_index {
             if let Some(frame) = self.pending_frame.as_mut() {
-                let logical_bus_id = mapping
-                    .get(&frame.source_bus_id)
-                    .copied()
-                    .unwrap_or(frame.source_bus_id);
-                self.entries[index]
-                    .engine
-                    .remap_playback_frame(frame, logical_bus_id)?;
+                if let Some(source_bus_id) = frame.source_bus_id {
+                    let logical_bus_id = mapping
+                        .get(&source_bus_id)
+                        .copied()
+                        .unwrap_or(source_bus_id);
+                    self.entries[index]
+                        .engine
+                        .remap_playback_frame(frame, logical_bus_id)?;
+                }
             }
         }
         Ok(())
@@ -362,7 +367,7 @@ impl<S: CanFrameStream> PlaylistEngine<S> {
             self.playback_clock = Some((Instant::now(), new_timestamp));
         }
         if let Some(frame) = self.pending_frame.as_mut() {
-            frame.timestamp += shift;
+            frame.set_timestamp(frame.timestamp + shift);
         }
     }
 
@@ -666,7 +671,7 @@ impl<S: CanFrameStream> PlaylistEngine<S> {
                     range_ended = true;
                     break;
                 }
-                frame.timestamp = global_start + frame.timestamp - start;
+                frame.set_timestamp(global_start + frame.timestamp - start);
                 frame.source_index = Some(self.current_entry_index);
                 self.global_time = Some(frame.timestamp);
                 batch.push(frame);
@@ -886,9 +891,11 @@ impl<S: CanFrameStream> PlaylistEngine<S> {
                 if frame.timestamp >= origin + entry.play_start_offset
                     && Self::entry_play_end(entry).map_or(true, |end| frame.timestamp <= end)
                 {
-                    frame.timestamp = entry.global_start_offset + frame.timestamp
-                        - origin
-                        - entry.play_start_offset;
+                    frame.set_timestamp(
+                        entry.global_start_offset + frame.timestamp
+                            - origin
+                            - entry.play_start_offset,
+                    );
                     frame.source_index = Some(self.current_entry_index);
                     self.global_time = Some(frame.timestamp);
                     self.global_frame_count = self.global_frame_count.saturating_sub(1);
@@ -922,9 +929,11 @@ impl<S: CanFrameStream> PlaylistEngine<S> {
                         && frame.timestamp >= origin + prev_entry.play_start_offset
                     {
                         let local_ts = frame.timestamp;
-                        frame.timestamp = prev_entry.global_start_offset + frame.timestamp
-                            - origin
-                            - prev_entry.play_start_offset;
+                        frame.set_timestamp(
+                            prev_entry.global_start_offset + frame.timestamp
+                                - origin
+                                - prev_entry.play_start_offset,
+                        );
                         prev_entry.engine.seek_to(local_ts)?;
                         prev_entry.engine.play();
                         self.global_time = Some(frame.timestamp);
@@ -942,7 +951,9 @@ impl<S: CanFrameStream> PlaylistEngine<S> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use canscope_core::{CanFrame, FileFormat, SeekError, SourceType, StreamMetadata};
+    use canscope_core::{
+        CanFrame, CanFrameStream, FileFormat, SeekError, SourceType, StreamMetadata, TraceRecord,
+    };
     use std::path::PathBuf;
     use std::time::Duration;
 
@@ -985,6 +996,7 @@ mod tests {
             if self.cursor >= self.frames.len() {
                 return Ok(None);
             }
+
             let frame = self.frames[self.cursor].clone();
             self.cursor += 1;
             Ok(Some(frame))
@@ -1011,6 +1023,20 @@ mod tests {
                 return None;
             }
             Some(self.cursor as f64 / self.frames.len() as f64)
+        }
+    }
+
+    impl TraceRecordStream for MockStream {
+        fn next_record(&mut self) -> Result<Option<TraceRecord>, SeekError> {
+            self.next().map(|frame| frame.map(TraceRecord::Can))
+        }
+
+        fn seek_record(&mut self, timestamp: f64) -> Result<(), SeekError> {
+            self.seek(timestamp)
+        }
+
+        fn record_count(&self) -> u64 {
+            self.frames.len() as u64
         }
     }
 
@@ -1117,15 +1143,15 @@ mod tests {
 
         assert_eq!(batch.len(), 4);
         // File A plays first (earlier start_time)
-        assert_eq!(batch[0].can_id, 0x100);
+        assert_eq!(batch[0].can_frame().unwrap().can_id, 0x100);
         assert_eq!(batch[0].source_index, Some(0));
         assert!(batch[0].timestamp < 2.0);
-        assert_eq!(batch[1].can_id, 0x101);
+        assert_eq!(batch[1].can_frame().unwrap().can_id, 0x101);
         // File B comes after, timestamps offset by file A's duration
-        assert_eq!(batch[2].can_id, 0x200);
+        assert_eq!(batch[2].can_frame().unwrap().can_id, 0x200);
         assert_eq!(batch[2].source_index, Some(1));
         assert!(batch[2].timestamp >= 2.0);
-        assert_eq!(batch[3].can_id, 0x201);
+        assert_eq!(batch[3].can_frame().unwrap().can_id, 0x201);
     }
 
     #[test]
@@ -1156,7 +1182,10 @@ mod tests {
         let start = Instant::now();
         let first = engine.next_batch_timed(100, start).unwrap();
         assert_eq!(
-            first.iter().map(|frame| frame.can_id).collect::<Vec<_>>(),
+            first
+                .iter()
+                .map(|frame| frame.can_frame().unwrap().can_id)
+                .collect::<Vec<_>>(),
             [0x100]
         );
 
@@ -1164,7 +1193,10 @@ mod tests {
             .next_batch_timed(100, start + Duration::from_millis(50))
             .unwrap();
         assert_eq!(
-            second.iter().map(|frame| frame.can_id).collect::<Vec<_>>(),
+            second
+                .iter()
+                .map(|frame| frame.can_frame().unwrap().can_id)
+                .collect::<Vec<_>>(),
             [0x101, 0x102]
         );
 
@@ -1172,7 +1204,10 @@ mod tests {
             .next_batch_timed(100, start + Duration::from_millis(100))
             .unwrap();
         assert_eq!(
-            third.iter().map(|frame| frame.can_id).collect::<Vec<_>>(),
+            third
+                .iter()
+                .map(|frame| frame.can_frame().unwrap().can_id)
+                .collect::<Vec<_>>(),
             [0x103]
         );
     }
@@ -1239,7 +1274,7 @@ mod tests {
 
         engine.seek_to(1.0).unwrap();
         let sought = engine.next_batch(1).unwrap();
-        assert_eq!(sought[0].can_id, 0x101);
+        assert_eq!(sought[0].can_frame().unwrap().can_id, 0x101);
         assert_eq!(sought[0].timestamp, 2.0);
     }
 
@@ -1283,7 +1318,10 @@ mod tests {
 
         let frames = engine.next_batch(10).unwrap();
         assert_eq!(
-            frames.iter().map(|frame| frame.can_id).collect::<Vec<_>>(),
+            frames
+                .iter()
+                .map(|frame| frame.can_frame().unwrap().can_id)
+                .collect::<Vec<_>>(),
             [0x101, 0x102, 0x103, 0x200, 0x201, 0x202]
         );
         assert_eq!(
@@ -1314,7 +1352,7 @@ mod tests {
         engine.seek_to(1.0).unwrap();
 
         let frame = engine.next_batch(1).unwrap().remove(0);
-        assert_eq!(frame.can_id, 0x103);
+        assert_eq!(frame.can_frame().unwrap().can_id, 0x103);
         assert_eq!(frame.timestamp, 1.0);
     }
 
@@ -1340,7 +1378,7 @@ mod tests {
             .unwrap()
             .remove(0);
 
-        assert_eq!(frame.can_id, 0x101);
+        assert_eq!(frame.can_frame().unwrap().can_id, 0x101);
         assert_eq!(frame.timestamp, 1.0);
     }
 
@@ -1354,7 +1392,7 @@ mod tests {
             .next_batch_timed(1, Instant::now())
             .unwrap()
             .remove(0);
-        assert_eq!(first.can_id, 0x200);
+        assert_eq!(first.can_frame().unwrap().can_id, 0x200);
         engine.add_entry(make_entry("earlier.asc", "2026-01-01T10:00:00", 0x100, 5));
 
         assert_eq!(engine.current_entry_index(), 1);
@@ -1363,7 +1401,7 @@ mod tests {
             .next_batch_timed(1, start + Duration::from_secs(1))
             .unwrap()
             .remove(0);
-        assert_eq!(next.can_id, 0x201);
+        assert_eq!(next.can_frame().unwrap().can_id, 0x201);
         assert!(next.timestamp >= 6.0);
     }
 
@@ -1374,7 +1412,10 @@ mod tests {
         engine.add_entry(make_entry("current.asc", "2026-01-01T11:00:00", 0x200, 1));
         engine.play().unwrap();
         assert_eq!(engine.next_batch(2).unwrap().len(), 2);
-        assert_eq!(engine.next_batch(1).unwrap()[0].can_id, 0x200);
+        assert_eq!(
+            engine.next_batch(1).unwrap()[0].can_frame().unwrap().can_id,
+            0x200
+        );
         assert_eq!(engine.current_entry_index(), 1);
 
         engine.remove_entry(0).unwrap();
@@ -1385,7 +1426,7 @@ mod tests {
             .next_batch_timed(1, Instant::now())
             .unwrap()
             .remove(0);
-        assert_eq!(next.can_id, 0x201);
+        assert_eq!(next.can_frame().unwrap().can_id, 0x201);
         assert_eq!(next.timestamp, 1.0);
     }
 
@@ -1397,7 +1438,10 @@ mod tests {
         engine.add_entry(make_entry("next.asc", "2026-01-01T12:00:00", 0x300, 1));
         engine.play().unwrap();
         assert_eq!(engine.next_batch(2).unwrap().len(), 2);
-        assert_eq!(engine.next_batch(1).unwrap()[0].can_id, 0x200);
+        assert_eq!(
+            engine.next_batch(1).unwrap()[0].can_frame().unwrap().can_id,
+            0x200
+        );
         assert_eq!(engine.current_entry_index(), 1);
 
         engine.toggle_entry(1, false).unwrap();
@@ -1408,7 +1452,7 @@ mod tests {
             .next_batch_timed(1, Instant::now())
             .unwrap()
             .remove(0);
-        assert_eq!(next.can_id, 0x300);
+        assert_eq!(next.can_frame().unwrap().can_id, 0x300);
         assert_eq!(next.timestamp, 1.0);
     }
 
@@ -1420,7 +1464,10 @@ mod tests {
         engine.add_entry(make_entry("next.asc", "2026-01-01T12:00:00", 0x300, 1));
         engine.play().unwrap();
         assert_eq!(engine.next_batch(2).unwrap().len(), 2);
-        assert_eq!(engine.next_batch(1).unwrap()[0].can_id, 0x200);
+        assert_eq!(
+            engine.next_batch(1).unwrap()[0].can_frame().unwrap().can_id,
+            0x200
+        );
         assert_eq!(engine.current_entry_index(), 1);
 
         engine.remove_entry(1).unwrap();
@@ -1431,7 +1478,7 @@ mod tests {
             .next_batch_timed(1, Instant::now())
             .unwrap()
             .remove(0);
-        assert_eq!(next.can_id, 0x300);
+        assert_eq!(next.can_frame().unwrap().can_id, 0x300);
         assert_eq!(next.timestamp, 1.0);
     }
 
@@ -1487,7 +1534,7 @@ mod tests {
         let batch = engine.next_batch(10).unwrap();
 
         assert_eq!(batch.len(), 1);
-        assert_eq!(batch[0].can_id, 0x100);
+        assert_eq!(batch[0].can_frame().unwrap().can_id, 0x100);
     }
 
     #[test]
@@ -1516,7 +1563,7 @@ mod tests {
         let start = Instant::now();
         let first = engine.next_batch_timed(1, start).unwrap();
         assert_eq!(first.len(), 1);
-        assert_eq!(first[0].bus_id, 2);
+        assert_eq!(first[0].can_frame().unwrap().bus_id, 2);
         assert!(first[0].signals.is_none());
 
         assert!(engine.next_batch_timed(1, start).unwrap().is_empty());
@@ -1527,7 +1574,7 @@ mod tests {
             .unwrap();
 
         let pending = engine.pending_frame.as_ref().unwrap();
-        assert_eq!(pending.bus_id, 2);
+        assert_eq!(pending.can_frame().unwrap().bus_id, 2);
         assert_eq!(pending.signals.as_ref().unwrap()[0].name, "TestSignal");
         let after_update = engine
             .next_batch_timed(2, start + Duration::from_secs(1))
@@ -1565,9 +1612,9 @@ mod tests {
 
         let batch = engine.next_batch(3).unwrap();
         assert_eq!(batch.len(), 3);
-        assert_eq!(batch[0].can_id, 0x100);
-        assert_eq!(batch[1].can_id, 0x100);
-        assert_eq!(batch[2].can_id, 0x100);
+        assert_eq!(batch[0].can_frame().unwrap().can_id, 0x100);
+        assert_eq!(batch[1].can_frame().unwrap().can_id, 0x100);
+        assert_eq!(batch[2].can_frame().unwrap().can_id, 0x100);
     }
 
     #[test]
@@ -1595,8 +1642,17 @@ mod tests {
 
         let batch = engine.next_batch(2).unwrap();
 
-        assert_eq!(batch[0].bus_id, 2);
-        assert_eq!(engine.step_back().unwrap().unwrap().bus_id, 2);
+        assert_eq!(batch[0].can_frame().unwrap().bus_id, 2);
+        assert_eq!(
+            engine
+                .step_back()
+                .unwrap()
+                .unwrap()
+                .can_frame()
+                .unwrap()
+                .bus_id,
+            2
+        );
     }
 
     #[test]
@@ -1609,7 +1665,10 @@ mod tests {
         engine.play().unwrap();
 
         assert!(engine.file_channel_mapping("capture.asc").is_empty());
-        assert_eq!(engine.next_batch(1).unwrap()[0].bus_id, 0);
+        assert_eq!(
+            engine.next_batch(1).unwrap()[0].can_frame().unwrap().bus_id,
+            0
+        );
     }
 
     #[test]
@@ -1622,7 +1681,13 @@ mod tests {
         engine.play().unwrap();
         let now = Instant::now();
 
-        assert_eq!(engine.next_batch_timed(1, now).unwrap()[0].bus_id, 1);
+        assert_eq!(
+            engine.next_batch_timed(1, now).unwrap()[0]
+                .can_frame()
+                .unwrap()
+                .bus_id,
+            1
+        );
         assert!(engine.next_batch_timed(1, now).unwrap().is_empty());
 
         engine
@@ -1633,7 +1698,7 @@ mod tests {
             .next_batch_timed(1, now + Duration::from_secs(2))
             .unwrap();
         assert_eq!(batch[0].timestamp, 1.0);
-        assert_eq!(batch[0].bus_id, 2);
+        assert_eq!(batch[0].can_frame().unwrap().bus_id, 2);
     }
 
     #[test]
@@ -1647,7 +1712,10 @@ mod tests {
         let batch = engine.next_batch(3).unwrap();
 
         assert_eq!(
-            batch.iter().map(|frame| frame.can_id).collect::<Vec<_>>(),
+            batch
+                .iter()
+                .map(|frame| frame.can_frame().unwrap().can_id)
+                .collect::<Vec<_>>(),
             [0x100, 0x100, 0x100]
         );
         assert_eq!(engine.state(), PlaybackState::Playing);
@@ -1668,7 +1736,10 @@ mod tests {
         }
 
         assert_eq!(
-            batch.iter().map(|frame| frame.can_id).collect::<Vec<_>>(),
+            batch
+                .iter()
+                .map(|frame| frame.can_frame().unwrap().can_id)
+                .collect::<Vec<_>>(),
             [0x100, 0x100, 0x100]
         );
         assert_eq!(engine.state(), PlaybackState::Playing);
@@ -1685,7 +1756,10 @@ mod tests {
         let batch = engine.next_batch(10).unwrap();
 
         assert_eq!(
-            batch.iter().map(|frame| frame.can_id).collect::<Vec<_>>(),
+            batch
+                .iter()
+                .map(|frame| frame.can_frame().unwrap().can_id)
+                .collect::<Vec<_>>(),
             [0x100, 0x101]
         );
         assert_eq!(engine.state(), PlaybackState::Stopped);
@@ -1704,7 +1778,10 @@ mod tests {
         let batch = engine.next_batch(4).unwrap();
 
         assert_eq!(
-            batch.iter().map(|frame| frame.can_id).collect::<Vec<_>>(),
+            batch
+                .iter()
+                .map(|frame| frame.can_frame().unwrap().can_id)
+                .collect::<Vec<_>>(),
             [0x200, 0x201, 0x200, 0x201]
         );
         assert_eq!(engine.current_entry_index(), 1);
@@ -1724,7 +1801,10 @@ mod tests {
         let batch = engine.next_batch(5).unwrap();
 
         assert_eq!(
-            batch.iter().map(|frame| frame.can_id).collect::<Vec<_>>(),
+            batch
+                .iter()
+                .map(|frame| frame.can_frame().unwrap().can_id)
+                .collect::<Vec<_>>(),
             [0x100, 0x101, 0x200, 0x201, 0x100]
         );
         assert_eq!(engine.state(), PlaybackState::Playing);
@@ -1772,7 +1852,7 @@ mod tests {
 
         let batch = engine.next_batch(1).unwrap();
         assert_eq!(batch.len(), 1);
-        assert_eq!(batch[0].can_id, 0x201); // frame at local 1.5
+        assert_eq!(batch[0].can_frame().unwrap().can_id, 0x201); // frame at local 1.5
         assert!(batch[0].timestamp >= 3.0);
     }
 
