@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::{ChartWindowState, PanelKind, PanelWindow, UiState};
+use crate::{ChartWindowState, PanelWindow, UiState};
 
 pub const UI_LAYOUT_VERSION: u32 = 2;
 
@@ -9,7 +9,6 @@ pub struct UiLayout {
     pub version: u32,
     pub panels: Vec<PanelWindow>,
     pub sidebar: UiState,
-    #[serde(default)]
     pub chart: Option<ChartWindowState>,
 }
 
@@ -19,17 +18,12 @@ impl UiLayout {
     }
 
     pub fn from_json(json: &str) -> Result<Self, serde_json::Error> {
-        let mut layout: Self = serde_json::from_str(json)?;
-        if layout.version == 1 {
-            layout.version = UI_LAYOUT_VERSION;
-            if layout.chart.is_none()
-                && layout
-                    .panels
-                    .iter()
-                    .any(|panel| panel.kind == PanelKind::Chart)
-            {
-                layout.chart = Some(ChartWindowState::default());
-            }
+        let layout: Self = serde_json::from_str(json)?;
+        if layout.version != UI_LAYOUT_VERSION {
+            return Err(<serde_json::Error as serde::de::Error>::custom(format!(
+                "unsupported UI layout version {}",
+                layout.version
+            )));
         }
         Ok(layout)
     }
@@ -104,34 +98,13 @@ mod tests {
     }
 
     #[test]
-    fn version_one_layout_migrates_chart_to_default_view_state() {
-        let layout = UiLayout {
-            version: 1,
-            panels: vec![PanelWindow {
-                id: PanelId(1),
-                kind: PanelKind::Chart,
-                title: "曲线".to_string(),
-                rect: PanelRect::new(0.0, 0.0, 640.0, 480.0),
-                z: 1,
-                visible: true,
-                minimized: false,
-                snap: SnapState::Floating,
-                pre_max: None,
-                pre_snap: None,
-                min_size: PanelSize {
-                    width: 320.0,
-                    height: 240.0,
-                },
-            }],
-            sidebar: UiState::default(),
-            chart: None,
-        };
-        let mut value = serde_json::to_value(layout).unwrap();
-        value.as_object_mut().unwrap().remove("chart");
-        let json = value.to_string();
+    fn layout_deserialization_rejects_missing_current_fields() {
+        assert!(UiLayout::from_json(r#"{"version":2,"panels":[],"sidebar":{}}"#).is_err());
+    }
 
-        let migrated = UiLayout::from_json(&json).unwrap();
-        assert_eq!(migrated.version, UI_LAYOUT_VERSION);
-        assert_eq!(migrated.chart, Some(ChartWindowState::default()));
+    #[test]
+    fn layout_deserialization_rejects_unsupported_versions() {
+        let json = r#"{"version":1,"panels":[],"sidebar":{"sidebarVisible":true,"sidebarWidth":260.0},"chart":null}"#;
+        assert!(UiLayout::from_json(json).is_err());
     }
 }
