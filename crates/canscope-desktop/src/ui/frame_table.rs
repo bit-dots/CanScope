@@ -1680,7 +1680,12 @@ pub fn render(
                                             state.selected_previous_timestamp = previous_timestamp;
                                             state.selected_byte_index = None;
                                             if ui.button("复制行").clicked() {
-                                                ui.ctx().copy_text(copy_row(&row));
+                                                ui.ctx().copy_text(copy_row(
+                                                    &row,
+                                                    previous_timestamp,
+                                                    time_format,
+                                                    start_time,
+                                                ));
                                                 ui.close();
                                             }
                                             if ui.button("复制 ID").clicked() {
@@ -2708,10 +2713,22 @@ fn payload_binary(frame: &canscope_core::TraceRecord) -> String {
         .join(" ")
 }
 
-fn copy_row(row: &FrameRow) -> String {
-    format!(
-        "{:.6}\t{}\t0x{:X}\t{}\t{}\t{}",
+fn copy_row(
+    row: &FrameRow,
+    previous_timestamp: Option<f64>,
+    time_format: FrameTimeFormat,
+    start_time: Option<&str>,
+) -> String {
+    let time = format_frame_time(
         row.frame.timestamp(),
+        previous_timestamp,
+        row.time_origin,
+        time_format,
+        row.start_time.as_deref().or(start_time),
+    );
+    format!(
+        "{}\t{}\t0x{:X}\t{}\t{}\t{}",
+        time,
         row.frame.channel_label(),
         row.frame.identifier(),
         row.message_name.as_deref().unwrap_or(""),
@@ -4968,5 +4985,16 @@ mod tests {
             time_origin: 0.0,
             start_time: None,
         }
+    }
+
+    #[test]
+    fn copy_row_uses_selected_absolute_time_format() {
+        let mut row = frame(0.1, 0x322);
+        row.time_origin = 10.0;
+        row.start_time = Some("2026-01-01T10:00:00".into());
+
+        let copied = copy_row(&row, Some(0.05), FrameTimeFormat::Absolute, None);
+
+        assert_eq!(copied.split('\t').next(), Some("2026-01-01 10:00:10.100"));
     }
 }
