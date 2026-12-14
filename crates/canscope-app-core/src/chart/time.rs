@@ -4,9 +4,7 @@ use serde::{Deserialize, Serialize};
 pub enum TimeFormat {
     #[default]
     RelativeSecs,
-    #[serde(alias = "RelativeMmSs")]
     RelativeDays,
-    #[serde(alias = "Clock")]
     Absolute,
 }
 
@@ -567,15 +565,9 @@ mod tests {
     }
 
     #[test]
-    fn old_serialized_time_formats_remain_loadable() {
-        assert_eq!(
-            serde_json::from_str::<TimeFormat>(r#""RelativeMmSs""#).unwrap(),
-            TimeFormat::RelativeDays
-        );
-        assert_eq!(
-            serde_json::from_str::<TimeFormat>(r#""Clock""#).unwrap(),
-            TimeFormat::Absolute
-        );
+    fn removed_legacy_time_format_names_are_rejected() {
+        assert!(serde_json::from_str::<TimeFormat>(r#""RelativeMmSs""#).is_err());
+        assert!(serde_json::from_str::<TimeFormat>(r#""Clock""#).is_err());
     }
 
     fn playlist_entry(
