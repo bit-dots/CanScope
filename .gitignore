@@ -6,19 +6,9 @@ target/
 *.profraw
 *.profdata
 
-# Cargo.lock for libraries is gitignored; for apps (canscope-app) it's committed
 # Workspace: keep Cargo.lock — it's an application project
 # Cargo.lock
 
-# ============================================================
-# Tauri
-# ============================================================
-# Tauri build artifacts
-src-tauri/target/
-
-# ============================================================
-# Node.js (frontend)
-# ============================================================
 node_modules/
 dist/
 *.tsbuildinfo
@@ -64,3 +54,4 @@ skills-lock.json
 .env.local
 .env.*.local
 examples/
+zlgcan/
