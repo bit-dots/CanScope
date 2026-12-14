@@ -1,21 +1,7 @@
 use serde::{Deserialize, Serialize};
 
-const fn default_true() -> bool {
-    true
-}
-
-impl Default for UiLayoutJson {
-    fn default() -> Self {
-        Self {
-            panel_width: 260.0,
-            chart_height: 200.0,
-            panels: Vec::new(),
-        }
-    }
-}
-
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
+#[serde(rename_all = "camelCase")]
 pub struct FilterConfigJson {
     pub can_id: String,
     pub time_start: String,
@@ -23,7 +9,7 @@ pub struct FilterConfigJson {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
+#[serde(rename_all = "camelCase")]
 pub struct ChartSignalJson {
     pub bus_id: u8,
     pub can_id: u32,
@@ -50,27 +36,6 @@ impl Default for ChartSignalJson {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-pub struct UiLayoutJson {
-    pub panel_width: f64,
-    pub chart_height: f64,
-    pub panels: Vec<PanelLayoutJson>,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-pub struct PanelLayoutJson {
-    pub id: String,
-    pub visible: bool,
-    pub minimized: bool,
-    pub x: f64,
-    pub y: f64,
-    pub width: f64,
-    pub height: f64,
-    pub z_index: u32,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DbcBinding {
@@ -86,14 +51,14 @@ pub struct SourceChannelMapping {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
+#[serde(rename_all = "camelCase")]
 pub struct FileChannelMapping {
     pub file_path: String,
     pub mappings: Vec<SourceChannelMapping>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
+#[serde(rename_all = "camelCase")]
 pub struct PlaylistEntryJson {
     pub file_path: String,
     pub enabled: bool,
@@ -115,7 +80,7 @@ impl Default for PlaylistEntryJson {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
+#[serde(rename_all = "camelCase")]
 pub struct ChartViewJson {
     pub time_format: String,
     pub view_mode: String,
@@ -187,10 +152,9 @@ impl ChartViewJson {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
+#[serde(rename_all = "camelCase")]
 pub struct ProjectConfig {
     pub name: String,
-    pub can_log_path: Option<String>,
     pub dbc_bindings: Vec<DbcBinding>,
     pub dbc_conflict_policy: crate::DbcConflictPolicy,
     pub dbc_resources: Vec<String>,
@@ -200,7 +164,6 @@ pub struct ProjectConfig {
     pub last_position: f64,
     pub filters: FilterConfigJson,
     pub chart_signals: Vec<ChartSignalJson>,
-    pub ui_layout: UiLayoutJson,
     pub created_at: String,
     pub modified_at: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -213,7 +176,6 @@ impl Default for ProjectConfig {
     fn default() -> Self {
         Self {
             name: "未命名工程".to_string(),
-            can_log_path: None,
             dbc_bindings: Vec::new(),
             dbc_conflict_policy: crate::DbcConflictPolicy::default(),
             dbc_resources: Vec::new(),
@@ -223,7 +185,6 @@ impl Default for ProjectConfig {
             last_position: 0.0,
             filters: FilterConfigJson::default(),
             chart_signals: Vec::new(),
-            ui_layout: UiLayoutJson::default(),
             created_at: String::new(),
             modified_at: String::new(),
             playlist: None,
@@ -234,7 +195,6 @@ impl Default for ProjectConfig {
 
 impl ProjectConfig {
     pub fn merge_runtime_owned_fields_from(&mut self, runtime: &Self) {
-        self.can_log_path.clone_from(&runtime.can_log_path);
         self.dbc_bindings.clone_from(&runtime.dbc_bindings);
         self.dbc_conflict_policy = runtime.dbc_conflict_policy;
         self.dbc_resources.clone_from(&runtime.dbc_resources);
@@ -250,21 +210,12 @@ impl ProjectConfig {
         self.name.clone_from(&editor.name);
         self.filters.clone_from(&editor.filters);
         self.chart_signals.clone_from(&editor.chart_signals);
-        self.ui_layout.clone_from(&editor.ui_layout);
         self.created_at.clone_from(&editor.created_at);
         self.modified_at.clone_from(&editor.modified_at);
         self.chart_view.clone_from(&editor.chart_view);
     }
 
     pub fn normalize(&mut self) {
-        if self.channel_ids.is_empty() {
-            self.channel_ids = self
-                .dbc_bindings
-                .iter()
-                .map(|binding| binding.bus_id)
-                .filter(|channel| *channel < 16)
-                .collect();
-        }
         self.channel_ids.retain(|channel| *channel < 16);
         self.channel_ids.sort_unstable();
         self.channel_ids.dedup();
@@ -273,24 +224,8 @@ impl ProjectConfig {
         self.disabled_channel_ids.sort_unstable();
         self.disabled_channel_ids.dedup();
 
-        if self.dbc_resources.is_empty() {
-            self.dbc_resources = self
-                .dbc_bindings
-                .iter()
-                .map(|binding| binding.path.clone())
-                .collect();
-        }
         self.dbc_resources.sort();
         self.dbc_resources.dedup();
-
-        if self.playlist.is_none()
-            && let Some(path) = &self.can_log_path
-        {
-            self.playlist = Some(vec![PlaylistEntryJson {
-                file_path: path.clone(),
-                ..PlaylistEntryJson::default()
-            }]);
-        }
     }
 
     pub fn to_json(&self) -> Result<String, serde_json::Error> {
@@ -312,45 +247,29 @@ pub struct RecentProjectEntry {
     pub opened_at: String,
 }
 
-impl Default for PanelLayoutJson {
-    fn default() -> Self {
-        Self {
-            id: String::new(),
-            visible: default_true(),
-            minimized: false,
-            x: 0.0,
-            y: 0.0,
-            width: 0.0,
-            height: 0.0,
-            z_index: 0,
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn project_round_trip_and_legacy_normalization() {
-        let json = r#"{
-            "name":"legacy",
-            "canLogPath":"trace.asc",
-            "dbcBindings":[{"busId":2,"path":"engine.dbc"}],
-            "lastPosition":1.5,
-            "filters":{"canId":"","timeStart":"","timeEnd":""},
-            "chartSignals":[],
-            "createdAt":"created",
-            "modifiedAt":"modified"
-        }"#;
-        let project = ProjectConfig::from_json(json).unwrap();
-        assert_eq!(project.channel_ids, vec![2]);
-        assert_eq!(project.dbc_resources, vec!["engine.dbc"]);
-        assert_eq!(project.playlist.as_ref().unwrap()[0].file_path, "trace.asc");
+    fn project_round_trips_current_schema() {
+        let project = ProjectConfig {
+            name: "current".into(),
+            playlist: Some(vec![PlaylistEntryJson {
+                file_path: "trace.asc".into(),
+                ..PlaylistEntryJson::default()
+            }]),
+            ..ProjectConfig::default()
+        };
         assert_eq!(
             ProjectConfig::from_json(&project.to_json().unwrap()).unwrap(),
             project
         );
+    }
+
+    #[test]
+    fn project_deserialization_rejects_missing_current_fields() {
+        assert!(ProjectConfig::from_json(r#"{"name":"incomplete"}"#).is_err());
     }
 
     #[test]
