@@ -56,6 +56,7 @@ pub struct FrameLog {
     error_count: u64,
     next_sequence: u64,
     limit: usize,
+    last_appended_timestamp: Option<f64>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -87,6 +88,7 @@ impl Default for FrameLog {
             error_count: 0,
             next_sequence: 0,
             limit: FRAME_LOG_LIMIT,
+            last_appended_timestamp: None,
         }
     }
 }
@@ -172,6 +174,7 @@ impl FrameLog {
             message_name: frame.message_name.clone(),
             time_origin,
             start_time,
+            previous_timestamp: None,
         });
     }
 
@@ -188,13 +191,16 @@ impl FrameLog {
         self.received_count = 0;
         self.transmitted_count = 0;
         self.error_count = 0;
+        self.last_appended_timestamp = None;
     }
 
-    fn append_row(&mut self, row: FrameRow) {
+    fn append_row(&mut self, mut row: FrameRow) {
         if self.len >= self.limit {
             self.evict_oldest();
         }
         self.update_monitor_counts(row.frame.is_tx(), trace_record_is_error(&row.frame), true);
+        row.previous_timestamp = self.last_appended_timestamp;
+        self.last_appended_timestamp = Some(row.frame.timestamp());
 
         let sequence = self.next_sequence;
         if let Some(chunk) = self
@@ -1084,6 +1090,7 @@ mod tests {
             message_name: None,
             time_origin: 0.0,
             start_time: None,
+            previous_timestamp: None,
         }
     }
 
@@ -1106,6 +1113,18 @@ mod tests {
         assert_eq!(log.monitor_counts(), (1, 1, 1));
         log.clear_test_rows();
         assert_eq!(log.monitor_counts(), (0, 0, 0));
+    }
+
+    #[test]
+    fn frame_log_tracks_raw_previous_timestamp_in_append_order() {
+        let mut log = FrameLog::default();
+        log.append_test_row(frame_log_row(0.0));
+        log.append_test_row(frame_log_row(0.1));
+        log.append_test_row(frame_log_row(0.3));
+
+        assert_eq!(log.row(0).unwrap().previous_timestamp, None);
+        assert_eq!(log.row(1).unwrap().previous_timestamp, Some(0.0));
+        assert_eq!(log.row(2).unwrap().previous_timestamp, Some(0.1));
     }
 
     #[test]
