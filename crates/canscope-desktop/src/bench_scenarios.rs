@@ -44,7 +44,6 @@ pub fn run() -> Result<serde_json::Value, String> {
         .bind_dbc(0, true, vec![dbc_path])
         .map_err(|error| format!("failed to bind benchmark DBC: {error}"))?;
 
-    let source_query = frame_table::benchmark_source_query_latency(&runtime, 30)?;
     let table_scroll = frame_table::benchmark_scroll_p95()?;
     let playback_tick = benchmark_playback_ticks(&mut runtime)?;
 
@@ -54,7 +53,6 @@ pub fn run() -> Result<serde_json::Value, String> {
             "dbc_signals": 50,
         },
         "frame_table_scroll": table_scroll,
-        "source_query": source_query,
         "playback_tick": playback_tick,
     }))
 }
