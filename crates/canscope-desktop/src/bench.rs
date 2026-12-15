@@ -503,6 +503,7 @@ mod tests {
                 message_name: Some("EngineStatus".into()),
                 time_origin: 0.0,
                 start_time: Some("2025-12-31T13:15:30".into()),
+                previous_timestamp: None,
             });
         }
 
