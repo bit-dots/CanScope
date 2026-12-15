@@ -713,15 +713,19 @@ impl PlaybackDriver {
                     let (_, mut records) =
                         source.query_trace_page(read_offset, read_limit, &source_query.query)?;
                     if include_previous {
-                        if let Some(record) = records.first() {
+                        if let Some((record, _)) = records.first() {
                             let mapped = map_source_record(record.clone(), entry, &mapping);
                             previous_timestamp = Some(mapped.timestamp());
                             previous_frame = Some(mapped);
                         }
                         records.remove(0);
                     }
-                    rows.extend(records.into_iter().map(|record| {
-                        self.frame_row(map_source_record(record, entry, &mapping), entry)
+                    rows.extend(records.into_iter().map(|(record, previous_timestamp)| {
+                        self.frame_row(
+                            map_source_record(record, entry, &mapping),
+                            entry,
+                            previous_timestamp,
+                        )
                     }));
                 } else if offset.checked_sub(1).is_some_and(|previous_index| {
                     previous_index >= global_start && previous_index < global_end
@@ -734,7 +738,7 @@ impl PlaybackDriver {
                         1,
                         &source_query.query,
                     )?;
-                    if let Some(record) = previous.pop() {
+                    if let Some((record, _)) = previous.pop() {
                         let mapped = map_source_record(record, entry, &mapping);
                         previous_timestamp = Some(mapped.timestamp());
                         previous_frame = Some(mapped);
@@ -755,7 +759,6 @@ impl PlaybackDriver {
         let mut previous_timestamp = None;
         let mut previous_frame = None;
         let mut rows = Vec::with_capacity(limit);
-        let mut previous_candidate_timestamp = None;
         'sources: for source_query in &source_queries {
             let (entry, mapping) = source_entry(engine, source_query.entry_index);
             let source = entry.engine.stream();
@@ -765,20 +768,23 @@ impl PlaybackDriver {
                     SOURCE_QUERY_PAGE_SIZE,
                     &source_query.query,
                 )?;
-                for record in records {
-                    let row = self.frame_row(map_source_record(record, entry, &mapping), entry);
+                for (record, raw_previous_timestamp) in records {
+                    let row = self.frame_row(
+                        map_source_record(record, entry, &mapping),
+                        entry,
+                        raw_previous_timestamp,
+                    );
                     let formatted_time = if filter.time_text.trim().is_empty() {
                         None
                     } else {
                         Some(format_frame_time(
                             row.frame.timestamp(),
-                            previous_candidate_timestamp,
+                            row.previous_timestamp,
                             row.time_origin,
                             filter.time_format,
                             row.start_time.as_deref(),
                         ))
                     };
-                    previous_candidate_timestamp = Some(row.frame.timestamp());
                     if !matches_trace_filter_with_time(
                         &row.frame,
                         row.message_name.as_deref(),
@@ -820,7 +826,12 @@ impl PlaybackDriver {
         })
     }
 
-    fn frame_row(&self, frame: TraceRecord, entry: &PlaylistEntry<AscSource>) -> FrameRow {
+    fn frame_row(
+        &self,
+        frame: TraceRecord,
+        entry: &PlaylistEntry<AscSource>,
+        previous_timestamp: Option<f64>,
+    ) -> FrameRow {
         let message_name = match &frame {
             TraceRecord::Can(can_frame) => self
                 .session
@@ -835,6 +846,7 @@ impl PlaybackDriver {
             time_origin: entry.engine.stream().timestamp_origin() + entry.play_start_offset
                 - entry.global_start_offset,
             start_time: entry.engine.metadata().start_time.clone(),
+            previous_timestamp: previous_timestamp.map(|time| map_source_timestamp(time, entry)),
         }
     }
 
@@ -1220,17 +1232,20 @@ fn source_entry(
     (entry, mapping)
 }
 
+fn map_source_timestamp(timestamp: f64, entry: &PlaylistEntry<AscSource>) -> f64 {
+    let origin = entry.engine.stream().timestamp_origin();
+    entry.global_start_offset + timestamp - origin - entry.play_start_offset
+}
+
 fn map_source_record(
     mut record: TraceRecord,
     entry: &PlaylistEntry<AscSource>,
     mapping: &HashMap<u8, u8>,
 ) -> TraceRecord {
-    let origin = entry.engine.stream().timestamp_origin();
     if let TraceRecord::Can(frame) = &mut record {
         frame.bus_id = mapping.get(&frame.bus_id).copied().unwrap_or(frame.bus_id);
     }
-    let timestamp =
-        entry.global_start_offset + record.timestamp() - origin - entry.play_start_offset;
+    let timestamp = map_source_timestamp(record.timestamp(), entry);
     record.set_timestamp(timestamp);
     record
 }
