@@ -452,7 +452,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "manual unified table, SourceQuery, and playback benchmark"]
+    #[ignore = "manual unified table and playback benchmark"]
     fn benchmark_unified_suite_reports_all_requested_metrics() {
         let mut run = BenchRun::new_with_extended(
             BenchConfig {
@@ -470,7 +470,6 @@ mod tests {
         let report = run.take_report().unwrap();
         println!("{report}");
         assert_eq!(report["extended"]["fixture"]["trace_rows"], 100_000);
-        assert_eq!(report["extended"]["source_query"]["requests"], 30);
         assert_eq!(
             report["extended"]["playback_tick"]["signal_counts"]
                 .as_array()
