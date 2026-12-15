@@ -1135,7 +1135,7 @@ impl AscReader {
         offset: u64,
         limit: usize,
         query: &FrameQuery,
-    ) -> Result<(u64, Vec<TraceRecord>), ParseError> {
+    ) -> Result<(u64, Vec<(TraceRecord, Option<f64>)>), ParseError> {
         let Some((where_clause, mut values)) = trace_query_where(query) else {
             return Ok((0, Vec::new()));
         };
@@ -1152,7 +1152,9 @@ impl AscReader {
             .map_err(|error| ParseError::IndexError(error.to_string()))? as u64;
         let mut statement = connection
             .prepare(&format!(
-                "SELECT timestamp, record_type, channel, identifier, flags, dlc, data, checksum
+                "SELECT timestamp, record_type, channel, identifier, flags, dlc, data, checksum,
+                        (SELECT prev.timestamp FROM trace_records prev
+                         WHERE prev.seq = trace_records.seq - 1) AS previous_timestamp
                  FROM trace_records{where_clause}
                  ORDER BY timestamp, seq LIMIT ? OFFSET ?"
             ))
@@ -1166,13 +1168,21 @@ impl AscReader {
         let rows = statement
             .query_map(
                 rusqlite::params_from_iter(values.iter()),
-                Self::trace_record_from_row,
+                Self::trace_record_with_prev_from_row,
             )
             .map_err(|error| ParseError::IndexError(error.to_string()))?;
         let records = rows
             .map(|row| row.map_err(|error| ParseError::IndexError(error.to_string())))
             .collect::<Result<Vec<_>, _>>()?;
         Ok((total, records))
+    }
+
+    fn trace_record_with_prev_from_row(
+        row: &rusqlite::Row<'_>,
+    ) -> rusqlite::Result<(TraceRecord, Option<f64>)> {
+        let record = Self::trace_record_from_row(row)?;
+        let previous_timestamp: Option<f64> = row.get(8)?;
+        Ok((record, previous_timestamp))
     }
 
     fn trace_record_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<TraceRecord> {
@@ -2029,7 +2039,7 @@ End TriggerBlock
             .unwrap();
         assert_eq!(lin_count, 2);
         assert_eq!(lin_records.len(), 2);
-        let TraceRecord::Lin(first_lin) = &lin_records[0] else {
+        let (TraceRecord::Lin(first_lin), _) = &lin_records[0] else {
             panic!("expected LIN record");
         };
         assert_eq!(first_lin.channel, "L17");
@@ -2038,7 +2048,7 @@ End TriggerBlock
         assert_eq!(first_lin.dlc, 8);
         assert_eq!(&first_lin.data, &[0x00, 0x50, 0x32, 0, 0, 0, 0, 0]);
         assert_eq!(first_lin.checksum, Some(0));
-        let TraceRecord::Lin(second_lin) = &lin_records[1] else {
+        let (TraceRecord::Lin(second_lin), _) = &lin_records[1] else {
             panic!("expected LIN record");
         };
         assert_eq!(second_lin.channel, "L18");
@@ -2338,5 +2348,28 @@ End Triggerblock
         .unwrap();
         assert_eq!(reused.frame_count(), 3);
         assert!(reused_progress.is_empty());
+    }
+
+    #[test]
+    fn query_trace_page_returns_raw_previous_timestamp_in_file_order() {
+        let asc = r#"Begin Triggerblock
+0.000000 1 100 Rx d 1 00
+0.010000 1 200 Rx d 1 01
+0.020000 1 100 Rx d 1 02
+End Triggerblock
+"#;
+        let path = write_temp_asc("raw_prev_timestamp", asc);
+        let cache_dir = std::env::temp_dir().join(format!(
+            "canscope_index_test_{}_raw_prev_timestamp",
+            std::process::id()
+        ));
+        let reader = AscReader::open_with_cache(&path, &cache_dir).unwrap();
+
+        let (total, records) = reader.query_trace_page(0, 10, &FrameQuery::default()).unwrap();
+        assert_eq!(total, 3);
+        assert_eq!(records.len(), 3);
+        assert_eq!(records[0].1, None);
+        assert!((records[1].1.unwrap() - 0.0).abs() < 1e-9);
+        assert!((records[2].1.unwrap() - 0.01).abs() < 1e-9);
     }
 }
