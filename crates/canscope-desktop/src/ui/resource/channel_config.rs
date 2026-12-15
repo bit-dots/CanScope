@@ -201,10 +201,18 @@ fn render_channel_list(ui: &mut Ui, panel_state: &mut ResourcePanelState, can_ed
             for channel in &mut panel_state.channels {
                 let selected = panel_state.selected_channel == Some(channel.bus_id);
                 let bus_id = channel.bus_id;
-                let (row_rect, _) = ui.allocate_exact_size(
+                let (row_rect, row_response) = ui.allocate_exact_size(
                     Vec2::new(ui.available_width(), 34.0),
-                    egui::Sense::hover(),
+                    egui::Sense::click(),
                 );
+                row_response
+                    .clone()
+                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                if row_response.clicked() {
+                    panel_state.selected_channel = Some(bus_id);
+                    panel_state.resource_picker_open = false;
+                    panel_state.channel_error = None;
+                }
                 let hovered = ui.ctx().input(|input| {
                     input
                         .pointer
