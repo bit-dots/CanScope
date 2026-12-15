@@ -9,10 +9,8 @@ use canscope_app_core::{
     CacheSettings, ChannelBinding, ChartSignalRef, DbcConflictPolicy, DbcResource, FrameRow,
     IndexTaskMessage, LoopScope, PlaybackDriver, PlaybackDriverError, PlaybackFrame, PlaybackMode,
     PlaybackTick, PlaylistEntrySnapshot, ProjectConfig, SessionSnapshot, SourceChannelMapping,
-    SourceQuerySnapshot, start_asc_index_task,
+    start_asc_index_task,
 };
-#[cfg(test)]
-use canscope_app_core::{FrameFilter, FramePage};
 use canscope_chartdata::{
     AppendError, ChartDataStore, MemoryBudget, Precision, SeriesKey, SeriesMeta,
 };
@@ -262,6 +260,11 @@ impl FrameLog {
     #[cfg(test)]
     pub fn clear_test_rows(&mut self) {
         self.clear();
+    }
+
+    #[cfg(test)]
+    pub fn set_limit_test(&mut self, limit: usize) {
+        self.set_limit(limit);
     }
 }
 
@@ -736,8 +739,8 @@ impl SessionRuntime {
         self.driver.session.snapshot()
     }
 
-    pub fn source_query_revision(&self) -> u64 {
-        self.driver.source_query_revision()
+    pub fn decode_revision(&self) -> u64 {
+        self.driver.decode_revision()
     }
 
     pub fn playlist_entries(&self) -> Vec<PlaylistEntrySnapshot> {
@@ -821,20 +824,6 @@ impl SessionRuntime {
         frame: &CanFrame,
     ) -> Result<Vec<canscope_app_core::DecodedSignal>, SessionRuntimeError> {
         Ok(self.driver.decode_frame_signals(frame)?)
-    }
-
-    #[cfg(test)]
-    fn query_frame_page_for_test(
-        &self,
-        filter: &FrameFilter,
-        offset: u64,
-        limit: usize,
-    ) -> Result<FramePage, SessionRuntimeError> {
-        Ok(self.driver.query_frame_page(filter, offset, limit)?)
-    }
-
-    pub fn source_query_snapshot(&self) -> SourceQuerySnapshot {
-        self.driver.source_query_snapshot()
     }
 
     pub fn project_config(&self) -> &ProjectConfig {
@@ -1340,12 +1329,12 @@ mod tests {
             .into_iter()
             .map(|entry| entry.file_path)
             .collect::<Vec<_>>();
-        let source_revision = runtime.source_query_revision();
+        let decode_revision = runtime.decode_revision();
         runtime.reorder_playlist_entry(0, 1).unwrap();
 
         let reordered = runtime.playlist_entries();
         assert_eq!(reordered[1].file_path, initial_order[0]);
-        assert_ne!(runtime.source_query_revision(), source_revision);
+        assert_ne!(runtime.decode_revision(), decode_revision);
         assert!(runtime.snapshot().project.dirty);
         fs::remove_dir_all(test_dir).unwrap();
     }
@@ -1738,8 +1727,8 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "manual N4b SourceQuery and sparse/full signal benchmark"]
-    fn benchmark_source_query_and_tick_p95() {
+    #[ignore = "manual N4b tick and sparse/full signal benchmark"]
+    fn benchmark_tick_and_chart_p95() {
         let test_dir = std::env::temp_dir().join(format!(
             "canscope_session_runtime_{}_tick_bench",
             std::process::id()
@@ -1796,26 +1785,6 @@ mod tests {
             let start = Instant::now();
             let mut tick_samples_ms = Vec::with_capacity(100);
             let mut chart_samples_ms = Vec::with_capacity(100);
-            let mut query_samples_ms = Vec::with_capacity(30);
-            let query_filter = FrameFilter {
-                can_id: "0x100".into(),
-                data_hex: "00".into(),
-                ..FrameFilter::default()
-            };
-            for sample in 0..30 {
-                let offset = match sample % 3 {
-                    0 => 0,
-                    1 => 50_000,
-                    _ => 99_000,
-                };
-                let before_query = Instant::now();
-                let page = runtime
-                    .query_frame_page_for_test(&query_filter, offset, 512)
-                    .unwrap();
-                query_samples_ms.push(before_query.elapsed().as_secs_f64() * 1000.0);
-                assert_eq!(page.total, 100_000);
-                assert_eq!(page.rows.len(), 512);
-            }
             for frame in 0..100 {
                 let target = start + Duration::from_millis(frame * 10);
                 let before = Instant::now();
@@ -1830,16 +1799,14 @@ mod tests {
             }
             tick_samples_ms.sort_by(f64::total_cmp);
             chart_samples_ms.sort_by(f64::total_cmp);
-            query_samples_ms.sort_by(f64::total_cmp);
             let tick_p95 = tick_samples_ms[(tick_samples_ms.len() * 95).div_ceil(100) - 1];
             let chart_p95 = chart_samples_ms[(chart_samples_ms.len() * 95).div_ceil(100) - 1];
-            let query_p95 = query_samples_ms[(query_samples_ms.len() * 95).div_ceil(100) - 1];
-            results.push((selected_count, tick_p95, chart_p95, query_p95));
+            results.push((selected_count, tick_p95, chart_p95));
         }
 
         println!(
-            "N4b real ASC+DBC p95 (100 Hz, 100k frames, 50 DBC signals): tick one/fifty={:.3}/{:.3}ms, chart-scene one/fifty={:.3}/{:.3}ms, SourceQuery one/fifty={:.3}/{:.3}ms",
-            results[0].1, results[1].1, results[0].2, results[1].2, results[0].3, results[1].3
+            "N4b real ASC+DBC p95 (100 Hz, 100k frames, 50 DBC signals): tick one/fifty={:.3}/{:.3}ms, chart-scene one/fifty={:.3}/{:.3}ms",
+            results[0].1, results[1].1, results[0].2, results[1].2
         );
         drop(results);
         fs::remove_dir_all(test_dir).unwrap();
