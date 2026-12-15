@@ -60,15 +60,6 @@ pub struct FrameRow {
     pub previous_timestamp: Option<f64>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct FramePage {
-    pub total: u64,
-    pub offset: u64,
-    pub previous_timestamp: Option<f64>,
-    pub previous_frame: Option<TraceRecord>,
-    pub rows: Vec<FrameRow>,
-}
-
 pub fn parse_can_id(value: &str) -> Option<u32> {
     let value = value.trim();
     if value.is_empty() {
