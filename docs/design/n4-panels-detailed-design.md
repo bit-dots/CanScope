@@ -77,10 +77,10 @@
 ```
 canscope-app-core（无 egui）
   session.rs      // SessionState：当前工程/源/回放引擎/过滤器/播放驱动
-  source.rs       // FrameSource trait + AscSource（封装 AscReader）+ 元数据
+  source.rs       // AscSource（封装 AscReader）+ 元数据
   playback.rs     // PlaybackDriver：tick(now) → 解码批次；状态机封装；seek/stop 语义
   dbc.rs          // DbcRegistry：资源、每通道绑定、冲突策略、合并解码
-  frames.rs       // FrameFilter/FrameRow/FramePage、过滤匹配、时间格式化、通道映射
+  frames.rs       // FrameFilter/FrameRow、过滤匹配、时间格式化、通道映射
   project.rs      // ProjectConfig（兼容 camelCase）、normalize、最近工程
   settings.rs     // AppSettings（帧表/图表/缓存/日志）
   persistence.rs  // ui-layout（已有）+ 工程/设置的纯 serde 结构
@@ -139,23 +139,11 @@ DBC 资源 → DbcRegistry ───────┘        │
 
 ## 4. 会话与数据源（`app-core`）
 
-### 4.1 FrameSource
+### 4.1 AscSource
 
-```rust
-pub trait FrameSource: Send {
-    fn metadata(&self) -> &StreamMetadata;
-    fn frame_count(&self) -> u64;                 // 单文件帧数
-    fn read_page(&mut self, start: u64, limit: usize) -> Result<Vec<CanFrame>, ParseError>;
-    fn query_page(&mut self, offset: u64, limit: usize, filter: &FrameFilter)
-        -> Result<(u64, Vec<CanFrame>), ParseError>; // (匹配总数, 页)
-    fn for_each_frame(&mut self, start: f64, end: f64,
-        visit: &mut dyn FnMut(CanFrame) -> bool) -> Result<(), ParseError>;
-}
-```
-
-- `AscSource` 包装 `AscReader`，构造时传入 `cache_dir`（`directories` 的 cache 目录）与进度回调。
+- `AscSource` 包装 `AscReader`，供 `PlaylistEngine` 回放解码使用，构造时传入 `cache_dir`（`directories` 的 cache 目录）与进度回调。
 - `AscReader` 将支持的 ASC `date` 头标准化为 ISO-8601 `StreamMetadata.start_time`（含 `T` 分隔符）；回放驱动据此提取时分秒作为 `time_origin`。
-- 播放列表由 `PlaylistEngine<AscReader>` 持有；`FrameSource` 用于报文表的显式查询（`playlist` 的每个启用条目各一个）。
+- 播放列表由 `PlaylistEngine<AscReader>` 持有；报文表不直接读取源文件，只消费回放窗口中的 `FrameLog`。
 - 通道映射：`logical_bus_id(source_bus, mapping)`（复用 legacy 语义：仅显式映射的源通道重编号，不过滤报文）。
 
 ### 4.2 SessionState
@@ -222,21 +210,10 @@ impl PlaybackDriver {
 2. **视图/显示索引**（经 `frameOffset` 偏移与缓存淘汰后，表格看到的下标）；
 3. **扁平行号**（展开信号子行后的行号）。
 
-```rust
-pub enum RowSource {
-    PlaybackLog(FrameLog),      // 播放期间追加的环形缓冲（默认）
-    SourceQuery(FrameQuery),    // 过滤/搜索时按 SQLite 分页
-}
-pub trait FrameRows {
-    fn len(&self) -> u64;                                   // 视图总行数
-    fn row(&mut self, view_row: u64) -> Option<FrameRow>;   // 内部按 512 行页缓存
-}
-```
-
 - 常量沿用 legacy：`ROW_HEIGHT = 28`、`PAGE_SIZE = 512`、`OVERSCAN ≈ 20`；固定行高使虚拟化简单。
 - **PlaybackLog**：播放/步进时追加的最近帧（默认上限如 200k 行，超出丢弃最旧），保持 `frameOffset`/淘汰计数不变量；自动滚动到末尾（用户滚离底部则停止跟随）。
-- **SourceQuery**：激活过滤/搜索时通过 SQLite 分页；计数与分页读取可分开调用，避免仅取一页时构造并丢弃结果行。读取可见页时合并页首前项时间查询（同一源文件内）；`OFFSET` 大偏移的线性代价作为已知风险（§14）。后端页大小通常 ≤512（带 `playback_time` 时放宽到 4096）。`FrameFilter.channel` 表示逻辑通道；查询每个文件时，必须按该文件的 channel mapping 转为源 `bus_id` 集合后过滤，不能直接比较源通道号与逻辑通道号。
-- `row()` 维护 1~2 页缓存；可见行绘制只读当前页缓存，滚动翻页先登记页请求，后台 worker 完成后请求 UI 重绘，再由下一次 UI 更新在行绘制前读取并更新缓存；total 与页缓存分离，翻页不丢失总数。首次名称过滤的计数扫描可能较慢，但在后台执行，不同步阻塞 UI。
+- 所有过滤与搜索只在 `FrameLog` 已加载的环形窗口内增量扫描；窗口淘汰旧帧后，对应帧立即从筛选结果中消失。
+- 可见行直接按 `matching_sequences` 虚拟化绘制，不维护源文件分页或后台查询请求。
 - 展开帧信号子行：在视图行映射中把一帧展开为「帧行 + 若干信号子行」，统一固定行高；选择与滚动索引按帧视图行映射，不按扁平行号保存。
 
 ### 6.2 虚拟化、列与显示
@@ -255,15 +232,11 @@ pub trait FrameRows {
 ### 6.3 过滤 / 搜索
 
 - `FrameFilter`（app-core）：时间、通道、CAN ID（hex/dec）、帧类型、方向、DLC、数据 hex、名称；`matches_frame_filter` 由 legacy `matches_frame_table_filter` 平移并单测。
-- **双路径**（必须对齐规则）：
-  - 表格暂停态：冻结 `FrameLog` 快照；源查询模式保留当时的过滤条件、revision 与查询快照，继续分页仍读取同一源结果，暂停期间的筛选变更在恢复后生效；
-  - 非暂停态：过滤变化 **200ms 防抖** 后走 `SourceQuery` 第 0 页；清除过滤回到 `PlaybackLog`。
+- **筛选路径**：过滤变化在 200ms 防抖后只扫描当前 `FrameLog`；表格暂停时冻结 `display_snapshot` 与字节变化高亮快照，不保留任何独立源查询快照。
 - 匹配规则：时间/通道/ID/数据/名称大小写不敏感；类型/方向/DLC 精确；数据去空格比较；CAN ID 同时支持 `0x` 十六进制与十进制前缀。
-- **搜索范围是已加载帧**（legacy）；若原生要「全文件搜索」，需新增后端查询接口，不能假设 legacy 行为。
-- SourceQuery 的通道过滤使用源通道空间，必须先依据当前文件的 channel mapping 将逻辑通道展开成源通道集合。
+- **搜索范围是已加载帧**：不提供全源文件搜索。
 - 通道标签统一为 `CAN N`（legacy 前端按 busType 显示 LIN/FR/ETH、后端只认 `can N`，存在不一致，N4 以 `CAN N` 为准）。
 - 工具栏：查找（已加载帧范围、大小写/全字开关、上下结果导航）、表格暂停、自动跟随、变化高亮、时间格式、CAN ID 前缀、列设置、清空（2 秒内二次确认）。
-- 过滤激活 → `RowSource::SourceQuery`；清除 → 回到 `PlaybackLog`。
 
 ### 6.4 右键菜单 / 属性
 
@@ -282,7 +255,7 @@ pub trait FrameRows {
 ### 7.1 播放列表
 
 - 文件行：启用勾选、文件名、时长、帧数、首帧绝对时间、当前播放高亮、通道映射入口（播放中禁用）、移除；支持 Ctrl/Shift 多选批量移除。
-- 添加文件（rfd 多选）/添加文件夹（递归扫描 `.asc/.csv`）；加入后按 `start_time` 升序重排；停止状态下可拖动每行的排序手柄调整顺序，顺序随工程保存并更新播放位置/源查询偏移。
+- 添加文件（rfd 多选）/添加文件夹（递归扫描 `.asc/.csv`）；加入后按 `start_time` 升序重排；停止状态下可拖动每行的排序手柄调整顺序，顺序随工程保存并更新播放位置。
 - 底部汇总：已选 N/M、总时长、总帧。
 - 通道映射对话框：按文件 `bus_count` 列出源通道，逐个选择逻辑通道（0..15），默认恒等；**只保存 source≠logical 的映射**；修改要求 Stopped（UI 禁用 + app-core 校验）。
 
@@ -468,14 +441,11 @@ pub struct ProjectConfig {
 - A 报文表：合成 10 万行虚拟源，滚动 p95（页大小 512、行高 28）；
 - B 加载/索引：`examples/sample_trace_5min.asc` 与 500MB 生成文件；
 - C 回放+解码+chartdata：100Hz 回放，分别测量 DBC 报文含 50 个信号时仅选 1 个、选 50 个的 tick p95 与图表帧 p95；记录输入帧数、DBC 信号总数和选中信号数。tick p95 与 §14.1 的回放帧率目标对照；超出可用帧预算后再评估按需解码/缓存，不预先优化；
-- D 过滤查询：10 万行 SourceQuery 翻页 p95（含 200ms 防抖后的首屏）；
+- D 内存窗口过滤：10 万行合成窗口内增量筛选 p95（含 200ms 防抖后的首屏）；
 - E 工程打开：加载→seek→图表有数据；
-- `--bench`：保留 synthetic chart/WGPU 帧指标，并后台生成 100,000 行 ASC + 50 信号 DBC，统一 JSON 汇总 10 万行报文表 headless 滚动、30 次 SourceQuery worker 往返及 100Hz `SessionRuntime` tick（分别选 1/50 信号）；真实 tick 指标不得用 synthetic chart 帧耗时替代。
 - 初始本地测量（被忽略的手动测试 `benchmark_tick_p95_with_one_and_fifty_selected_signals`）：2,000 帧 ASC、每帧 50 个 DBC 信号、100Hz；仅选 1 个 / 全选 50 个时 tick p95 为 **0.228 / 1.298ms**，`ChartDataClient` 场景构建 p95 为 **0.063 / 2.707ms**。两项 CPU 测量均低于 10ms 输入帧预算，暂不做按需解码优化。场景构建不含 egui/WGPU 渲染，完整图表帧 p95 仍待测。
-- N4b SourceQuery 本地测量（手动 `benchmark_source_query_and_tick_p95`，后台化前）：100,000 帧 ASC，50 个 DBC 信号，逻辑通道与数据 Hex 过滤，分页 512 行；分离 count/read、合并页首相邻时间读取，并缓存每个源最近一次 filter count 后，SourceQuery p95（仅选 1 / 选 50 信号）为 **46.265 / 46.501ms**。相较前次 **231.650 / 231.809ms** 有明显改善，但单页读取仍扫描数据 Hex 候选帧；此数据仅是查询方法 CPU 时间，不代表后台 UI 端到端延迟。同期 tick p95 为 **0.220 / 1.296ms**、场景构建 p95 为 **0.056 / 2.731ms**。
-- SourceQuery 后台化端到端手动测量（release，`benchmark_source_query_worker_end_to_end_latency`）：生成 100,000 行 ASC，CAN ID 与数据 Hex 过滤，512 行分页，30 次请求（offset 0/50k/99k）；worker 发送响应后调用 `egui::Context::request_repaint()`，移除了 UI 端固定 50ms 轮询。两次本地测量 p50 为 **10.150–10.151ms**、p95 为 **19.270–20.265ms**，相较旧单次测量 **54.603/55.299ms** 明显降低。基准使用 headless harness 最多 1ms 的等待间隔观测响应，不含 200ms 防抖；加上防抖后约为 p50 **210ms**、p95 **219–220ms**（不含真实窗口/WGPU 呈现）。
 - N4b 虚拟表滚动手动基准（`benchmark_frame_table_scroll_p95_with_100k_rows`）：100,000 条已加载帧，egui harness 每次只运行一个滚轮输入帧，滚动渲染 p95 为 **8.925ms**，低于 55fps 的 **18.182ms** 单帧预算。此 headless 基准覆盖 egui 布局/可见行绘制，不含真实窗口的 WGPU 提交与显示器呈现时间。
-- 统一 `--bench` 扩展基准（release，`benchmark_unified_suite_reports_all_requested_metrics`）：同一份报告覆盖表格滚动、SourceQuery worker 和真实 ASC+DBC 回放 tick。三次测量中，100k 行表格 headless 滚动 p95 **0.443–0.461ms**；SourceQuery 30 次请求 p50 **10.096–10.117ms**、p95 **20.207–23.629ms**；100Hz tick p95 在选 1/50 个信号时分别为 **0.051–0.058 / 0.169–0.191ms**。不含真实窗口/WGPU 呈现；表格与 SourceQuery 测量不含 200ms 筛选防抖。
+- 统一 `--bench` 扩展基准（release，`benchmark_unified_suite_reports_all_requested_metrics`）：同一份报告覆盖表格滚动和真实 ASC+DBC 回放 tick。三次测量中，100k 行表格 headless 滚动 p95 **0.443–0.461ms**；100Hz tick p95 在选 1/50 个信号时分别为 **0.051–0.058 / 0.169–0.191ms**。不含真实窗口/WGPU 呈现；表格测量不含 200ms 筛选防抖。
 - 暂停快照手动基准（`benchmark_frame_log_pause_snapshot_clone_at_capacity`）：FrameLog 达到 200,000 行，含常见消息名与起始时间字符串；改为 Arc 共享 400 行分块后，release 模式浅克隆 p95 为 **0.001ms**（此前深拷贝 p95 为 **11.517ms**）。追加和环形淘汰期间，已冻结快照持有的分块保持不变。
 - 刷新节流：回放数据泵可沿用 legacy 的 `monitor_refresh_rate`（1–30Hz）合并刷新报文表，避免每帧重建可见行。
 
@@ -505,13 +475,13 @@ pub struct ProjectConfig {
 | 工作包 | 内容 | 验收 |
 |---|---|---|
 | N4a | `app-core` 会话/数据源/回放驱动/DBC 注册表/工程/设置模型；替换合成源（保留 bench 开关）；单测 | app-core 单测通过；可加载 ASC 并解码写 chartdata |
-| N4b | 回放面板（播放列表/控制/时间轴）+ 报文表（虚拟滚动/列/过滤/搜索/高亮）+ Ribbon 回放接线；SourceQuery 通道映射、命令桥接、真实回放 tick 基准 | 10 万行滚动达标；回放语义符合 PRD；加载后等待用户播放；记录稀疏/全量选信号下的 tick p95，并依据帧预算决定是否优化；绝对时间显示完整日期 |
+| N4b | 回放面板（播放列表/控制/时间轴）+ 报文表（虚拟滚动/列/过滤/搜索/高亮）+ Ribbon 回放接线；内存窗口筛选、命令桥接、真实回放 tick 基准 | 10 万行滚动达标；回放语义符合 PRD；加载后等待用户播放；记录稀疏/全量选信号下的 tick p95，并依据帧预算决定是否优化；绝对时间显示完整日期 |
 | N4c | DBC/通道资源管理 + 信号树 + 添加到曲线 + 图表数据回填策略 | AddSignalDialog 仅展示已启用且绑定的 DBC 信号；DBC 移除命令生效；通道配置生效、曲线随回放绘制 |
 | N4d | 工程/设置对话框 + 启动页 + rfd（拖放/CLI 延后） + 持久化/最近工程 + 字段级工程配置同步 + bench/验收调优 | 工程往返、启动页、设置与缓存策略生效、双副本按字段所有权同步、性能达标；拖放/CLI 与日志文件输出延后 |
 
-> **N4a 实施状态：已完成。** 普通桌面启动支持通过命令行加载 ASC/CSV 与 DBC，索引在后台执行，回放解码样本写入 chartdata；合成数据仅用于 `--bench`。N4b 已移除启动自动绑定/全选/自动播放，并加入回放、报文面板与基础信号选择。SourceQuery 翻页/映射过滤、完整播放列表、报文列设置、GPU 图表帧基准和文件选择入口仍未完成。
+> **N4a 实施状态：已完成。** 普通桌面启动支持通过命令行加载 ASC/CSV 与 DBC，索引在后台执行，回放解码样本写入 chartdata；合成数据仅用于 `--bench`。N4b 已移除启动自动绑定/全选/自动播放，并加入回放、报文面板与基础信号选择。完整播放列表、报文列设置、GPU 图表帧基准和文件选择入口仍未完成。
 
-> **N4b 实施状态：已完成（功能与手工验收）。** 当前支持虚拟化帧表、已加载帧过滤、SourceQuery 分页/逻辑通道映射/最近查询计数缓存、200ms 过滤防抖、绘制前页请求调度与 total 缓存、名称过滤总数缓存、回放控制/seek/倍速/循环范围、播放列表文件/文件夹导入、多选移除/汇总与停止状态下拖拽排序、单文件区间时间轴拖拽手柄、DBC 绑定、已绑定信号添加到曲线与命令桥接，以及列设置持久化、表格暂停快照、行选择和属性面板。SourceQuery 已移至后台线程，使用独立只读 SQLite 连接、限长请求队列，并按 filter/revision/offset 拒绝过期结果；worker 响应后请求 UI 重绘，release 下 100k 行 ASC 的后台查询 UI 端到端 p50/p95 为 10.150–10.151/19.270–20.265ms（两次 headless 测量，最多 1ms 等待，不含 200ms 防抖），名称过滤仍可能扫描候选帧，但不再同步阻塞 UI。`--bench` 已统一输出 100k 行表格滚动、后台 SourceQuery 与 100Hz 实际回放 tick 的 headless 基准；真实窗口/WGPU 呈现测量仍待完成。
+> **N4b 实施状态：已完成（功能与手工验收）。** 当前支持虚拟化帧表、已加载帧过滤、200ms 过滤防抖、增量匹配序列缓存、回放控制/seek/倍速/循环范围、播放列表文件/文件夹导入、多选移除/汇总与停止状态下拖拽排序、单文件区间时间轴拖拽手柄、DBC 绑定、已绑定信号添加到曲线与命令桥接，以及列设置持久化、表格暂停快照、行选择和属性面板。筛选只扫描 `FrameLog`；旧帧淘汰后会同时从匹配结果中消失。暂停冻结表格显示快照与字节变化高亮，不再保留源查询分页快照。`--bench` 已统一输出 100k 行表格滚动与 100Hz 实际回放 tick 的 headless 基准；真实窗口/WGPU 呈现测量仍待完成。
 
 > **N4c 实施状态：已完成（功能与手工验收）。** 已增加资源面板与异步 DBC 多文件导入（解析在后台 worker，结果回到 UI 线程注册）、去重/移除确认和错误提示；工程打开时的 DBC 解析也在后台完成。通道绑定迁入资源面板，支持最多 16 个逻辑通道、最小编号新增、绑定限制删除、绑定顺序、冲突策略以及草稿应用/取消/关闭时丢弃。信号选择为按通道/DBC/报文/信号分层的可搜索、多选虚拟列表，已选信号置灰；候选目录只包含启用且已绑定资源的有效信号，并按 DBC revision 缓存。图表信号列表支持颜色、通道/ID、显隐、顺序、移除/清空和基于可见行 chartdata 查询的当前/游标值与视窗 min-max，摘要最高 10Hz 刷新；新增信号仅从加入时起采集，不回填历史。运行中禁止资源配置变更，DBC/通道改动同步至内存工程配置。桌面端手工验收已完成；工程文件的资源/通道持久化已在 N4d 落地。
 
@@ -519,7 +489,7 @@ pub struct ProjectConfig {
 
 > **N4 收尾决策（2026-12-04）**：① 命令行/拖放打开延后至产品成型后，本次 egui 重构不做；② 运行日志暂不写文件（仅保留设置）；③ 手动验收已完成；④ 播放控制保留在回放面板，不加 Ribbon 快捷按钮。播放中打开工程的停止确认、全局 tracing 等级过滤和 `--bench` 三项基准统一汇总已补齐；最近 `cargo check` 与桌面测试通过，真实窗口/WGPU 手工测量仍未覆盖。
 
-> **N4 后续核对（2026-12-04）：** 已修复循环回绕在同一 tick 或相邻 tick 跨越时只清 chartdata、不清 FrameLog 的问题：两者现在同步重建，帧日志只保留回绕后的周期；步进回退仍保留已有曲线与帧日志历史。暂停表格时保留当前源查询过滤条件、revision 与查询快照，继续分页仍显示该源结果；暂停期间修改的筛选在恢复后应用。100k 行帧表滚动与 200k 行暂停快照浅克隆（Arc 分块共享）的 headless/release 手动基准均低于各自单帧预算。单文件区间现支持左右拖拽手柄，播放列表在停止时支持拖拽排序；DBC 资源/通道当前仅作用于会话，工程持久化待 N4d；`monitor_refresh_rate` 已按设置接入帧表刷新节流，`time_format` 与 `can_id_format` 已接入帧表显示；Ribbon 播放快捷按钮尚未接线。
+> **N4 后续核对（2026-12-04）：** 已修复循环回绕在同一 tick 或相邻 tick 跨越时只清 chartdata、不清 FrameLog 的问题：两者现在同步重建，帧日志只保留回绕后的周期；步进回退仍保留已有曲线与帧日志历史。暂停表格时冻结显示快照与字节变化高亮；筛选继续基于暂停快照中的 `FrameLog` 内存窗口，不读取源文件。100k 行帧表滚动与 200k 行暂停快照浅克隆（Arc 分块共享）的 headless/release 手动基准均低于各自单帧预算。单文件区间现支持左右拖拽手柄，播放列表在停止时支持拖拽排序；DBC 资源/通道当前仅作用于会话，工程持久化待 N4d；`monitor_refresh_rate` 已按设置接入帧表刷新节流，`time_format` 与 `can_id_format` 已接入帧表显示；Ribbon 播放快捷按钮尚未接线。
 
 合计约 **8~12 周**（与上位计划一致）。
 
@@ -529,7 +499,7 @@ pub struct ProjectConfig {
 
 | 编号 | 事项 | 建议/缓解 |
 |---|---|---|
-| R1 | SQLite `OFFSET` 大偏移线性代价 | 先复用 `query_page`；基准超预算改 keyset 分页或命中索引 |
+| R1 | 仅内存窗口筛选的大窗口扫描成本 | 增量维护 `matching_sequences`；淘汰或筛选变化时重建缓存，避免读取源文件 |
 | R2 | 回放 tick 中全量 DBC 信号解码 + chartdata 写入阻塞 UI | N4b 比较稀疏/全量选信号的 tick p95；超出可用帧预算后再评估按需解码/缓存，若主要耗时仍在写入则考虑下沉 worker（channel 回传） |
 | R3 | 工程格式无版本号 | 只用 `#[serde(default)]` 向后兼容；新增可选字段；不破坏旧字段 |
 | R4 | `rfd` 阻塞 UI | 异步对话框或子线程 + channel |
@@ -541,7 +511,7 @@ pub struct ProjectConfig {
 | D-N4-1 | 工程是否持久化播放列表 | **已定**：默认持久化（可选 `playlist` 字段）；播放面板设置提供「随工程保存播放列表」开关（默认开），关闭后仅会话内有效 |
 | D-N4-2 | 解码/回填范围 | **已定**：只将图表信号集合写入 chartdata；现阶段 `decode_frame` 仍会先解码匹配报文内的全部信号，N4b 基准测量后再决定是否按需解码/缓存；N4 不做自动回填，信号加入后曲线从加入时刻开始，UI 标注；后续可选「从会话起点重建」 |
 | D-N4-3 | 启动页显示策略 | **已定**：默认显示启动页；提供「启动时恢复上次工程」设置（默认关）；**命令行/拖放打开延后至产品成型后（2026-12-04）** |
-| D-N4-4 | 报文表默认数据源 | **已定**：沿用回放面板驱动的播放日志；过滤/搜索时走源查询 |
+| D-N4-4 | 报文表默认数据源 | **已定**：沿用回放面板驱动的播放日志；过滤/搜索只扫描已加载的内存窗口 |
 | D-N4-5 | 是否在 N4 引入 rfd | **已定**：是（打开/保存必需），N5 再处理打包/更新 |
 | D-N4-6 | 图表显示设置（网格/采样点/吸附/Y 轴宽）存哪 | **已定**：随工程保存（`.canscope` 可选 `chart_view`），`settings.json` 仅作新工程默认值 |
 | D-N4-7 | 报文表列排序 | **已定**：不做（legacy 无；需后端索引/查询支持），仅保留列宽/可见性 |
@@ -568,6 +538,5 @@ pub struct ProjectConfig {
 
 - **会话（Session）**：一次工程打开后的运行时（源 + 回放引擎 + DBC + 过滤器）。
 - **播放日志（FrameLog）**：播放期间追加的最近帧环形缓冲，供报文表默认显示。
-- **源查询（SourceQuery）**：过滤/搜索时对 `AscReader` 的 SQLite 分页查询。
 - **逻辑通道**：工程内 CAN 1..16 的逻辑编号，独立于回放文件的来源通道；来源→逻辑由通道映射决定。
 - **合并解码库**：同一逻辑通道多 DBC 按冲突策略合成的解码 `Dbc`。
