@@ -316,6 +316,27 @@ mod tests {
     use canscope_app_core::FrameFilter;
     use canscope_dbc::{ByteOrder, DbcMessage, DbcSignal, Multiplexer, SigValueType};
     use egui_kittest::{Harness, kittest::Queryable};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    fn click_position(harness: &mut Harness, position: egui::Pos2) {
+        harness.hover_at(position);
+        harness.run();
+        harness.event(egui::Event::PointerButton {
+            pos: position,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        });
+        harness.run();
+        harness.event(egui::Event::PointerButton {
+            pos: position,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        harness.run();
+    }
 
     #[test]
     fn discarding_channel_draft_restores_bindings_without_clearing_database_selection() {
@@ -541,6 +562,47 @@ mod tests {
         let _ = harness.get_by_label("确定");
         let _ = harness.get_by_label("应用");
         let _ = harness.get_by_label("取消");
+    }
+
+    #[test]
+    fn channel_config_modal_selects_channel_when_clicking_the_full_row() {
+        let mut app_state = AppState::default();
+        let panel_state = Rc::new(RefCell::new(ResourcePanelState {
+            channel_dialog_open: true,
+            channels: vec![ChannelBinding::new(0), ChannelBinding::new(1)],
+            selected_channel: Some(0),
+            ..ResourcePanelState::default()
+        }));
+        let bindings = vec![ChannelBinding::new(0), ChannelBinding::new(1)];
+        let resources: Vec<DbcResource> = Vec::new();
+        let panel_state_for_ui = Rc::clone(&panel_state);
+        let mut harness = Harness::builder()
+            .with_size([900.0, 700.0])
+            .allow_missing_glyphs()
+            .build_ui(|ui| {
+                render_dialogs(
+                    ui.ctx(),
+                    &mut app_state,
+                    &mut panel_state_for_ui.borrow_mut(),
+                    &resources,
+                    &bindings,
+                    DbcConflictPolicy::LastWins,
+                    &HashMap::new(),
+                    &HashMap::new(),
+                    None,
+                );
+            });
+
+        harness.get_by_label("CAN 2").click();
+        harness.run();
+        assert_eq!(panel_state.borrow().selected_channel, Some(1));
+
+        let channel_one = harness.get_by_label("CAN 1").rect();
+        click_position(
+            &mut harness,
+            egui::pos2(channel_one.right() + 80.0, channel_one.center().y),
+        );
+        assert_eq!(panel_state.borrow().selected_channel, Some(0));
     }
 
     #[test]
