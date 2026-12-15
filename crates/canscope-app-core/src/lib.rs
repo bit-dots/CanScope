@@ -27,8 +27,8 @@ pub use dbc::{
     DbcRegistryError, DbcResource, DbcSignalGroup,
 };
 pub use frames::{
-    FrameDirection, FrameFilter, FramePage, FrameRow, FrameTimeFormat, FrameType,
-    format_frame_time, logical_bus_id, matches_frame_filter, matches_frame_filter_with_time,
+    FrameDirection, FrameFilter, FrameRow, FrameTimeFormat, FrameType, format_frame_time,
+    logical_bus_id, matches_frame_filter, matches_frame_filter_with_time,
     matches_trace_filter_with_time, parse_can_id,
 };
 pub use mode::WorkMode;
@@ -36,7 +36,6 @@ pub use panel::{PanelId, PanelKind, PanelRect, PanelSize, PanelWindow, SnapState
 pub use persistence::{UI_LAYOUT_VERSION, UiLayout};
 pub use playback::{
     DecodedSample, PlaybackDriver, PlaybackDriverError, PlaybackTick, PlaylistEntrySnapshot,
-    SourceQuerySnapshot,
 };
 pub use project::{
     ChartSignalJson, ChartViewJson, DbcBinding, FileChannelMapping, FilterConfigJson,
@@ -50,6 +49,6 @@ pub use settings::{
     AppSettings, CacheSettings, FRAME_DATA_COLUMN_MAX_WIDTH, FrameColumn, FrameSettings,
     LogSettings, ThemePreference,
 };
-pub use source::{AscSource, FrameSource};
+pub use source::AscSource;
 pub use state::{AppState, ProjectInfo, UiState};
 pub use tasks::{IndexTaskMessage, start_asc_index_task};
