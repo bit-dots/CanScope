@@ -126,13 +126,20 @@ pub fn matches_trace_filter_with_time(
     }
 
     let channel_text = filter.channel_text.trim().to_ascii_lowercase();
-    if !channel_text.is_empty()
-        && !record
-            .channel_label()
-            .to_ascii_lowercase()
-            .contains(&channel_text)
-    {
-        return false;
+    if !channel_text.is_empty() {
+        let label = record.channel_label().to_ascii_lowercase();
+        let mut label_parts = label.split_whitespace();
+        let label_type = label_parts.next().unwrap_or_default();
+        let label_number = label_parts.next().unwrap_or_default();
+        let mut query_parts = channel_text.split_whitespace();
+        let first = query_parts.next().unwrap_or_default();
+        let channel_matches = match query_parts.next() {
+            Some(second) => label_type == first && label_number == second,
+            None => label_number == first || label_type == first,
+        };
+        if !channel_matches {
+            return false;
+        }
     }
 
     let dlc_text = filter.dlc_text.trim();
@@ -194,23 +201,44 @@ pub fn matches_trace_filter_with_time(
         return false;
     }
 
-    let data_filter: String = filter
-        .data_hex
-        .chars()
-        .filter(|character| !character.is_whitespace())
-        .flat_map(char::to_lowercase)
-        .collect();
-    let data = record
-        .payload()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect::<String>();
-    let data_matches = data_filter.is_empty() || data.contains(&data_filter);
+    let data_matches = filter.data_hex.trim().is_empty()
+        || parse_hex_bytes(&filter.data_hex).is_some_and(|bytes| {
+            !bytes.is_empty()
+                && record
+                    .payload()
+                    .windows(bytes.len())
+                    .any(|window| window == bytes.as_slice())
+        });
     let name_matches = filter.name.is_empty()
         || matches!(record, TraceRecord::Can(_))
             && message_name
                 .is_some_and(|name| name.to_lowercase().contains(&filter.name.to_lowercase()));
     data_matches && name_matches
+}
+
+/// Parse a whitespace-insensitive hexadecimal byte sequence, e.g. `"AB CD"` or `"abcd"`.
+///
+/// Returns `None` for an odd number of hex digits or any non-hex character, so the
+/// data filter only ever matches at whole-byte boundaries.
+fn parse_hex_bytes(value: &str) -> Option<Vec<u8>> {
+    let compact: String = value
+        .chars()
+        .filter(|character| !character.is_whitespace())
+        .collect();
+    if compact.is_empty() {
+        return Some(Vec::new());
+    }
+    if compact.len() % 2 != 0 {
+        return None;
+    }
+    compact
+        .as_bytes()
+        .chunks(2)
+        .map(|pair| {
+            let hex = std::str::from_utf8(pair).ok()?;
+            u8::from_str_radix(hex, 16).ok()
+        })
+        .collect()
 }
 
 pub fn format_frame_time(
@@ -420,6 +448,76 @@ mod tests {
         };
         assert!(matches_frame_filter(&frame(), Some("EngineSpeed"), &filter));
         assert!(!matches_frame_filter(&frame(), Some("EngineTemp"), &filter));
+    }
+
+    #[test]
+    fn channel_text_filter_matches_exact_label_or_bare_number() {
+        // frame() has bus_id 1, so its label is "CAN 2".
+        let exact = FrameFilter {
+            channel_text: "CAN 2".into(),
+            ..FrameFilter::default()
+        };
+        assert!(matches_frame_filter(&frame(), None, &exact));
+
+        let bare_number = FrameFilter {
+            channel_text: "2".into(),
+            ..FrameFilter::default()
+        };
+        assert!(matches_frame_filter(&frame(), None, &bare_number));
+
+        let type_only = FrameFilter {
+            channel_text: "CAN".into(),
+            ..FrameFilter::default()
+        };
+        assert!(matches_frame_filter(&frame(), None, &type_only));
+
+        // "CAN 2" must not match a channel labelled "CAN 20".
+        let mut channel_20 = frame();
+        channel_20.bus_id = 19;
+        assert!(!matches_frame_filter(&channel_20, None, &exact));
+
+        // A different channel number must not match.
+        let wrong = FrameFilter {
+            channel_text: "CAN 1".into(),
+            ..FrameFilter::default()
+        };
+        assert!(!matches_frame_filter(&frame(), None, &wrong));
+    }
+
+    #[test]
+    fn data_hex_filter_matches_at_whole_byte_boundaries() {
+        // frame() payload is [0xAB, 0xCD].
+        let spaced = FrameFilter {
+            data_hex: "AB CD".into(),
+            ..FrameFilter::default()
+        };
+        assert!(matches_frame_filter(&frame(), None, &spaced));
+
+        let compact = FrameFilter {
+            data_hex: "abcd".into(),
+            ..FrameFilter::default()
+        };
+        assert!(matches_frame_filter(&frame(), None, &compact));
+
+        let single_byte = FrameFilter {
+            data_hex: "AB".into(),
+            ..FrameFilter::default()
+        };
+        assert!(matches_frame_filter(&frame(), None, &single_byte));
+
+        // "BC" straddles the AB|CD boundary and must not match.
+        let cross_boundary = FrameFilter {
+            data_hex: "BC".into(),
+            ..FrameFilter::default()
+        };
+        assert!(!matches_frame_filter(&frame(), None, &cross_boundary));
+
+        // An odd number of hex digits is not a whole byte and must not match.
+        let odd = FrameFilter {
+            data_hex: "ABC".into(),
+            ..FrameFilter::default()
+        };
+        assert!(!matches_frame_filter(&frame(), None, &odd));
     }
 
     #[test]
