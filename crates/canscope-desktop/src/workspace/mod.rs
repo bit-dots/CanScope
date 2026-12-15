@@ -148,7 +148,7 @@ pub fn render(
     let dbc_conflict = session.dbc_conflict_policy();
     let playlist_entries = session.playlist_entries();
     let start_time = state.session.source_meta.start_time.clone();
-    let source_query_revision = session.source_query_revision();
+    let decode_revision = session.decode_revision();
 
     for panel in z_ordered {
         if panel.minimized {
@@ -540,7 +540,7 @@ pub fn render(
                                     state,
                                     session.frame_log(),
                                     session,
-                                    source_query_revision,
+                                    decode_revision,
                                     start_time.as_deref(),
                                 ));
                             }
@@ -591,7 +591,7 @@ pub fn render(
             state,
             frame_table_state,
             session,
-            source_query_revision,
+            decode_revision,
             start_time.as_deref(),
         ));
     }
@@ -663,7 +663,7 @@ fn render_detached_frame_monitor(
     state: &mut AppState,
     frame_table_state: &mut FrameTableState,
     session: &SessionRuntime,
-    source_query_revision: u64,
+    decode_revision: u64,
     start_time: Option<&str>,
 ) -> Vec<Event> {
     let Some(panel) = state
@@ -840,7 +840,7 @@ fn render_detached_frame_monitor(
                             state,
                             session.frame_log(),
                             session,
-                            source_query_revision,
+                            decode_revision,
                             start_time,
                         ));
                     });
