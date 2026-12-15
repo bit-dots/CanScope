@@ -50,7 +50,7 @@ pub trait FrameSource: CanFrameStream + TraceRecordStream {
         offset: u64,
         limit: usize,
         query: &FrameQuery,
-    ) -> Result<(u64, Vec<TraceRecord>), ParseError>;
+    ) -> Result<(u64, Vec<(TraceRecord, Option<f64>)>), ParseError>;
 }
 
 pub struct AscSource {
@@ -166,7 +166,7 @@ impl FrameSource for AscSource {
         offset: u64,
         limit: usize,
         query: &FrameQuery,
-    ) -> Result<(u64, Vec<TraceRecord>), ParseError> {
+    ) -> Result<(u64, Vec<(TraceRecord, Option<f64>)>), ParseError> {
         self.reader.query_trace_page(offset, limit, query)
     }
 }
