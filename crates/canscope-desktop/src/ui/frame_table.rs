@@ -1129,7 +1129,8 @@ pub fn render(
         ui.ctx()
             .request_repaint_after(Duration::from_secs_f64(remaining));
     }
-    let source_query = source_query_for_display(state, revision);
+    let source_query = source_query_for_display(state, revision)
+        .filter(|_| !session.playlist_entries().is_empty());
     let source_mode = source_query.is_some();
     if let Some(source_query) = source_query {
         if state.source_filter.as_ref() != Some(&source_query.filter)
@@ -3470,6 +3471,43 @@ mod tests {
         assert_eq!(state.applied_filter.can_id, "0x100");
         assert!(state.update_debounced_filter(2.21).is_none());
         assert_eq!(state.applied_filter.can_id, "0x200");
+    }
+
+    #[test]
+    fn filter_falls_back_to_in_memory_when_no_source_is_loaded() {
+        let mut log = FrameLog::default();
+        log.append_test_row(frame(1.0, 0x662));
+        log.append_test_row(frame(1.1, 0x100));
+        let session = SessionRuntime::default();
+        let state = Rc::new(RefCell::new(FrameTableState::default()));
+        {
+            let mut state = state.borrow_mut();
+            state.filter.can_id = "662".into();
+            state.applied_filter = state.filter.clone();
+        }
+        let app_state = Rc::new(RefCell::new(AppState::default()));
+        let state_for_ui = Rc::clone(&state);
+        let app_state_for_ui = Rc::clone(&app_state);
+        let mut harness = Harness::builder()
+            .with_size([900.0, 300.0])
+            .allow_missing_glyphs()
+            .with_accessibility_check(false)
+            .build_ui(|ui| {
+                render(
+                    ui,
+                    &mut state_for_ui.borrow_mut(),
+                    &mut app_state_for_ui.borrow_mut(),
+                    &log,
+                    &session,
+                    0,
+                    None,
+                );
+            });
+        harness.run();
+        let state = state.borrow();
+        assert_eq!(state.matching_sequences.len(), 1);
+        assert!(state.source_page.is_none());
+        assert!(state.source_total.is_none());
     }
 
     #[test]
