@@ -54,6 +54,10 @@ pub struct FrameRow {
     pub message_name: Option<String>,
     pub time_origin: f64,
     pub start_time: Option<String>,
+    /// Timestamp of the record that immediately precedes this one in the raw
+    /// source stream (file order), regardless of ID or filtering. Used for the
+    /// "相邻间隔" (`RelativeToPrev`) time format.
+    pub previous_timestamp: Option<f64>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
