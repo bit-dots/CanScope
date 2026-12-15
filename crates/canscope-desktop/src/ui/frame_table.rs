@@ -1,13 +1,11 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::Arc;
-use std::sync::mpsc::{Receiver, SyncSender, TryRecvError, TrySendError};
-use std::thread;
 use std::time::Duration;
 
 use canscope_app_core::{
-    AppState, Command, Event, FrameColumn, FrameDirection, FrameFilter, FramePage, FrameRow,
-    FrameTimeFormat, FrameType, LoadState, PanelKind, PlaybackDriver, PlaybackStatus,
-    SourceQuerySnapshot, format_frame_time, matches_trace_filter_with_time,
+    AppState, Command, Event, FrameColumn, FrameDirection, FrameFilter, FrameRow,
+    FrameTimeFormat, FrameType, LoadState, PanelKind, PlaybackStatus, format_frame_time,
+    matches_trace_filter_with_time,
 };
 use egui::{Align, Layout, Sense, Ui, UiBuilder, Vec2};
 use egui_lucide::Lucide;
@@ -22,105 +20,10 @@ const ROW_HEIGHT: f32 = 28.0;
 const STATUSBAR_HEIGHT: f32 = 24.0;
 const UTILITY_COLUMN_WIDTH: f32 = 22.0;
 const FILTER_BAR_HEIGHT: f32 = 24.0;
-const SOURCE_PAGE_SIZE: usize = 512;
 const FILTER_DEBOUNCE_SECONDS: f64 = 0.2;
 const DATA_BYTE_WIDTH: f32 = 17.0;
 const DATA_CELL_LEFT_PADDING: f32 = 10.0;
 const DATA_CELL_RIGHT_PADDING: f32 = 2.0;
-
-#[derive(Clone)]
-struct SourceRequestTag {
-    token: u64,
-    filter: FrameFilter,
-    revision: u64,
-    offset: u64,
-}
-
-struct SourcePageRequest {
-    tag: SourceRequestTag,
-    snapshot: Arc<SourceQuerySnapshot>,
-}
-
-struct SourcePageResponse {
-    tag: SourceRequestTag,
-    result: Result<FramePage, String>,
-}
-
-#[derive(Clone)]
-struct PausedSourceQuery {
-    filter: FrameFilter,
-    revision: u64,
-    snapshot: Option<Arc<SourceQuerySnapshot>>,
-}
-
-struct SourceQueryWorker {
-    requests: SyncSender<SourcePageRequest>,
-    responses: Receiver<SourcePageResponse>,
-    _thread: thread::JoinHandle<()>,
-}
-
-impl SourceQueryWorker {
-    fn new(ctx: egui::Context) -> std::io::Result<Self> {
-        let (request_sender, request_receiver) =
-            std::sync::mpsc::sync_channel::<SourcePageRequest>(1);
-        let (response_sender, response_receiver) =
-            std::sync::mpsc::sync_channel::<SourcePageResponse>(1);
-        let worker_thread = thread::Builder::new()
-            .name("frame-source-query".into())
-            .spawn(move || {
-                let mut driver: Option<PlaybackDriver> = None;
-                let mut revision = None;
-                while let Ok(request) = request_receiver.recv() {
-                    if revision != Some(request.snapshot.revision()) {
-                        match request.snapshot.open_driver() {
-                            Ok(opened) => {
-                                revision = Some(opened.source_query_revision());
-                                driver = Some(opened);
-                            }
-                            Err(error) => {
-                                let response = SourcePageResponse {
-                                    tag: request.tag,
-                                    result: Err(error.to_string()),
-                                };
-                                if response_sender.send(response).is_err() {
-                                    break;
-                                }
-                                ctx.request_repaint();
-                                continue;
-                            }
-                        }
-                    }
-                    let result = driver.as_ref().map_or_else(
-                        || Err("查询工作线程未能初始化播放数据源".into()),
-                        |driver| {
-                            driver
-                                .query_frame_page(
-                                    &request.tag.filter,
-                                    request.tag.offset,
-                                    SOURCE_PAGE_SIZE,
-                                )
-                                .map_err(|error| error.to_string())
-                        },
-                    );
-                    if response_sender
-                        .send(SourcePageResponse {
-                            tag: request.tag,
-                            result,
-                        })
-                        .is_err()
-                    {
-                        break;
-                    }
-                    ctx.request_repaint();
-                }
-            })?;
-        Ok(Self {
-            requests: request_sender,
-            responses: response_receiver,
-            _thread: worker_thread,
-        })
-    }
-}
 
 #[derive(Default)]
 pub struct FrameTableState {
@@ -132,22 +35,10 @@ pub struct FrameTableState {
     matching_sequences: VecDeque<u64>,
     matching_max_payload_len: usize,
     scanned_until: u64,
-    source_filter: Option<FrameFilter>,
-    source_revision: u64,
-    source_page: Option<FramePage>,
-    source_max_payload_len: usize,
-    source_total: Option<u64>,
-    requested_source_page: Option<u64>,
-    source_request_token: u64,
-    dispatched_source_token: Option<u64>,
-    source_query_snapshot: Option<Arc<SourceQuerySnapshot>>,
-    source_query_worker: Option<SourceQueryWorker>,
-    source_error: Option<String>,
     table_paused: bool,
     paused_snapshot: Option<FrameLog>,
     display_snapshot: Option<Arc<FrameLog>>,
     last_snapshot_update: Option<f64>,
-    paused_source_query: Option<PausedSourceQuery>,
     paused_highlight_sequences: BTreeSet<u64>,
     clear_confirm_until: Option<f64>,
     search: String,
@@ -186,6 +77,16 @@ pub struct FrameTableState {
 }
 
 impl FrameTableState {
+    fn refresh_matching_max_payload_len(&mut self, log: &FrameLog) {
+        self.matching_max_payload_len = self
+            .matching_sequences
+            .iter()
+            .filter_map(|sequence| log.row(*sequence))
+            .map(|row| row.frame.payload().len())
+            .max()
+            .unwrap_or(0);
+    }
+
     fn refresh_display_snapshot(&mut self, log: &FrameLog, now: f64, refresh_rate: u8) {
         if self.table_paused {
             return;
@@ -199,29 +100,6 @@ impl FrameTableState {
             self.display_snapshot = Some(Arc::new(log.clone()));
             self.last_snapshot_update = Some(now);
         }
-    }
-
-    fn freeze_source_query(&mut self, current_revision: u64) {
-        let filter = self
-            .source_filter
-            .clone()
-            .and_then(|filter| source_query_filter(&filter))
-            .or_else(|| source_query_filter(&self.applied_filter));
-        self.paused_source_query = filter.map(|filter| {
-            let revision = if self.source_filter.as_ref() == Some(&filter) {
-                self.source_revision
-            } else {
-                current_revision
-            };
-            let snapshot = (self.source_revision == revision)
-                .then(|| self.source_query_snapshot.clone())
-                .flatten();
-            PausedSourceQuery {
-                filter,
-                revision,
-                snapshot,
-            }
-        });
     }
 
     fn freeze_highlights(&mut self, now: f64) {
@@ -267,14 +145,19 @@ impl FrameTableState {
             self.selection_anchor = None;
             self.expanded_rows.clear();
         } else {
+            let mut evicted = false;
             while self
                 .matching_sequences
                 .front()
                 .is_some_and(|sequence| *sequence < first)
             {
                 self.matching_sequences.pop_front();
+                evicted = true;
             }
             self.scanned_until = self.scanned_until.max(first);
+            if evicted {
+                self.refresh_matching_max_payload_len(log);
+            }
         }
 
         for sequence in self.scanned_until..next {
@@ -303,151 +186,6 @@ impl FrameTableState {
             }
         }
         self.scanned_until = next;
-    }
-
-    fn prepare_source_query(&mut self, revision: u64, filter: &FrameFilter) {
-        if self.source_filter.as_ref() != Some(filter) || self.source_revision != revision {
-            if self.source_revision != revision {
-                self.source_query_snapshot = None;
-            }
-            self.source_filter = Some(filter.clone());
-            self.source_revision = revision;
-            self.source_page = None;
-            self.source_max_payload_len = 0;
-            self.source_total = None;
-            self.requested_source_page = Some(0);
-            self.source_request_token = self.source_request_token.wrapping_add(1);
-            self.dispatched_source_token = None;
-            self.source_error = None;
-            self.selected_indices.clear();
-            self.selection_anchor = None;
-            self.selected_row = None;
-            self.selected_previous_timestamp = None;
-            self.selected_byte_index = None;
-            self.expanded_rows.clear();
-        }
-    }
-
-    fn load_requested_source_page(
-        &mut self,
-        ui: &Ui,
-        session: &SessionRuntime,
-        filter: &FrameFilter,
-    ) {
-        if self.source_query_worker.is_none() {
-            match SourceQueryWorker::new(ui.ctx().clone()) {
-                Ok(worker) => self.source_query_worker = Some(worker),
-                Err(error) => {
-                    tracing::error!(%error, "failed to start frame source query worker");
-                    self.source_error = Some(format!("启动报文查询工作线程失败：{error}"));
-                    return;
-                }
-            }
-        }
-        let (responses, worker_disconnected) = {
-            let worker = self
-                .source_query_worker
-                .as_ref()
-                .expect("source query worker was initialized above");
-            let mut responses = Vec::new();
-            let mut worker_disconnected = false;
-            loop {
-                match worker.responses.try_recv() {
-                    Ok(response) => responses.push(response),
-                    Err(TryRecvError::Empty) => break,
-                    Err(TryRecvError::Disconnected) => {
-                        worker_disconnected = true;
-                        break;
-                    }
-                }
-            }
-            (responses, worker_disconnected)
-        };
-        for response in responses {
-            self.apply_source_page_response(response);
-        }
-
-        if worker_disconnected
-            && self.requested_source_page.is_some()
-            && self.source_error.is_none()
-        {
-            self.source_error = Some("源查询工作线程已停止".into());
-        }
-
-        if self.source_error.is_none()
-            && let Some(offset) = self.requested_source_page
-            && self.dispatched_source_token != Some(self.source_request_token)
-        {
-            let tag = SourceRequestTag {
-                token: self.source_request_token,
-                filter: filter.clone(),
-                revision: self.source_revision,
-                offset,
-            };
-            let snapshot = self
-                .source_query_snapshot
-                .get_or_insert_with(|| Arc::new(session.source_query_snapshot()))
-                .clone();
-            let request = SourcePageRequest { tag, snapshot };
-            match self
-                .source_query_worker
-                .as_ref()
-                .expect("worker was initialized above")
-                .requests
-                .try_send(request)
-            {
-                Ok(()) => self.dispatched_source_token = Some(self.source_request_token),
-                Err(TrySendError::Full(_)) => {}
-                Err(TrySendError::Disconnected(_)) => {
-                    self.source_error = Some("源查询工作线程已停止".into());
-                }
-            }
-        }
-    }
-
-    fn apply_source_page_response(&mut self, response: SourcePageResponse) {
-        if self.dispatched_source_token == Some(response.tag.token) {
-            self.dispatched_source_token = None;
-        }
-        if response.tag.token != self.source_request_token
-            || self.source_filter.as_ref() != Some(&response.tag.filter)
-            || self.source_revision != response.tag.revision
-            || self.requested_source_page != Some(response.tag.offset)
-        {
-            return;
-        }
-        match response.result {
-            Ok(page) => {
-                self.source_total.get_or_insert(page.total);
-                self.source_max_payload_len = self.source_max_payload_len.max(
-                    page.rows
-                        .iter()
-                        .map(|row| row.frame.payload().len())
-                        .max()
-                        .unwrap_or_default(),
-                );
-                self.source_page = Some(page);
-                self.requested_source_page = None;
-            }
-            Err(error) => {
-                tracing::error!(error, "frame source query failed");
-                self.source_error = Some(error);
-            }
-        }
-    }
-
-    fn request_source_page(&mut self, offset: u64) {
-        if self
-            .source_page
-            .as_ref()
-            .is_none_or(|page| page.offset != offset)
-            && self.requested_source_page != Some(offset)
-            && self.source_error.is_none()
-        {
-            self.requested_source_page = Some(offset);
-            self.source_request_token = self.source_request_token.wrapping_add(1);
-            self.dispatched_source_token = None;
-        }
     }
 
     fn refresh_search(&mut self, log: &FrameLog) {
@@ -524,29 +262,6 @@ impl FrameTableState {
     }
 }
 
-fn source_query_for_display(
-    state: &FrameTableState,
-    current_revision: u64,
-) -> Option<PausedSourceQuery> {
-    if state.table_paused {
-        return state.paused_source_query.clone();
-    }
-
-    source_query_filter(&state.applied_filter).map(|filter| PausedSourceQuery {
-        filter,
-        revision: current_revision,
-        snapshot: None,
-    })
-}
-
-fn source_query_filter(filter: &FrameFilter) -> Option<FrameFilter> {
-    let mut filter = filter.clone();
-    if filter.time_text.trim().is_empty() {
-        filter.time_format = FrameTimeFormat::default();
-    }
-    (filter != FrameFilter::default()).then_some(filter)
-}
-
 fn toolbar_menu_button(ui: &mut Ui, icon: Lucide, tooltip: &str, contents: impl FnOnce(&mut Ui)) {
     let palette = crate::theme::palette(ui.ctx());
     ui.scope(|ui| {
@@ -580,7 +295,6 @@ fn render_toolbar(
     app_state: &mut AppState,
     display_log: &FrameLog,
     now: f64,
-    revision: u64,
 ) {
     let palette = crate::theme::palette(ui.ctx());
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 40.0), Sense::hover());
@@ -658,7 +372,6 @@ fn render_toolbar(
                 if state.clear_confirm_until.take().is_some() {
                     state.clear_requested = true;
                     state.paused_snapshot = None;
-                    state.paused_source_query = None;
                     state.table_paused = false;
                     state.paused_highlight_sequences.clear();
                     state.last_snapshot_update = None;
@@ -697,11 +410,9 @@ fn render_toolbar(
                 state.table_paused = !state.table_paused;
                 if state.table_paused {
                     state.paused_snapshot = Some(display_log.clone());
-                    state.freeze_source_query(revision);
                     state.freeze_highlights(now);
                 } else {
                     state.paused_snapshot = None;
-                    state.paused_source_query = None;
                     state.paused_highlight_sequences.clear();
                     state.last_snapshot_update = None;
                 }
@@ -1111,7 +822,7 @@ pub fn render(
     if state.search_open && ui.input(|input| input.key_pressed(egui::Key::Escape)) {
         state.search_open = false;
     }
-    render_toolbar(ui, state, app_state, display_log, now, revision);
+    render_toolbar(ui, state, app_state, display_log, now);
     state.settings_window.render(
         ui.ctx(),
         &mut app_state.settings.frame,
@@ -1124,39 +835,19 @@ pub fn render(
         ui.ctx()
             .request_repaint_after(Duration::from_secs_f64(remaining));
     }
-    let source_query = source_query_for_display(state, revision)
-        .filter(|_| !session.playlist_entries().is_empty());
-    let source_mode = source_query.is_some();
-    if let Some(source_query) = source_query {
-        if state.source_filter.as_ref() != Some(&source_query.filter)
-            || state.source_revision != source_query.revision
-        {
-            state.prepare_source_query(source_query.revision, &source_query.filter);
-        }
-        if state.source_query_snapshot.is_none() {
-            state.source_query_snapshot = source_query.snapshot;
-        }
-        state.load_requested_source_page(ui, session, &source_query.filter);
-    } else {
-        let paused_snapshot = state.paused_snapshot.take();
-        let displayed_log = paused_snapshot.as_ref().unwrap_or(display_log);
-        state.refresh(displayed_log, start_time);
-        state.refresh_search(displayed_log);
-        if app_state.settings.frame.highlight_changes && !state.table_paused {
-            state.refresh_change_highlights(displayed_log, ui.input(|input| input.time));
-        }
-        state.paused_snapshot = paused_snapshot;
+    let paused_snapshot = state.paused_snapshot.take();
+    let displayed_log = paused_snapshot.as_ref().unwrap_or(display_log);
+    state.refresh(displayed_log, start_time);
+    state.refresh_search(displayed_log);
+    if app_state.settings.frame.highlight_changes && !state.table_paused {
+        state.refresh_change_highlights(displayed_log, ui.input(|input| input.time));
     }
+    state.paused_snapshot = paused_snapshot;
     let paused_snapshot = state.paused_snapshot.take();
     let display_log = paused_snapshot.as_ref().unwrap_or(display_log);
-    let total = if source_mode {
-        state.source_total.unwrap_or(0)
-    } else {
-        state.matching_sequences.len() as u64
-    };
+    let total = state.matching_sequences.len() as u64;
     if let Some(result_index) = state.search_result_index
         && let Some(sequence) = state.search_matches.get(result_index).copied()
-        && !source_mode
         && let Some(index) = state
             .matching_sequences
             .iter()
@@ -1179,7 +870,6 @@ pub fn render(
         app_state.settings.frame.auto_scroll,
         app_state.session.playback.state,
         state.table_paused,
-        source_mode,
     );
     let table_height = frame_table_body_height(ui);
     ui.allocate_ui_with_layout(
@@ -1238,11 +928,7 @@ pub fn render(
                                 .find(|column| *column == FrameColumn::Time)
                                 .or_else(|| columns.first().copied())
                                 .unwrap_or(FrameColumn::Time);
-                            let max_payload_len = if source_mode {
-                                state.source_max_payload_len
-                            } else {
-                                state.matching_max_payload_len
-                            };
+                            let max_payload_len = state.matching_max_payload_len;
                             let widths = effective_column_widths(
                                 settings,
                                 &columns,
@@ -1305,78 +991,19 @@ pub fn render(
                                             }
                                             FlattenedRow::Frame(index) => index,
                                         };
-                                        let (row, previous_timestamp, previous_frame, sequence) =
-                                            if source_mode {
-                                                let page_offset = (index / SOURCE_PAGE_SIZE
-                                                    * SOURCE_PAGE_SIZE)
-                                                    as u64;
-                                                if state
-                                                    .source_page
-                                                    .as_ref()
-                                                    .is_none_or(|page| page.offset != page_offset)
-                                                {
-                                                    state.request_source_page(page_offset);
-                                                    ui.ctx().request_repaint();
-                                                    continue;
-                                                }
-                                                let Some(page) = state.source_page.as_ref() else {
-                                                    continue;
-                                                };
-                                                let local_index = index as u64 - page.offset;
-                                                let Some(row) =
-                                                    page.rows.get(local_index as usize).cloned()
-                                                else {
-                                                    continue;
-                                                };
-                                                let previous_timestamp = row.previous_timestamp;
-                                                let previous_row = if local_index > 0 {
-                                                    page.rows
-                                                        .get(local_index as usize - 1)
-                                                        .map(|row| &row.frame)
-                                                } else {
-                                                    page.previous_frame.as_ref()
-                                                };
-                                                (
-                                                    row,
-                                                    previous_timestamp,
-                                                    previous_row.cloned(),
-                                                    None,
-                                                )
-                                            } else {
-                                                let Some(sequence) =
-                                                    state.matching_sequences.get(index).copied()
-                                                else {
-                                                    continue;
-                                                };
-                                                let Some(row) = display_log.row(sequence).cloned()
-                                                else {
-                                                    continue;
-                                                };
-                                                let previous_timestamp = row.previous_timestamp;
-                                                let previous_row = sequence
-                                                    .checked_sub(1)
-                                                    .and_then(|previous| display_log.row(previous))
-                                                    .filter(|previous| {
-                                                        previous.frame.same_identity(&row.frame)
-                                                    });
-                                                (
-                                                    row,
-                                                    previous_timestamp,
-                                                    previous_row
-                                                        .map(|previous| previous.frame.clone()),
-                                                    Some(sequence),
-                                                )
+                                        let (row, previous_timestamp, sequence) = {
+                                            let Some(sequence) =
+                                                state.matching_sequences.get(index).copied()
+                                            else {
+                                                continue;
                                             };
-                                        let mask = if source_mode
-                                            && app_state.settings.frame.highlight_changes
-                                        {
-                                            previous_frame
-                                                .as_ref()
-                                                .map(|previous| {
-                                                    changed_trace_byte_mask(&row.frame, previous)
-                                                })
-                                                .unwrap_or_default()
-                                        } else if app_state.settings.frame.highlight_changes {
+                                            let Some(row) = display_log.row(sequence).cloned() else {
+                                                continue;
+                                            };
+                                            let previous_timestamp = row.previous_timestamp;
+                                            (row, previous_timestamp, Some(sequence))
+                                        };
+                                        let mask = if app_state.settings.frame.highlight_changes {
                                             sequence
                                                 .and_then(|sequence| {
                                                     state.changed_by_sequence.get(&sequence)
@@ -1392,15 +1019,13 @@ pub fn render(
                                             })
                                             .is_some_and(|(_, changed_at)| now - changed_at < 0.8);
                                         let highlight_active = should_highlight_changed_bytes(
-                                            source_mode,
                                             state.table_paused,
                                             recently_changed,
                                             sequence.is_some_and(|sequence| {
                                                 state.paused_highlight_sequences.contains(&sequence)
                                             }),
                                         );
-                                        let animate_highlight =
-                                            !source_mode && !state.table_paused && recently_changed;
+                                        let animate_highlight = !state.table_paused && recently_changed;
                                         if animate_highlight {
                                             ui.ctx()
                                                 .request_repaint_after(Duration::from_millis(100));
@@ -1419,12 +1044,7 @@ pub fn render(
                                         }
                                         let response = ui.interact(
                                             row_rect,
-                                            egui::Id::unique((
-                                                "frame-row",
-                                                source_mode,
-                                                revision,
-                                                index,
-                                            )),
+                                            egui::Id::unique(("frame-row", revision, index)),
                                             egui::Sense::click(),
                                         );
                                         if state.scroll_to_index == Some(index) {
@@ -1811,7 +1431,6 @@ pub fn render(
         app_state,
         session,
         display_log,
-        source_mode,
         total,
         display_log.len(),
     );
@@ -2043,7 +1662,6 @@ fn render_statusbar(
     app_state: &AppState,
     session: &SessionRuntime,
     display_log: &FrameLog,
-    source_mode: bool,
     total: u64,
     display_total: usize,
 ) -> egui::Rect {
@@ -2069,26 +1687,7 @@ fn render_statusbar(
                             .color(palette.accent),
                     );
                 }
-                if source_mode && state.table_paused {
-                    status.label(
-                        egui::RichText::new("已冻结当前源过滤结果；筛选变更在继续后生效")
-                            .font(cjk_font(11.0, 400))
-                            .color(palette.accent),
-                    );
-                }
-                if let Some(error) = &state.source_error {
-                    status.label(
-                        egui::RichText::new(format!("源查询失败：{error}"))
-                            .font(cjk_font(11.0, 400))
-                            .color(palette.error),
-                    );
-                } else if source_mode && state.requested_source_page.is_some() {
-                    status.label(
-                        egui::RichText::new("正在查询源报文…")
-                            .font(cjk_font(11.0, 400))
-                            .color(palette.text_secondary),
-                    );
-                } else if total == 0 && !source_mode {
+                if total == 0 {
                     match &app_state.session.load {
                         LoadState::Indexing { indexed_frames } => {
                             status.label(
@@ -2107,7 +1706,7 @@ fn render_statusbar(
                         _ => {}
                     }
                 }
-                if state.search_open && !state.search.trim().is_empty() && !source_mode {
+                if state.search_open && !state.search.trim().is_empty() {
                     let current = state.search_result_index.map_or(0, |index| index + 1);
                     status.label(
                         egui::RichText::new(format!(
@@ -2129,13 +1728,9 @@ fn render_statusbar(
                     let cache_mb = cache_bytes as f64 / (1024.0 * 1024.0);
                     status
                         .label(
-                            egui::RichText::new(if source_mode {
-                                format!("{total} 条源查询结果")
-                            } else {
-                                format!("{total} / {display_total}")
-                            })
-                            .font(cjk_font(11.0, 400))
-                            .color(palette.text_secondary),
+                            egui::RichText::new(format!("{total} / {display_total}"))
+                                .font(cjk_font(11.0, 400))
+                                .color(palette.text_secondary),
                         )
                         .on_hover_text("当前表格结果数 / 当前缓存报文数");
                     status
@@ -2462,44 +2057,21 @@ fn render_badge_cell(
 }
 
 fn should_highlight_changed_bytes(
-    source_mode: bool,
     table_paused: bool,
     recently_changed: bool,
     highlighted_at_pause: bool,
 ) -> bool {
-    !source_mode
-        && if table_paused {
-            highlighted_at_pause
-        } else {
-            recently_changed
-        }
+    if table_paused {
+        highlighted_at_pause
+    } else {
+        recently_changed
+    }
 }
 
 fn changed_can_byte_mask(
     current: &canscope_core::CanFrame,
     previous: &canscope_core::CanFrame,
 ) -> u64 {
-    let previous_payload = previous.payload();
-    current
-        .payload()
-        .iter()
-        .enumerate()
-        .fold(0_u64, |mask, (index, current)| {
-            if previous_payload.get(index) != Some(current) {
-                mask | (1 << index)
-            } else {
-                mask
-            }
-        })
-}
-
-fn changed_trace_byte_mask(
-    current: &canscope_core::TraceRecord,
-    previous: &canscope_core::TraceRecord,
-) -> u64 {
-    if !current.same_identity(previous) {
-        return 0;
-    }
     let previous_payload = previous.payload();
     current
         .payload()
@@ -2632,9 +2204,8 @@ fn should_auto_follow_latest(
     enabled: bool,
     playback_state: PlaybackStatus,
     table_paused: bool,
-    source_mode: bool,
 ) -> bool {
-    enabled && playback_state == PlaybackStatus::Playing && !table_paused && !source_mode
+    enabled && playback_state == PlaybackStatus::Playing && !table_paused
 }
 
 fn matches_search(row: &FrameRow, query: &str, case_sensitive: bool, whole_word: bool) -> bool {
@@ -3123,74 +2694,6 @@ fn time_format_label(format: FrameTimeFormat) -> &'static str {
     }
 }
 
-pub(crate) fn benchmark_source_query_latency(
-    session: &SessionRuntime,
-    sample_count: usize,
-) -> Result<serde_json::Value, String> {
-    let filter = FrameFilter {
-        can_id: "0x100".into(),
-        data_hex: "00".into(),
-        ..FrameFilter::default()
-    };
-    let mut state = FrameTableState::default();
-    state.prepare_source_query(session.source_query_revision(), &filter);
-    let context = egui::Context::default();
-    let mut samples_ms = Vec::with_capacity(sample_count);
-
-    for sample in 0..sample_count {
-        let offset = match sample % 3 {
-            0 => 0,
-            1 => 50_000,
-            _ => 99_000,
-        };
-        if sample > 0 {
-            state.request_source_page(offset);
-        }
-        let started = std::time::Instant::now();
-        let deadline = started + Duration::from_secs(5);
-        loop {
-            let _ = context.run_ui(egui::RawInput::default(), |context| {
-                egui::CentralPanel::default().show(context, |ui| {
-                    state.load_requested_source_page(ui, session, &filter);
-                });
-            });
-            if state
-                .source_page
-                .as_ref()
-                .is_some_and(|page| page.offset == offset)
-                && state.requested_source_page.is_none()
-            {
-                break;
-            }
-            if std::time::Instant::now() >= deadline {
-                return Err(format!("SourceQuery timed out for offset {offset}"));
-            }
-            thread::sleep(Duration::from_millis(1));
-        }
-        let page = state
-            .source_page
-            .as_ref()
-            .ok_or_else(|| format!("SourceQuery returned no page for offset {offset}"))?;
-        if page.total != 100_000 || page.rows.len() != SOURCE_PAGE_SIZE {
-            return Err(format!(
-                "SourceQuery returned unexpected page shape: total={}, rows={}",
-                page.total,
-                page.rows.len()
-            ));
-        }
-        samples_ms.push(started.elapsed().as_secs_f64() * 1000.0);
-    }
-
-    samples_ms.sort_by(f64::total_cmp);
-    Ok(serde_json::json!({
-        "requests": sample_count,
-        "p50_ms": benchmark_percentile(&samples_ms, 0.50),
-        "p95_ms": benchmark_percentile(&samples_ms, 0.95),
-        "harness_poll_ms": 1,
-        "includes_debounce": false,
-    }))
-}
-
 pub(crate) fn benchmark_scroll_p95() -> Result<serde_json::Value, String> {
     let mut log = FrameLog::default();
     for index in 0..100_000 {
@@ -3280,104 +2783,6 @@ mod tests {
     use std::rc::Rc;
 
     #[test]
-    #[ignore = "manual SourceQuery worker end-to-end latency benchmark"]
-    fn benchmark_source_query_worker_end_to_end_latency() {
-        let directory =
-            std::env::temp_dir().join(format!("canscope_source_query_e2e_{}", std::process::id()));
-        let cache_dir = directory.join("cache");
-        std::fs::create_dir_all(&directory).unwrap();
-        let asc_path = directory.join("trace.asc");
-        let mut asc = String::from(
-            "date Wed Dec 31 13:15:30 2025\nbase hex timestamps absolute\nBegin Triggerblock Wed Dec 31 13:15:30 2025\n",
-        );
-        for index in 0..100_000 {
-            asc.push_str(&format!(
-                "{:.6} 1 100 Rx d 8 00 00 00 00 00 00 00 00\n",
-                index as f64 / 1000.0
-            ));
-        }
-        asc.push_str("End Triggerblock\n");
-        std::fs::write(&asc_path, asc).unwrap();
-
-        let mut session = SessionRuntime::default();
-        session.begin_add_asc(&asc_path, &cache_dir);
-        let indexing_deadline = std::time::Instant::now() + Duration::from_secs(10);
-        while !session.poll_index_task().unwrap() {
-            assert!(
-                std::time::Instant::now() < indexing_deadline,
-                "ASC indexing timed out"
-            );
-            std::thread::sleep(Duration::from_millis(5));
-        }
-
-        let filter = FrameFilter {
-            can_id: "0x100".into(),
-            data_hex: "00".into(),
-            ..FrameFilter::default()
-        };
-        let mut table = FrameTableState::default();
-        table.prepare_source_query(session.source_query_revision(), &filter);
-        let table = Rc::new(RefCell::new(table));
-        let table_for_ui = Rc::clone(&table);
-        let mut harness = Harness::builder()
-            .allow_missing_glyphs()
-            .with_accessibility_check(false)
-            .build_ui(|ui| {
-                table_for_ui
-                    .borrow_mut()
-                    .load_requested_source_page(ui, &session, &filter);
-            });
-
-        let mut latencies_ms = Vec::with_capacity(30);
-        for sample in 0..30 {
-            let offset = match sample % 3 {
-                0 => 0,
-                1 => 50_000,
-                _ => 99_000,
-            };
-            if sample > 0 {
-                table.borrow_mut().request_source_page(offset);
-            }
-            let started = std::time::Instant::now();
-            harness.run();
-            let deadline = started + Duration::from_secs(5);
-            loop {
-                let state = table.borrow();
-                if state
-                    .source_page
-                    .as_ref()
-                    .is_some_and(|page| page.offset == offset)
-                    && state.requested_source_page.is_none()
-                {
-                    break;
-                }
-                drop(state);
-                assert!(
-                    std::time::Instant::now() < deadline,
-                    "SourceQuery response timed out for offset {offset}"
-                );
-                std::thread::sleep(Duration::from_millis(1));
-                harness.run();
-            }
-            let page = table.borrow().source_page.clone().unwrap();
-            assert_eq!(page.total, 100_000);
-            assert_eq!(page.rows.len(), 512);
-            latencies_ms.push(started.elapsed().as_secs_f64() * 1000.0);
-        }
-
-        latencies_ms.sort_by(f64::total_cmp);
-        let p50 = latencies_ms[(latencies_ms.len() * 50).div_ceil(100) - 1];
-        let p95 = latencies_ms[(latencies_ms.len() * 95).div_ceil(100) - 1];
-        println!(
-            "SourceQuery UI end-to-end (100k ASC rows, page 512, 30 requests, worker repaint, 1ms harness wait): p50={p50:.3}ms, p95={p95:.3}ms"
-        );
-        drop(harness);
-        drop(table);
-        drop(session);
-        std::fs::remove_dir_all(directory).unwrap();
-    }
-
-    #[test]
     fn display_snapshot_obeys_refresh_rate_and_pause_state() {
         let mut log = FrameLog::default();
         log.append_test_row(frame(1.0, 0x100));
@@ -3452,7 +2857,7 @@ mod tests {
     }
 
     #[test]
-    fn source_filter_is_applied_after_debounce_and_reschedules_on_change() {
+    fn filter_is_applied_after_debounce_and_reschedules_on_change() {
         let mut state = FrameTableState::default();
         state.filter.can_id = "0x100".into();
 
@@ -3471,7 +2876,7 @@ mod tests {
     }
 
     #[test]
-    fn filter_falls_back_to_in_memory_when_no_source_is_loaded() {
+    fn in_memory_filter_matches_only_requested_id() {
         let mut log = FrameLog::default();
         log.append_test_row(frame(1.0, 0x662));
         log.append_test_row(frame(1.1, 0x100));
@@ -3503,244 +2908,6 @@ mod tests {
         harness.run();
         let state = state.borrow();
         assert_eq!(state.matching_sequences.len(), 1);
-        assert!(state.source_page.is_none());
-        assert!(state.source_total.is_none());
-    }
-
-    #[test]
-    fn paused_source_query_keeps_its_filter_and_revision_frozen() {
-        let frozen_filter = FrameFilter {
-            can_id: "0x100".into(),
-            ..FrameFilter::default()
-        };
-        let mut state = FrameTableState::default();
-        state.applied_filter = frozen_filter.clone();
-        state.source_filter = Some(frozen_filter.clone());
-        state.source_revision = 7;
-        state.table_paused = true;
-        state.freeze_source_query(9);
-        state.applied_filter.can_id = "0x200".into();
-
-        let query = source_query_for_display(&state, 10).unwrap();
-        assert_eq!(query.filter, frozen_filter);
-        assert_eq!(query.revision, 7);
-    }
-
-    #[test]
-    fn paused_playback_log_does_not_switch_to_source_mode_after_filter_edit() {
-        let mut state = FrameTableState::default();
-        state.table_paused = true;
-        state.applied_filter.can_id = "0x100".into();
-
-        assert!(source_query_for_display(&state, 1).is_none());
-    }
-
-    #[test]
-    fn absolute_time_display_without_a_time_filter_does_not_activate_source_query() {
-        let mut state = FrameTableState::default();
-        state.applied_filter.time_format = FrameTimeFormat::Absolute;
-
-        assert!(source_query_for_display(&state, 1).is_none());
-
-        state.table_paused = true;
-        state.freeze_source_query(1);
-        assert!(state.paused_source_query.is_none());
-    }
-
-    #[test]
-    fn source_query_ignores_time_format_unless_filtering_by_time_text() {
-        let filter = FrameFilter {
-            can_id: "0x100".into(),
-            time_format: FrameTimeFormat::Absolute,
-            ..FrameFilter::default()
-        };
-        assert_eq!(
-            source_query_filter(&filter).unwrap().time_format,
-            FrameTimeFormat::default()
-        );
-
-        let time_filter = FrameFilter {
-            time_text: "11:31".into(),
-            time_format: FrameTimeFormat::Absolute,
-            ..FrameFilter::default()
-        };
-        assert_eq!(
-            source_query_filter(&time_filter).unwrap().time_format,
-            FrameTimeFormat::Absolute
-        );
-    }
-
-    #[test]
-    fn source_page_scroll_requests_are_deferred_and_keep_cached_total() {
-        let filter = FrameFilter {
-            can_id: "0x100".into(),
-            ..FrameFilter::default()
-        };
-        let mut state = FrameTableState::default();
-        state.prepare_source_query(7, &filter);
-        assert_eq!(state.requested_source_page, Some(0));
-
-        state.source_page = Some(FramePage {
-            total: 1_000,
-            offset: 0,
-            previous_timestamp: None,
-            previous_frame: None,
-            rows: Vec::new(),
-        });
-        state.source_total = Some(1_000);
-        state.requested_source_page = None;
-        state.request_source_page(512);
-
-        assert_eq!(state.requested_source_page, Some(512));
-        assert_eq!(state.source_page.as_ref().unwrap().offset, 0);
-        assert_eq!(state.source_total, Some(1_000));
-    }
-
-    #[test]
-    fn matching_async_source_response_populates_page_and_total() {
-        let filter = FrameFilter {
-            can_id: "0x100".into(),
-            ..FrameFilter::default()
-        };
-        let mut state = FrameTableState::default();
-        state.prepare_source_query(7, &filter);
-        state.dispatched_source_token = Some(state.source_request_token);
-        let tag = SourceRequestTag {
-            token: state.source_request_token,
-            filter,
-            revision: 7,
-            offset: 0,
-        };
-
-        state.apply_source_page_response(SourcePageResponse {
-            tag,
-            result: Ok(FramePage {
-                total: 1,
-                offset: 0,
-                previous_timestamp: None,
-                previous_frame: None,
-                rows: vec![FrameRow {
-                    frame: canscope_core::TraceRecord::Can(canscope_core::CanFrame {
-                        timestamp: 0.0,
-                        bus_id: 0,
-                        can_id: 0x100,
-                        is_extended: false,
-                        is_remote: false,
-                        is_fd: true,
-                        is_brs: false,
-                        is_error: false,
-                        is_tx: false,
-                        dlc: 64,
-                        data: [0xAA; 64],
-                    }),
-                    message_name: None,
-                    time_origin: 0.0,
-                    start_time: None,
-                    previous_timestamp: None,
-                }],
-            }),
-        });
-
-        assert_eq!(state.source_total, Some(1));
-        assert_eq!(state.source_max_payload_len, 64);
-        assert_eq!(state.source_page.as_ref().map(|page| page.offset), Some(0));
-        assert_eq!(state.requested_source_page, None);
-        assert_eq!(state.dispatched_source_token, None);
-    }
-
-    #[test]
-    fn stale_async_source_response_is_rejected_after_filter_change() {
-        let first_filter = FrameFilter {
-            can_id: "0x100".into(),
-            ..FrameFilter::default()
-        };
-        let next_filter = FrameFilter {
-            can_id: "0x200".into(),
-            ..FrameFilter::default()
-        };
-        let mut state = FrameTableState::default();
-        state.prepare_source_query(7, &first_filter);
-        let stale_tag = SourceRequestTag {
-            token: state.source_request_token,
-            filter: first_filter,
-            revision: 7,
-            offset: 0,
-        };
-        state.prepare_source_query(7, &next_filter);
-
-        state.apply_source_page_response(SourcePageResponse {
-            tag: stale_tag,
-            result: Ok(FramePage {
-                total: 1,
-                offset: 0,
-                previous_timestamp: None,
-                previous_frame: None,
-                rows: Vec::new(),
-            }),
-        });
-
-        assert_eq!(state.source_filter.as_ref(), Some(&next_filter));
-        assert_eq!(state.source_total, None);
-        assert_eq!(state.source_page, None);
-        assert_eq!(state.requested_source_page, Some(0));
-    }
-
-    #[test]
-    fn stale_async_source_response_is_rejected_after_revision_and_page_change() {
-        let filter = FrameFilter {
-            can_id: "0x100".into(),
-            ..FrameFilter::default()
-        };
-        let mut state = FrameTableState::default();
-        state.prepare_source_query(7, &filter);
-        let stale_tag = SourceRequestTag {
-            token: state.source_request_token,
-            filter: filter.clone(),
-            revision: 7,
-            offset: 0,
-        };
-        state.prepare_source_query(8, &filter);
-        state.request_source_page(512);
-
-        state.apply_source_page_response(SourcePageResponse {
-            tag: stale_tag,
-            result: Ok(FramePage {
-                total: 1_000,
-                offset: 0,
-                previous_timestamp: None,
-                previous_frame: None,
-                rows: Vec::new(),
-            }),
-        });
-
-        assert_eq!(state.source_revision, 8);
-        assert_eq!(state.requested_source_page, Some(512));
-        assert_eq!(state.source_total, None);
-        assert_eq!(state.source_page, None);
-    }
-
-    #[test]
-    fn matching_async_source_error_is_visible() {
-        let filter = FrameFilter {
-            can_id: "0x100".into(),
-            ..FrameFilter::default()
-        };
-        let mut state = FrameTableState::default();
-        state.prepare_source_query(7, &filter);
-        let tag = SourceRequestTag {
-            token: state.source_request_token,
-            filter,
-            revision: 7,
-            offset: 0,
-        };
-
-        state.apply_source_page_response(SourcePageResponse {
-            tag,
-            result: Err("database unavailable".into()),
-        });
-
-        assert_eq!(state.source_error.as_deref(), Some("database unavailable"));
-        assert_eq!(state.requested_source_page, Some(0));
     }
 
     #[test]
@@ -3873,10 +3040,10 @@ mod tests {
     }
 
     #[test]
-    fn source_query_rows_do_not_keep_change_highlights() {
-        assert!(!should_highlight_changed_bytes(true, false, true, false));
-        assert!(should_highlight_changed_bytes(false, false, true, false));
-        assert!(should_highlight_changed_bytes(false, true, false, true));
+    fn change_highlights_only_animate_while_unpaused() {
+        assert!(should_highlight_changed_bytes(false, true, false));
+        assert!(should_highlight_changed_bytes(true, false, true));
+        assert!(!should_highlight_changed_bytes(true, false, false));
     }
 
     #[test]
@@ -3909,39 +3076,13 @@ mod tests {
     }
 
     #[test]
-    fn auto_follow_requires_active_unpaused_playback_and_live_rows() {
-        assert!(should_auto_follow_latest(
-            true,
-            PlaybackStatus::Playing,
-            false,
-            false
-        ));
-        assert!(!should_auto_follow_latest(
-            false,
-            PlaybackStatus::Playing,
-            false,
-            false
-        ));
+    fn auto_follow_requires_active_unpaused_playback() {
+        assert!(should_auto_follow_latest(true, PlaybackStatus::Playing, false));
+        assert!(!should_auto_follow_latest(false, PlaybackStatus::Playing, false));
         for playback_state in [PlaybackStatus::Paused, PlaybackStatus::Stopped] {
-            assert!(!should_auto_follow_latest(
-                true,
-                playback_state,
-                false,
-                false
-            ));
+            assert!(!should_auto_follow_latest(true, playback_state, false));
         }
-        assert!(!should_auto_follow_latest(
-            true,
-            PlaybackStatus::Playing,
-            true,
-            false
-        ));
-        assert!(!should_auto_follow_latest(
-            true,
-            PlaybackStatus::Playing,
-            false,
-            true
-        ));
+        assert!(!should_auto_follow_latest(true, PlaybackStatus::Playing, true));
     }
 
     #[test]
@@ -4105,7 +3246,7 @@ mod tests {
                     |_| {},
                 );
                 statusbar_rect.set(Some(render_statusbar(
-                    ui, &state, &app_state, &session, &log, false, 2, 2,
+                    ui, &state, &app_state, &session, &log, 2, 2,
                 )));
             });
 
@@ -4646,6 +3787,41 @@ mod tests {
 
         state.applied_filter.can_id = "0x101".into();
         state.refresh(&log, None);
+        assert_eq!(state.matching_max_payload_len, 0);
+    }
+
+    #[test]
+    fn matching_rows_recalculate_longest_payload_after_eviction() {
+        let mut log = FrameLog::default();
+        log.set_limit_test(2);
+        log.append_test_row(FrameRow {
+            frame: canscope_core::TraceRecord::Can(CanFrame {
+                timestamp: 0.0,
+                bus_id: 0,
+                can_id: 0x100,
+                is_extended: false,
+                is_remote: false,
+                is_fd: true,
+                is_brs: false,
+                is_error: false,
+                is_tx: false,
+                dlc: 64,
+                data: [0xAA; 64],
+            }),
+            message_name: None,
+            time_origin: 0.0,
+            start_time: None,
+            previous_timestamp: None,
+        });
+        log.append_test_row(frame(1.0, 0x100));
+
+        let mut state = FrameTableState::default();
+        state.refresh(&log, None);
+        assert_eq!(state.matching_max_payload_len, 64);
+
+        log.append_test_row(frame(2.0, 0x100));
+        state.refresh(&log, None);
+
         assert_eq!(state.matching_max_payload_len, 0);
     }
 
