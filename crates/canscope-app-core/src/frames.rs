@@ -155,7 +155,7 @@ pub fn matches_trace_filter_with_time(
 
     let can_id_filter = filter.can_id.trim().to_ascii_lowercase();
     if !can_id_filter.is_empty() {
-        let hex_id = match record {
+        let padded_hex = match record {
             TraceRecord::Can(frame) => format!(
                 "{:0width$x}",
                 frame.can_id,
@@ -163,9 +163,16 @@ pub fn matches_trace_filter_with_time(
             ),
             TraceRecord::Lin(frame) => format!("{:02x}", frame.id),
         };
+        let minimal_hex = match record {
+            TraceRecord::Can(frame) => format!("{:x}", frame.can_id),
+            TraceRecord::Lin(frame) => format!("{:x}", frame.id),
+        };
         let identifier = record.identifier();
         let hex_prefix = can_id_filter.strip_prefix("0x").unwrap_or(&can_id_filter);
-        if !hex_id.starts_with(hex_prefix) && !identifier.to_string().starts_with(&can_id_filter) {
+        if !padded_hex.starts_with(hex_prefix)
+            && !minimal_hex.starts_with(hex_prefix)
+            && !identifier.to_string().starts_with(&can_id_filter)
+        {
             return false;
         }
     }
@@ -370,6 +377,36 @@ mod tests {
         assert_eq!(parse_can_id("291"), Some(0x123));
         assert_eq!(parse_can_id("0x123"), Some(0x123));
         assert_eq!(parse_can_id(""), None);
+    }
+
+    #[test]
+    fn can_id_filter_matches_standard_and_extended_ids_without_leading_zeros() {
+        let mut standard = frame();
+        standard.can_id = 0x662;
+        let standard_filter = FrameFilter {
+            can_id: "662".into(),
+            ..FrameFilter::default()
+        };
+        assert!(matches_frame_filter(&standard, None, &standard_filter));
+
+        let mut extended = frame();
+        extended.can_id = 0x662;
+        extended.is_extended = true;
+        assert!(matches_frame_filter(&extended, None, &standard_filter));
+
+        let mut leading_zero = frame();
+        leading_zero.can_id = 0x62;
+        let leading_filter = FrameFilter {
+            can_id: "62".into(),
+            ..FrameFilter::default()
+        };
+        assert!(matches_frame_filter(&leading_zero, None, &leading_filter));
+
+        let extended_prefix = FrameFilter {
+            can_id: "0x662".into(),
+            ..FrameFilter::default()
+        };
+        assert!(matches_frame_filter(&extended, None, &extended_prefix));
     }
 
     #[test]
