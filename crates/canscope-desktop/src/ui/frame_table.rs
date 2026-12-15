@@ -282,14 +282,9 @@ impl FrameTableState {
                 let formatted_time = if self.applied_filter.time_text.trim().is_empty() {
                     None
                 } else {
-                    let previous_timestamp = sequence
-                        .checked_sub(1)
-                        .and_then(|previous| log.row(previous))
-                        .filter(|previous| previous.frame.same_identity(&row.frame))
-                        .map(|previous| previous.frame.timestamp());
                     Some(format_frame_time(
                         row.frame.timestamp(),
-                        previous_timestamp,
+                        row.previous_timestamp,
                         row.time_origin,
                         self.applied_filter.time_format,
                         row.start_time.as_deref().or(start_time),
@@ -1333,6 +1328,7 @@ pub fn render(
                                                 else {
                                                     continue;
                                                 };
+                                                let previous_timestamp = row.previous_timestamp;
                                                 let previous_row = if local_index > 0 {
                                                     page.rows
                                                         .get(local_index as usize - 1)
@@ -1342,7 +1338,7 @@ pub fn render(
                                                 };
                                                 (
                                                     row,
-                                                    previous_row.map(|frame| frame.timestamp()),
+                                                    previous_timestamp,
                                                     previous_row.cloned(),
                                                     None,
                                                 )
@@ -1356,6 +1352,7 @@ pub fn render(
                                                 else {
                                                     continue;
                                                 };
+                                                let previous_timestamp = row.previous_timestamp;
                                                 let previous_row = sequence
                                                     .checked_sub(1)
                                                     .and_then(|previous| display_log.row(previous))
@@ -1364,8 +1361,7 @@ pub fn render(
                                                     });
                                                 (
                                                     row,
-                                                    previous_row
-                                                        .map(|previous| previous.frame.timestamp()),
+                                                    previous_timestamp,
                                                     previous_row
                                                         .map(|previous| previous.frame.clone()),
                                                     Some(sequence),
@@ -3215,6 +3211,7 @@ pub(crate) fn benchmark_scroll_p95() -> Result<serde_json::Value, String> {
             message_name: None,
             time_origin: 0.0,
             start_time: None,
+            previous_timestamp: None,
         });
     }
 
@@ -3639,6 +3636,7 @@ mod tests {
                     message_name: None,
                     time_origin: 0.0,
                     start_time: None,
+                    previous_timestamp: None,
                 }],
             }),
         });
@@ -4639,6 +4637,7 @@ mod tests {
             message_name: None,
             time_origin: 0.0,
             start_time: None,
+            previous_timestamp: None,
         });
 
         let mut state = FrameTableState::default();
@@ -5026,6 +5025,7 @@ mod tests {
             message_name: None,
             time_origin: 0.0,
             start_time: None,
+            previous_timestamp: None,
         }
     }
 
