@@ -791,7 +791,8 @@ fn render_filter_bar(
                 .layout(Layout::left_to_right(Align::Center)),
             |cell| {
                 cell.spacing_mut().item_spacing.x = 0.0;
-                cell.spacing_mut().interact_size = Vec2::new((column_width - 8.0).max(0.0), 18.0);
+                cell.spacing_mut().interact_size =
+                    Vec2::new((column_width - 8.0).max(0.0), 22.0);
                 cell.spacing_mut().button_padding = Vec2::ZERO;
                 render_filter_cell(cell, filter, *column, column_width);
             },
@@ -923,13 +924,16 @@ fn render_filter_text_input(
 ) {
     let palette = crate::theme::palette(ui.ctx());
     let response = ui.add_sized(
-        Vec2::new(width, 18.0),
+        Vec2::new(width, 22.0),
         egui::TextEdit::singleline(value)
             .id_salt(id)
             .font(mono_font(10.0, 400))
-            .margin(egui::Margin::symmetric(4, 0))
-            .background_color(egui::Color32::TRANSPARENT)
-            .frame(egui::Frame::new().stroke(egui::Stroke::NONE)),
+            .align(egui::Align2::LEFT_CENTER)
+            .frame(
+                egui::Frame::new()
+                    .inner_margin(egui::Margin::symmetric(4, 0))
+                    .stroke(egui::Stroke::NONE),
+            ),
     );
     if response.hovered() || response.has_focus() {
         let color = if response.has_focus() {
