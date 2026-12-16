@@ -558,18 +558,17 @@ fn render_channel_detail(
                 ui.horizontal(|ui| {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let available: Vec<_> = available_resources(resources, &paths);
-                        let add_button = ui
-                            .add_enabled(
-                                can_edit && !available.is_empty(),
-                                egui::Button::image(Lucide::Link2.size(14.0).image())
-                                    .min_size(Vec2::splat(24.0))
-                                    .frame_when_inactive(false),
-                            )
-                            .on_hover_text(if available.is_empty() {
+                        let add_button = crate::ui::components::icon_button(
+                            ui,
+                            Lucide::Link2,
+                            14.0,
+                            if available.is_empty() {
                                 "暂无可绑定的 DBC"
                             } else {
                                 "绑定 DBC"
-                            });
+                            },
+                            can_edit && !available.is_empty(),
+                        );
                         if add_button.clicked() {
                             panel_state.resource_picker_open =
                                 !panel_state.resource_picker_open;
