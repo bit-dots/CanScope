@@ -2,7 +2,7 @@ use std::collections::VecDeque;
 use std::collections::hash_map::DefaultHasher;
 use std::fs::{self, File};
 use std::hash::{Hash, Hasher};
-use std::io::{BufRead, BufReader};
+use std::io::BufReader;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::UNIX_EPOCH;
@@ -903,7 +903,7 @@ impl AscReader {
             path: path.to_path_buf(),
             source: e,
         })?;
-        let reader = BufReader::new(file);
+        let mut reader = BufReader::new(file);
 
         let mut metadata = StreamMetadata {
             source_type: SourceType::File {
@@ -952,47 +952,44 @@ impl AscReader {
         let mut in_data = false;
         let mut max_bus: u8 = 0;
 
-        for (line_num, line_result) in reader.lines().enumerate() {
-            let line = line_result.map_err(|e| ParseError::FileRead {
+        let mut line_num = 0usize;
+        let scan_result = crate::asc_fast::for_each_line(&mut reader, |line| {
+            line_num += 1;
+            let line = std::str::from_utf8(line).map_err(|error| ParseError::FileRead {
                 path: path.to_path_buf(),
-                source: e,
+                source: std::io::Error::new(std::io::ErrorKind::InvalidData, error),
             })?;
-            let line_num = line_num + 1;
-
             let trimmed = line.trim();
 
             if trimmed.is_empty() || trimmed.starts_with("//") {
-                continue;
+                return Ok(true);
             }
 
             if !in_data {
-                // Header 阶段：跳过已知的 header 行
                 if let Some(date_str) = trimmed.strip_prefix("date ") {
                     metadata.start_time = parse_asc_date(date_str);
-                    continue;
+                    return Ok(true);
                 }
                 if trimmed.starts_with("base ") || trimmed.starts_with("no ") {
-                    continue;
+                    return Ok(true);
                 }
                 if is_trigger_block_marker(trimmed, "Begin") {
                     in_data = true;
-                    continue;
+                    return Ok(true);
                 }
-                // 不以关键字开头且首字符为数字 → 无 trigger block 的 ASC，直接进入数据模式
                 if trimmed.chars().next().map_or(false, |c| c.is_ascii_digit()) {
                     in_data = true;
-                    // 不回 continue，让下面代码解析本行
                 } else {
-                    continue;
+                    return Ok(true);
                 }
             }
 
             if is_trigger_block_marker(trimmed, "End") {
-                break;
+                return Ok(false);
             }
 
             if is_measurement_marker(trimmed) {
-                continue;
+                return Ok(true);
             }
 
             if let Ok(frame) = Self::parse_frame_line(trimmed) {
@@ -1060,6 +1057,16 @@ impl AscReader {
             if trace_count % 10_000 == 0 {
                 progress(trace_count).map_err(ParseError::IndexError)?;
             }
+            Ok(true)
+        });
+        if let Err(error) = scan_result {
+            return Err(match error {
+                crate::asc_fast::LineScanError::Io(source) => ParseError::FileRead {
+                    path: path.to_path_buf(),
+                    source,
+                },
+                crate::asc_fast::LineScanError::Visit(error) => error,
+            });
         }
 
         progress(trace_count).map_err(ParseError::IndexError)?;
@@ -1441,6 +1448,14 @@ impl AscReader {
     /// - `can_id` 后缀 `x` 表示扩展帧；标准帧无后缀
     /// - `d` = data frame, `r` = remote frame
     fn parse_frame_line(line: &str) -> Result<CanFrame, ()> {
+        if let Ok(frame) = crate::asc_fast::parse_can_frame_line(line.as_bytes()) {
+            return Ok(frame);
+        }
+
+        Self::parse_frame_line_legacy(line)
+    }
+
+    fn parse_frame_line_legacy(line: &str) -> Result<CanFrame, ()> {
         let parts: Vec<&str> = line.split_whitespace().collect();
         if parts.len() < 6 {
             return Err(());
@@ -1897,7 +1912,71 @@ mod tests {
 
     use canscope_core::{CanFrameStream, FileFormat, TraceRecord, TraceRecordStream};
 
+    use crate::asc_fast::parse_can_frame_line as parse_fast_can_frame_line;
     use crate::{AscReader, FrameQuery, TraceRecordType};
+
+    #[test]
+    fn fast_can_parser_matches_existing_parser() {
+        let lines = [
+            "  0.000000 1 100 Rx d 2 11 22",
+            "0.010000\t2\t1000X\tTx\td\t1\tAA\r\n",
+            "0.020000 1 100 Rx r 4",
+            "0.030000 CANFD 1 100 Rx 1 0 d 9 12 00 01 02 03 04 05 06 07 08 09 0A 0B",
+        ];
+
+        for line in lines {
+            assert_eq!(
+                parse_fast_can_frame_line(line.as_bytes()),
+                AscReader::parse_frame_line_legacy(line)
+            );
+        }
+    }
+
+    #[test]
+    fn fast_can_parser_rejects_malformed_frames() {
+        for line in [
+            "NaN 1 100 Rx d 1 00",
+            "0.0 1 100 Rx d 1 GG",
+            "0.0 CANFD 1 100 Rx 2 0 d 8 8 00 00 00 00 00 00 00 00",
+        ] {
+            assert!(parse_fast_can_frame_line(line.as_bytes()).is_err());
+            assert!(AscReader::parse_frame_line_legacy(line).is_err());
+        }
+    }
+
+    #[test]
+    #[ignore = "manual parser throughput benchmark"]
+    fn benchmark_fast_against_legacy_can_parser() {
+        const FRAME_COUNT: u64 = 2_446_403;
+        let line = "0.000001 1 100 Rx d 8 11 22 33 44 55 66 77 88";
+
+        let fast_started = std::time::Instant::now();
+        let mut fast_checksum = 0u64;
+        for _ in 0..FRAME_COUNT {
+            let frame = std::hint::black_box(
+                parse_fast_can_frame_line(std::hint::black_box(line.as_bytes())).unwrap(),
+            );
+            fast_checksum = fast_checksum.wrapping_add(u64::from(frame.can_id));
+        }
+        let fast_elapsed = fast_started.elapsed();
+
+        let legacy_started = std::time::Instant::now();
+        let mut legacy_checksum = 0u64;
+        for _ in 0..FRAME_COUNT {
+            let frame = std::hint::black_box(
+                AscReader::parse_frame_line_legacy(std::hint::black_box(line)).unwrap(),
+            );
+            legacy_checksum = legacy_checksum.wrapping_add(u64::from(frame.can_id));
+        }
+        let legacy_elapsed = legacy_started.elapsed();
+
+        assert_eq!(fast_checksum, legacy_checksum);
+        eprintln!(
+            "fast: {:.0} lines/s ({fast_elapsed:?}); legacy: {:.0} lines/s ({legacy_elapsed:?})",
+            FRAME_COUNT as f64 / fast_elapsed.as_secs_f64(),
+            FRAME_COUNT as f64 / legacy_elapsed.as_secs_f64(),
+        );
+    }
 
     fn write_temp_asc(name: &str, content: &str) -> String {
         let dir = std::env::temp_dir();
