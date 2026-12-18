@@ -1,7 +1,7 @@
 # ASC 流式加载改造设计（去掉 SQLite）
 
-> 状态：方案（待评审后实施）
-> 目标文件：`crates/canscope-parser/src/asc.rs`（核心），`crates/canscope-desktop/src/data/session_runtime.rs`（指标日志），`crates/canscope-playback/src/engine.rs` + `playlist.rs`（批量上限修复）
+> 状态：P0 已实现并验证；P1-P5 待评审后实施
+> 目标文件：`crates/canscope-parser/src/asc.rs`（核心）、`crates/canscope-parser/src/asc_fast.rs`（P0 快速解析）、`crates/canscope-desktop/src/data/session_runtime.rs`（指标日志）、`crates/canscope-playback/src/engine.rs` + `playlist.rs`（批量上限修复）
 
 ## 1. 背景与目标
 
@@ -166,12 +166,14 @@ open(path):
 
 | 阶段 | 内容 | 验证 |
 |---|---|---|
-| P0 | 独立快速行解析器（memchr + 零分配 + LUT） | 单测 + 基准 >500k 帧/s |
+| P0 | 独立快速行解析器（memchr + 零分配 + LUT） | 已完成：差分/扫描器测试通过；Release 合成行解析基准约 11.8M 行/s（旧解析约 4.49M 行/s） |
 | P1 | `AscReader` 换成「File + 稀疏索引 + 双游标」，实现 `TraceRecordStream`/`CanFrameStream`/metadata | 现有 playback 相关单测通过 + 新增 seek/步进/循环测试 |
 | P2 | 重写 query 方法为流式 `predicate` 扫描 | 现有过滤/分页/`previous_timestamp` 单测通过（SQLite 特化断言需改写，过滤语义必须一致） |
 | P3 | 批量上限修复（第 11 节） | 新增高倍速密集流量测试，1x 回归测试 |
 | P4 | 清理：删 rusqlite/schema/死代码/每帧打点，更新 metrics 日志 | 全量测试 + CDC_VHR.asc 实测加载耗时 |
 | P5（可选） | CSV 全量物化兜底、非单调时间戳兜底 | 按需 |
+
+P0 基准仅重复解析一条经典 CAN 合成行，不包含 ASC 文件读取、SQLite 写入或 LIN/CAN FD 错误帧；错误帧仍回退到原解析器。因此该结果证明行解析快路径超过 500k 行/s，不代表整文件冷加载已达到目标。
 
 ## 13. 风险与回退
 
