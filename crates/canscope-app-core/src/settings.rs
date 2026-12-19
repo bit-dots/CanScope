@@ -56,6 +56,7 @@ impl Default for FrameSettings {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CacheSettings {
+    #[serde(alias = "cacheLimitMb")]
     pub memory_limit_mb: Option<u32>,
     pub full_policy: String,
 }
@@ -210,6 +211,25 @@ mod tests {
     #[test]
     fn settings_deserialization_rejects_missing_current_fields() {
         assert!(AppSettings::from_json("{}").is_err());
+    }
+
+    #[test]
+    fn cache_limit_setting_reads_legacy_name_and_writes_current_name() {
+        let mut settings = AppSettings::default();
+        settings.cache.memory_limit_mb = Some(128);
+        let mut json: serde_json::Value =
+            serde_json::from_str(&settings.to_json().unwrap()).unwrap();
+        let cache = json["cache"].as_object_mut().unwrap();
+        let value = cache.remove("memoryLimitMb").unwrap();
+        cache.insert("cacheLimitMb".into(), value);
+
+        let restored = AppSettings::from_json(&json.to_string()).unwrap();
+        assert_eq!(restored.cache.memory_limit_mb, Some(128));
+
+        let written: serde_json::Value =
+            serde_json::from_str(&restored.to_json().unwrap()).unwrap();
+        assert_eq!(written["cache"]["memoryLimitMb"], 128);
+        assert!(written["cache"].get("cacheLimitMb").is_none());
     }
 
     #[test]
