@@ -52,26 +52,6 @@ fn find_csv_column(headers: &[String], aliases: &[&str]) -> Option<usize> {
         .position(|header| aliases.contains(&header.as_str()))
 }
 
-fn read_asc_start_time(path: &Path) -> Result<Option<String>, ParseError> {
-    let file = File::open(path).map_err(|source| ParseError::FileRead {
-        path: path.to_path_buf(),
-        source,
-    })?;
-    for (line_number, line) in BufReader::new(file).lines().enumerate() {
-        let line = line.map_err(|source| ParseError::FileRead {
-            path: path.to_path_buf(),
-            source,
-        })?;
-        if let Some(date) = line.trim().strip_prefix("date ") {
-            return Ok(parse_asc_date(date));
-        }
-        if line_number > 100 {
-            break;
-        }
-    }
-    Ok(None)
-}
-
 fn parse_trace_record(line: &str) -> Result<TraceRecord, ()> {
     if let Ok(frame) = AscReader::parse_frame_line(line) {
         return Ok(TraceRecord::Can(frame));
@@ -463,6 +443,7 @@ struct RecordCursor {
     lines: LineReader,
     in_data: bool,
     line_number: usize,
+    start_time: Option<String>,
     next_record_seq: u64,
     can_record_seq: u64,
     pending: Option<(u64, TraceRecord)>,
@@ -475,6 +456,7 @@ impl RecordCursor {
             lines: LineReader::open(path)?,
             in_data: false,
             line_number: 0,
+            start_time: None,
             next_record_seq: 0,
             can_record_seq: 0,
             pending: None,
@@ -521,10 +503,13 @@ impl RecordCursor {
                 continue;
             }
             if !self.in_data {
-                if trimmed.starts_with("date ")
-                    || trimmed.starts_with("base ")
-                    || trimmed.starts_with("no ")
-                {
+                if let Some(date) = trimmed.strip_prefix("date ") {
+                    if self.start_time.is_none() {
+                        self.start_time = parse_asc_date(date);
+                    }
+                    continue;
+                }
+                if trimmed.starts_with("base ") || trimmed.starts_with("no ") {
                     continue;
                 }
                 if is_trigger_block_marker(trimmed, "Begin") {
@@ -678,6 +663,7 @@ impl AscReader {
             }
         }
         progress(total_records).map_err(ParseError::IndexError)?;
+        let start_time = cursor.start_time;
 
         if total_records == 0 {
             timestamp_origin = 0.0;
@@ -695,7 +681,7 @@ impl AscReader {
                 BusType::Can
             },
             bus_count: max_bus,
-            start_time: read_asc_start_time(path)?,
+            start_time,
             total_frames: Some(total_records),
             duration: Some((max_timestamp - timestamp_origin).max(0.0)),
         };
@@ -2008,6 +1994,7 @@ End Triggerblock
         assert_eq!(meta.bus_count, 1);
         assert_eq!(meta.total_frames, Some(3));
         assert!(meta.duration.is_some());
+        assert_eq!(meta.start_time.as_deref(), Some("2025-12-31T00:00:00"));
 
         let f1 = reader.next().unwrap().unwrap();
         assert!((f1.timestamp - 0.000000).abs() < 1e-9);
