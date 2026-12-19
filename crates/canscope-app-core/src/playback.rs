@@ -16,8 +16,6 @@ use crate::{
     ProjectConfig, SessionState, SourceChannelMapping, source::AscSource,
 };
 
-const MAX_BATCH: usize = 4096;
-
 #[derive(Clone, Debug, PartialEq)]
 pub struct DecodedSample {
     pub key: SeriesKey,
@@ -663,7 +661,7 @@ impl PlaybackDriver {
     pub fn tick(&mut self, now: Instant) -> Result<PlaybackTick, PlaybackDriverError> {
         let previous = self.session.playback.clone();
         let frames = if let Some(engine) = &mut self.session.engine {
-            engine.next_batch_timed(MAX_BATCH, now)?
+            engine.next_batch_timed(usize::MAX, now)?
         } else {
             Vec::new()
         };
