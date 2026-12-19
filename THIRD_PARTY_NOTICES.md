@@ -1,6 +1,6 @@
 # Third-Party Notices
 
-This notice covers the combined third-party Rust runtime dependencies for the CanScope desktop preview on `aarch64-apple-darwin`, `x86_64-pc-windows-msvc`, and `aarch64-pc-windows-msvc`. The first inventory lists the 209 macOS crates; the second lists 40 Windows-only crates across both Windows architectures, for 249 crates across these targets. `core_detect` and `windows_x86_64_msvc` are x64-specific; `windows_aarch64_msvc` is ARM64-specific. Versions and SPDX license expressions come from Cargo package metadata. First-party workspace crates are covered by the root `GPL-3.0-only` license and are excluded here.
+This notice covers the combined third-party Rust runtime dependencies for the CanScope desktop preview on `aarch64-apple-darwin`, `x86_64-pc-windows-msvc`, and `aarch64-pc-windows-msvc`. The first inventory lists the 207 macOS crates; the second lists 40 Windows-only crates across both Windows architectures, for 247 crates across these targets. `core_detect` and `windows_x86_64_msvc` are x64-specific; `windows_aarch64_msvc` is ARM64-specific. Versions and SPDX license expressions come from Cargo package metadata. First-party workspace crates are covered by the root `GPL-3.0-only` license and are excluded here.
 
 The application uses `egui-lucide` for Lucide icons (https://lucide.dev). The Rust dependency inventory and applicable license texts, including package-specific copyright notices, follow.
 
@@ -14,7 +14,7 @@ The three OFL files are included separately in the packaged application under `l
 
 ## Rust runtime dependency inventory
 
-The `aarch64-apple-darwin` runtime dependency graph contains 209 third-party crates.
+The `aarch64-apple-darwin` runtime dependency graph contains 207 third-party crates.
 
 | Crate | Version | SPDX license expression |
 |---|---:|---|
@@ -106,7 +106,6 @@ The `aarch64-apple-darwin` runtime dependency graph contains 209 third-party cra
 | `libc` | 0.2.190 | `MIT OR Apache-2.0` |
 | `libloading` | 0.8.9 | `ISC` |
 | `libm` | 0.2.16 | `MIT` |
-| `libsqlite3-sys` | 0.35.0 | `MIT` |
 | `linebender_resource_handle` | 0.1.1 | `Apache-2.0 OR MIT` |
 | `litrs` | 1.1.0 | `MIT OR Apache-2.0` |
 | `lock_api` | 0.4.14 | `MIT OR Apache-2.0` |
@@ -164,7 +163,6 @@ The `aarch64-apple-darwin` runtime dependency graph contains 209 third-party cra
 | `rfd` | 0.18.0 | `MIT` |
 | `rgb` | 0.8.53 | `MIT` |
 | `roxmltree` | 0.20.0 | `MIT OR Apache-2.0` |
-| `rusqlite` | 0.37.0 | `MIT` |
 | `rustc-hash` | 1.1.0 | `Apache-2.0 OR MIT` |
 | `rustc-hash` | 2.1.3 | `Apache-2.0 OR MIT` |
 | `ryu` | 1.0.23 | `Apache-2.0 OR BSL-1.0` |
@@ -4557,38 +4555,7 @@ Permission to use, copy, modify, and/or distribute this software for any purpose
 THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 ```
 
-### MIT License (`MIT`) — attribution 1 of 24
-
-Used by:
-
-- `libsqlite3-sys 0.35.0`
-- `rusqlite 0.37.0`
-
-License text:
-
-```text
-Copyright (c) 2014 The rusqlite developers
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in
-all copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
-THE SOFTWARE.
-```
-
-### MIT License (`MIT`) — attribution 2 of 24
+### MIT License (`MIT`) — attribution 1 of 23
 
 Used by:
 
@@ -4618,7 +4585,7 @@ FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
 IN THE SOFTWARE.
 ```
 
-### MIT License (`MIT`) — attribution 3 of 24
+### MIT License (`MIT`) — attribution 2 of 23
 
 Used by:
 
@@ -4648,7 +4615,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
 
-### MIT License (`MIT`) — attribution 4 of 24
+### MIT License (`MIT`) — attribution 3 of 23
 
 Used by:
 
@@ -4678,7 +4645,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### MIT License (`MIT`) — attribution 5 of 24
+### MIT License (`MIT`) — attribution 4 of 23
 
 Used by:
 
@@ -4718,7 +4685,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### MIT License (`MIT`) — attribution 6 of 24
+### MIT License (`MIT`) — attribution 5 of 23
 
 Used by:
 
@@ -4748,7 +4715,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
 
-### MIT License (`MIT`) — attribution 7 of 24
+### MIT License (`MIT`) — attribution 6 of 23
 
 Used by:
 
@@ -4778,7 +4745,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
 
-### MIT License (`MIT`) — attribution 8 of 24
+### MIT License (`MIT`) — attribution 7 of 23
 
 Used by:
 
@@ -4796,7 +4763,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED “AS IS”, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-### MIT License (`MIT`) — attribution 9 of 24
+### MIT License (`MIT`) — attribution 8 of 23
 
 Used by:
 
@@ -4828,7 +4795,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### MIT License (`MIT`) — attribution 10 of 24
+### MIT License (`MIT`) — attribution 9 of 23
 
 Used by:
 
@@ -4860,7 +4827,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### MIT License (`MIT`) — attribution 11 of 24
+### MIT License (`MIT`) — attribution 10 of 23
 
 Used by:
 
@@ -4892,7 +4859,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### MIT License (`MIT`) — attribution 12 of 24
+### MIT License (`MIT`) — attribution 11 of 23
 
 Used by:
 
@@ -4924,7 +4891,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### MIT License (`MIT`) — attribution 13 of 24
+### MIT License (`MIT`) — attribution 12 of 23
 
 Used by:
 
@@ -4956,7 +4923,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### MIT License (`MIT`) — attribution 14 of 24
+### MIT License (`MIT`) — attribution 13 of 23
 
 Used by:
 
@@ -4996,7 +4963,7 @@ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTI
 USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-### MIT License (`MIT`) — attribution 15 of 24
+### MIT License (`MIT`) — attribution 14 of 23
 
 Used by:
 
@@ -5028,7 +4995,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### MIT License (`MIT`) — attribution 16 of 24
+### MIT License (`MIT`) — attribution 15 of 23
 
 Used by:
 
@@ -5060,7 +5027,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### MIT License (`MIT`) — attribution 17 of 24
+### MIT License (`MIT`) — attribution 16 of 23
 
 Used by:
 
@@ -5094,7 +5061,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### MIT License (`MIT`) — attribution 18 of 24
+### MIT License (`MIT`) — attribution 17 of 23
 
 Used by:
 
@@ -5126,7 +5093,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### MIT License (`MIT`) — attribution 19 of 24
+### MIT License (`MIT`) — attribution 18 of 23
 
 Used by:
 
@@ -5161,7 +5128,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
 
-### MIT License (`MIT`) — attribution 20 of 24
+### MIT License (`MIT`) — attribution 19 of 23
 
 Used by:
 
@@ -5193,7 +5160,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### MIT License (`MIT`) — attribution 21 of 24
+### MIT License (`MIT`) — attribution 20 of 23
 
 Used by:
 
@@ -5225,7 +5192,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### MIT License (`MIT`) — attribution 22 of 24
+### MIT License (`MIT`) — attribution 21 of 23
 
 Used by:
 
@@ -5257,7 +5224,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### MIT License (`MIT`) — attribution 23 of 24
+### MIT License (`MIT`) — attribution 22 of 23
 
 Used by:
 
@@ -5290,7 +5257,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### MIT License (`MIT`) — attribution 24 of 24
+### MIT License (`MIT`) — attribution 23 of 23
 
 Used by:
 
