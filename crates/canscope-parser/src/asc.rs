@@ -1196,16 +1196,47 @@ impl AscReader {
         time_end: f64,
         mut visit: impl FnMut(CanFrame) -> Result<(), String>,
     ) -> Result<(), ParseError> {
+        if !(time_start <= time_end) {
+            return Ok(());
+        }
         if self.timestamps_monotonic() {
-            return self.for_each_record(|_, record, _| {
-                if let TraceRecord::Can(frame) = record {
-                    if frame.timestamp >= time_start && frame.timestamp <= time_end {
-                        visit(frame.clone()).map_err(ParseError::IndexError)?;
+            match &self.source {
+                ReaderSource::Asc(source) => {
+                    let mut cursor = RecordCursor::open(&source.path)?;
+                    seek_file_cursor(
+                        &source.path,
+                        &source.sparse_index,
+                        source.timestamps_monotonic,
+                        &mut cursor,
+                        time_start,
+                        false,
+                        self.trace_record_count,
+                        self.can_frame_count,
+                    )?;
+                    while let Some((_, record)) = cursor.next_record(&source.path)? {
+                        if record.timestamp() > time_end {
+                            break;
+                        }
+                        if let TraceRecord::Can(frame) = record {
+                            visit(frame).map_err(ParseError::IndexError)?;
+                        }
                     }
                 }
-                Ok(true)
-            });
+                ReaderSource::Csv { records, .. } => {
+                    let start = records.partition_point(|record| record.timestamp() < time_start);
+                    for record in &records[start..] {
+                        if record.timestamp() > time_end {
+                            break;
+                        }
+                        if let TraceRecord::Can(frame) = record {
+                            visit(frame.clone()).map_err(ParseError::IndexError)?;
+                        }
+                    }
+                }
+            }
+            return Ok(());
         }
+
         let mut frames = Vec::new();
         self.for_each_record(|_, record, _| {
             if let TraceRecord::Can(frame) = record {
@@ -1215,9 +1246,7 @@ impl AscReader {
             }
             Ok(true)
         })?;
-        if !self.timestamps_monotonic() {
-            frames.sort_by(|left, right| left.timestamp.total_cmp(&right.timestamp));
-        }
+        frames.sort_by(|left, right| left.timestamp.total_cmp(&right.timestamp));
         for frame in frames {
             visit(frame).map_err(ParseError::IndexError)?;
         }
@@ -2294,6 +2323,35 @@ End Triggerblock
         reader.seek_record(0.777).unwrap();
         let record = reader.next_record().unwrap().unwrap();
         assert!((record.timestamp() - 0.777).abs() < 1e-9);
+    }
+
+    #[test]
+    fn for_each_frame_limits_monotonic_scan_to_requested_time_range() {
+        let mut asc = String::from("Begin Triggerblock\n");
+        for index in 0..1_200 {
+            asc.push_str(&format!("{:.6} 1 100 Rx d 1 00\n", index as f64 / 1_000.0));
+        }
+        asc.push_str("End Triggerblock\n");
+        let path = write_temp_asc("bounded_frame_range", &asc);
+        let reader = AscReader::open(&path).unwrap();
+        let mut timestamps = Vec::new();
+
+        reader
+            .for_each_frame(0.777, 0.780, |frame| {
+                timestamps.push(frame.timestamp);
+                Ok(())
+            })
+            .unwrap();
+
+        assert_eq!(timestamps, [0.777, 0.778, 0.779, 0.780]);
+        let mut invalid_range = Vec::new();
+        reader
+            .for_each_frame(f64::NAN, 1.0, |frame| {
+                invalid_range.push(frame.timestamp);
+                Ok(())
+            })
+            .unwrap();
+        assert!(invalid_range.is_empty());
     }
 
     #[test]
