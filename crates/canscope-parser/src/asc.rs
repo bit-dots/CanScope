@@ -593,20 +593,26 @@ pub struct AscReader {
 
 impl AscReader {
     pub fn open(path: impl AsRef<Path>) -> Result<Self, ParseError> {
-        let cache_dir = std::env::temp_dir().join("canscope-frame-index");
-        Self::open_with_cache(path, cache_dir)
+        Self::open_with_progress(path, |_| Ok(()))
     }
 
     pub fn open_with_cache(
         path: impl AsRef<Path>,
-        cache_dir: impl AsRef<Path>,
+        _cache_dir: impl AsRef<Path>,
     ) -> Result<Self, ParseError> {
-        Self::open_with_cache_and_progress(path, cache_dir, |_| Ok(()))
+        Self::open_with_progress(path, |_| Ok(()))
     }
 
     pub fn open_with_cache_and_progress(
         path: impl AsRef<Path>,
         _cache_dir: impl AsRef<Path>,
+        progress: impl FnMut(u64) -> Result<(), String>,
+    ) -> Result<Self, ParseError> {
+        Self::open_with_progress(path, progress)
+    }
+
+    fn open_with_progress(
+        path: impl AsRef<Path>,
         mut progress: impl FnMut(u64) -> Result<(), String>,
     ) -> Result<Self, ParseError> {
         let path = path.as_ref();
