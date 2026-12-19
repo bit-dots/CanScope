@@ -168,6 +168,23 @@ impl ChartDataStore {
         inner.evict();
     }
 
+    pub fn evict_oldest_fraction(&self, fraction: f64) -> u64 {
+        if !fraction.is_finite() || fraction <= 0.0 {
+            return 0;
+        }
+        let fraction = fraction.min(1.0);
+        let mut inner = self.inner.write();
+        let target_bytes = (inner.total_bytes() as f64 * fraction).ceil() as u64;
+        let mut evicted_bytes = 0u64;
+        while evicted_bytes < target_bytes {
+            let Some(chunk_bytes) = inner.evict_oldest_chunk() else {
+                break;
+            };
+            evicted_bytes = evicted_bytes.saturating_add(chunk_bytes);
+        }
+        evicted_bytes
+    }
+
     pub fn clear(&self) {
         let mut inner = self.inner.write();
         inner.series.clear();
@@ -576,42 +593,41 @@ fn chunk_lod_bytes(chunk: &Chunk) -> u64 {
 }
 
 impl StoreInner {
+    fn total_bytes(&self) -> u64 {
+        self.series
+            .values()
+            .map(|series| series.bytes_raw.saturating_add(series.bytes_lod))
+            .fold(0u64, u64::saturating_add)
+    }
+
+    fn evict_oldest_chunk(&mut self) -> Option<u64> {
+        let (_, key, chunk_index) = self
+            .series
+            .iter()
+            .filter_map(|(key, series)| {
+                series
+                    .chunks
+                    .iter()
+                    .enumerate()
+                    .find(|(_, chunk)| chunk.pin_count == 0)
+                    .map(|(index, chunk)| (chunk.base_ts, key.clone(), index))
+            })
+            .min_by(|left, right| left.0.total_cmp(&right.0))?;
+        let series = self.series.get_mut(&key)?;
+        let chunk = series.chunks.remove(chunk_index)?;
+        let freed_bytes = chunk_raw_bytes(&chunk).saturating_add(chunk_lod_bytes(&chunk));
+        series.total_samples = series.total_samples.saturating_sub(chunk.len as u64);
+        series.bytes_raw = series.bytes_raw.saturating_sub(chunk_raw_bytes(&chunk));
+        series.bytes_lod = series.bytes_lod.saturating_sub(chunk_lod_bytes(&chunk));
+        series.last_ts = series.chunks.back().and_then(Chunk::last_timestamp);
+        self.version = self.version.saturating_add(1);
+        Some(freed_bytes)
+    }
+
     fn evict(&mut self) {
-        loop {
-            let total = self
-                .series
-                .values()
-                .map(|series| series.bytes_raw.saturating_add(series.bytes_lod))
-                .fold(0u64, u64::saturating_add);
-            if total <= self.budget.total_limit_bytes {
+        while self.total_bytes() > self.budget.total_limit_bytes {
+            if self.evict_oldest_chunk().is_none() {
                 break;
-            }
-
-            let oldest = self
-                .series
-                .iter()
-                .filter_map(|(key, series)| {
-                    series
-                        .chunks
-                        .front()
-                        .filter(|chunk| chunk.pin_count == 0)
-                        .map(|chunk| (chunk.base_ts, key.clone()))
-                })
-                .min_by(|left, right| left.0.total_cmp(&right.0));
-
-            let Some((_, key)) = oldest else {
-                break;
-            };
-            if let Some(series) = self.series.get_mut(&key) {
-                if let Some(chunk) = series.chunks.pop_front() {
-                    series.total_samples = series.total_samples.saturating_sub(chunk.len as u64);
-                    series.bytes_raw = series.bytes_raw.saturating_sub(chunk_raw_bytes(&chunk));
-                    series.bytes_lod = series.bytes_lod.saturating_sub(chunk_lod_bytes(&chunk));
-                }
-                if series.chunks.is_empty() {
-                    series.last_ts = None;
-                }
-                self.version = self.version.saturating_add(1);
             }
         }
     }
@@ -1147,5 +1163,57 @@ mod tests {
         let info = store.session_info();
         assert!(info.raw_bytes < 256 * 1024);
         assert_eq!(info.total_samples, 2);
+    }
+
+    #[test]
+    fn evict_oldest_fraction_discards_earliest_curve_chunks() {
+        let store = ChartDataStore::new(MemoryBudget::with_limit(64 * 1024 * 1024));
+        let key = key("evict-oldest");
+        store.register(key.clone(), SeriesMeta::default()).unwrap();
+        let samples = (0..CHUNK_CAPACITY * 2)
+            .map(|index| (index as f64 / 100.0, index as f32))
+            .collect::<Vec<_>>();
+        store.append(&key, &samples).unwrap();
+        let before = store.session_info();
+
+        let evicted = store.evict_oldest_fraction(0.5);
+
+        let after = store.session_info();
+        assert!(evicted > 0);
+        assert_eq!(after.total_samples, CHUNK_CAPACITY as u64);
+        assert_eq!(
+            after.raw_bytes.saturating_add(after.lod_bytes),
+            before
+                .raw_bytes
+                .saturating_add(before.lod_bytes)
+                .saturating_sub(evicted)
+        );
+        assert!(store.value_at(&key, 0.0, Direction::Before).is_none());
+        assert!(store.value_at(&key, 200.0, Direction::Nearest).is_some());
+    }
+
+    #[test]
+    fn evict_oldest_fraction_respects_pinned_chunks() {
+        let store = ChartDataStore::new(MemoryBudget::with_limit(64 * 1024 * 1024));
+        let key = key("evict-pinned");
+        store.register(key.clone(), SeriesMeta::default()).unwrap();
+        let samples = (0..CHUNK_CAPACITY * 2)
+            .map(|index| (index as f64 / 100.0, index as f32))
+            .collect::<Vec<_>>();
+        store.append(&key, &samples).unwrap();
+        let token = store.pin_range(std::slice::from_ref(&key), 0.0, 100.0);
+
+        let evicted = store.evict_oldest_fraction(0.9);
+
+        assert!(evicted > 0);
+        assert_eq!(store.session_info().total_samples, CHUNK_CAPACITY as u64);
+        assert!(store.value_at(&key, 0.0, Direction::Nearest).is_some());
+        assert!(store.value_at(&key, 200.0, Direction::After).is_none());
+        store.append(&key, &[(200.0, 3.0)]).unwrap();
+        assert_eq!(
+            store.session_info().total_samples,
+            CHUNK_CAPACITY as u64 + 1
+        );
+        store.release_pin(token);
     }
 }
