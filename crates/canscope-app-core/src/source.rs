@@ -31,10 +31,6 @@ impl AscSource {
         &self.path
     }
 
-    pub fn query_index_path(&self) -> &Path {
-        self.reader.query_index_path()
-    }
-
     pub fn metadata(&self) -> &StreamMetadata {
         self.reader.metadata()
     }
