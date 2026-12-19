@@ -1689,7 +1689,7 @@ fn render_statusbar(
                 }
                 if total == 0 {
                     match &app_state.session.load {
-                        LoadState::Indexing { indexed_frames } => {
+                        LoadState::Indexing { indexed_frames, .. } => {
                             status.label(
                                 egui::RichText::new(format!("正在索引：{indexed_frames} 帧"))
                                     .font(cjk_font(11.0, 400))
