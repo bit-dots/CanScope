@@ -664,7 +664,6 @@ impl AscReader {
     ) -> Result<(StreamMetadata, f64, u64, u64, ReaderSource), ParseError> {
         let mut cursor = RecordCursor::open(path)?;
         let mut sparse_index = Vec::new();
-        let mut sorted_entries = Vec::new();
         let mut total_records = 0u64;
         let mut can_records = 0u64;
         let mut lin_records = 0u64;
@@ -676,14 +675,6 @@ impl AscReader {
 
         while let Some((offset, record)) = cursor.next_record(path)? {
             let timestamp = record.timestamp();
-            sorted_entries.push(SortedIndexEntry {
-                timestamp,
-                offset,
-                record_seq: total_records,
-                can_seq: can_records,
-                line_number: cursor.line_number,
-                is_can: matches!(record, TraceRecord::Can(_)),
-            });
             if total_records % SPARSE_INDEX_INTERVAL == 0 {
                 sparse_index.push(SparseEntry {
                     timestamp,
@@ -739,9 +730,25 @@ impl AscReader {
         }
 
         let sorted_index = if timestamps_monotonic {
-            sorted_entries.clear();
             None
         } else {
+            let mut sorted_entries = Vec::new();
+            let mut scan = RecordCursor::open(path)?;
+            let mut record_seq = 0u64;
+            let mut can_seq = 0u64;
+            while let Some((offset, record)) = scan.next_record(path)? {
+                let is_can = matches!(record, TraceRecord::Can(_));
+                sorted_entries.push(SortedIndexEntry {
+                    timestamp: record.timestamp(),
+                    offset,
+                    record_seq,
+                    can_seq,
+                    line_number: scan.line_number,
+                    is_can,
+                });
+                record_seq += 1;
+                can_seq += u64::from(is_can);
+            }
             sorted_entries.sort_by(|left, right| {
                 left.timestamp
                     .total_cmp(&right.timestamp)
@@ -2397,6 +2404,10 @@ End Triggerblock
         let mut reader = AscReader::open(&path).unwrap();
 
         assert_eq!(reader.trace_record_count(), 1_200);
+        assert!(matches!(
+            &reader.source,
+            ReaderSource::Asc(source) if source.sorted_index.is_none()
+        ));
         reader.seek_record(0.777).unwrap();
         let record = reader.next_record().unwrap().unwrap();
         assert!((record.timestamp() - 0.777).abs() < 1e-9);
