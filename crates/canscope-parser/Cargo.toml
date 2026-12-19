@@ -8,6 +8,5 @@ license = "GPL-3.0-only"
 [dependencies]
 canscope-core.workspace = true
 thiserror.workspace = true
-rusqlite = { version = "0.37", features = ["bundled"] }
 csv = "1.4"
 memchr = "2"
