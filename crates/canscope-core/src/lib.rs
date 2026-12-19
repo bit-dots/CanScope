@@ -273,6 +273,11 @@ pub trait CanFrameStream: Send + Sync {
     /// 文件源支持任意跳转；实时源应返回 `SeekError::NotSupported`。
     fn seek(&mut self, timestamp: f64) -> Result<(), SeekError>;
 
+    /// Reset the stream to the beginning without interpreting a timestamp.
+    fn rewind(&mut self) -> Result<(), SeekError> {
+        self.seek(0.0)
+    }
+
     /// 返回数据源的元数据。
     fn metadata(&self) -> &StreamMetadata;
 
