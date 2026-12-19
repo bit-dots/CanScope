@@ -83,6 +83,37 @@ fn record_flags(record: &TraceRecord) -> u8 {
     }
 }
 
+fn hex_nibble(byte: u8) -> Option<u8> {
+    match byte.to_ascii_uppercase() {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'A'..=b'F' => Some(byte.to_ascii_uppercase() - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn payload_contains_hex(payload: &[u8], needle: &str) -> bool {
+    let needle = needle.as_bytes();
+    if needle.is_empty() {
+        return true;
+    }
+    if needle.len() > payload.len() * 2 || needle.iter().any(|byte| hex_nibble(*byte).is_none()) {
+        return false;
+    }
+
+    (0..=payload.len() * 2 - needle.len()).any(|start| {
+        needle.iter().enumerate().all(|(index, byte)| {
+            let nibble_index = start + index;
+            let payload_byte = payload[nibble_index / 2];
+            let payload_nibble = if nibble_index % 2 == 0 {
+                payload_byte >> 4
+            } else {
+                payload_byte & 0x0F
+            };
+            hex_nibble(*byte) == Some(payload_nibble)
+        })
+    })
+}
+
 fn record_matches_query(record: &TraceRecord, query: &FrameQuery, trace: bool) -> bool {
     if !trace && !matches!(record, TraceRecord::Can(_)) {
         return false;
@@ -120,13 +151,7 @@ fn record_matches_query(record: &TraceRecord, query: &FrameQuery, trace: bool) -
         return false;
     }
     if let Some(needle) = query.data_hex_contains.as_deref() {
-        let payload = record.payload();
-        let mut hex = String::with_capacity(payload.len() * 2);
-        for byte in payload {
-            use std::fmt::Write as _;
-            let _ = write!(hex, "{byte:02X}");
-        }
-        if !hex.contains(&needle.to_ascii_uppercase()) {
+        if !payload_contains_hex(record.payload(), needle) {
             return false;
         }
     }
@@ -159,13 +184,7 @@ fn can_frame_matches_query(frame: &CanFrame, query: &FrameQuery) -> bool {
     }
 
     if let Some(needle) = query.data_hex_contains.as_deref() {
-        let payload = frame.payload();
-        let mut hex = String::with_capacity(payload.len() * 2);
-        for byte in payload {
-            use std::fmt::Write as _;
-            let _ = write!(hex, "{byte:02X}");
-        }
-        if !hex.contains(&needle.to_ascii_uppercase()) {
+        if !payload_contains_hex(frame.payload(), needle) {
             return false;
         }
     }
@@ -1847,8 +1866,20 @@ mod tests {
 
     use canscope_core::{CanFrameStream, FileFormat, TraceRecord, TraceRecordStream};
 
+    use super::payload_contains_hex;
     use crate::asc_fast::parse_can_frame_line as parse_fast_can_frame_line;
     use crate::{AscReader, FrameQuery, TraceRecordType};
+
+    #[test]
+    fn payload_hex_search_is_case_insensitive_and_supports_partial_nibbles() {
+        let payload = [0x01, 0xAB, 0xC0];
+        assert!(payload_contains_hex(&payload, "1aB"));
+        assert!(payload_contains_hex(&payload, "AbC"));
+        assert!(payload_contains_hex(&payload, ""));
+        assert!(!payload_contains_hex(&payload, "ABC1"));
+        assert!(!payload_contains_hex(&payload, "G"));
+        assert!(!payload_contains_hex(&[], "0"));
+    }
 
     #[test]
     fn fast_can_parser_matches_existing_parser() {
