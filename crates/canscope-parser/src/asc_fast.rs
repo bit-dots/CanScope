@@ -1,8 +1,6 @@
-use std::io::{self, BufRead};
 use std::str::FromStr;
 
 use canscope_core::CanFrame;
-use memchr::memchr;
 
 const fn make_hex_nibble_table() -> [u8; 256] {
     let mut table = [u8::MAX; 256];
@@ -224,86 +222,4 @@ fn parse_canfd(timestamp: f64, tokens: &mut Tokens<'_>) -> Result<CanFrame, ()> 
         dlc: byte_count as u8,
         data,
     })
-}
-
-#[derive(Debug)]
-pub(crate) enum LineScanError<E> {
-    Io(io::Error),
-    Visit(E),
-}
-
-pub(crate) fn for_each_line<R: BufRead, E>(
-    reader: &mut R,
-    mut visit: impl FnMut(&[u8]) -> Result<bool, E>,
-) -> Result<(), LineScanError<E>> {
-    let mut spill = Vec::new();
-    loop {
-        let (consumed, result) = {
-            let buffer = reader.fill_buf().map_err(LineScanError::Io)?;
-            if buffer.is_empty() {
-                if spill.is_empty() {
-                    return Ok(());
-                }
-                visit(trim_line_end(&spill)).map_err(LineScanError::Visit)?;
-                return Ok(());
-            }
-
-            if let Some(newline) = memchr(b'\n', buffer) {
-                if spill.is_empty() {
-                    (newline + 1, visit(trim_line_end(&buffer[..newline])))
-                } else {
-                    spill.extend_from_slice(&buffer[..newline]);
-                    let result = visit(trim_line_end(&spill));
-                    spill.clear();
-                    (newline + 1, result)
-                }
-            } else {
-                spill.extend_from_slice(buffer);
-                (buffer.len(), Ok(true))
-            }
-        };
-        reader.consume(consumed);
-        if !result.map_err(LineScanError::Visit)? {
-            return Ok(());
-        }
-    }
-}
-
-fn trim_line_end(line: &[u8]) -> &[u8] {
-    line.strip_suffix(b"\r").unwrap_or(line)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn scans_lines_with_reused_buffer_and_crlf_endings() {
-        let input = b"one\r\ntwo\nthree";
-        let mut reader = io::BufReader::with_capacity(3, &input[..]);
-        let mut lines = Vec::new();
-
-        for_each_line(&mut reader, |line| {
-            lines.push(line.to_vec());
-            Ok::<_, ()>(true)
-        })
-        .unwrap();
-
-        assert_eq!(lines, [b"one".to_vec(), b"two".to_vec(), b"three".to_vec()]);
-    }
-
-    #[test]
-    fn line_scanner_stops_when_requested() {
-        let input = b"one\ntwo\nthree\n";
-        let mut reader = io::BufReader::new(&input[..]);
-        let mut lines = Vec::new();
-
-        for_each_line(&mut reader, |line| {
-            lines.push(line.to_vec());
-            Ok::<_, ()>(line != b"two")
-        })
-        .unwrap();
-
-        assert_eq!(lines, [b"one".to_vec(), b"two".to_vec()]);
-    }
 }
