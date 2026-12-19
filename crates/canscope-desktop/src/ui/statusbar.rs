@@ -218,7 +218,7 @@ pub fn render(
                     ui.colored_label(
                         cache_color,
                         format!(
-                            "缓存 {} / {}",
+                            "内存占用 {} / {}",
                             format_memory(cache_usage_bytes),
                             format_memory(cache_limit_bytes)
                         ),
