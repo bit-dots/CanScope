@@ -1,5 +1,6 @@
 use egui::{CornerRadius, Response, Ui, WidgetText};
 use egui_lucide::{Lucide, LucideIcon};
+use canscope_app_core::LoadState;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[allow(dead_code)]
@@ -587,7 +588,11 @@ pub fn dialog(
     }
 }
 
-pub fn render_trace_loading_overlay(ctx: &egui::Context, visible: bool) {
+pub fn render_trace_loading_overlay(
+    ctx: &egui::Context,
+    visible: bool,
+    load: &LoadState,
+) {
     let palette = crate::theme::palette(ctx);
     let frame = egui::Frame::new()
         .fill(if visible {
@@ -616,18 +621,37 @@ pub fn render_trace_loading_overlay(ctx: &egui::Context, visible: bool) {
         if !visible {
             return;
         }
-        let size = egui::vec2(340.0, 112.0);
+        let size = egui::vec2(360.0, 136.0);
         ui.set_min_size(size);
         ui.set_max_size(size);
         ui.vertical_centered(|ui| {
-            ui.add_space(12.0);
+            ui.add_space(8.0);
             ui.label(
                 egui::RichText::new("正在加载…")
                     .font(crate::theme::cjk_font(14.0, 500))
                     .color(palette.text_primary),
             );
-            ui.add_space(22.0);
-            indeterminate_progress_bar(ui, 280.0);
+            if let LoadState::Indexing {
+                current_file,
+                current_index,
+                total_files,
+                ..
+            } = load
+            {
+                ui.add_space(8.0);
+                let file_label = if *total_files > 1 {
+                    format!("第 {current_index}/{total_files} 个文件：{current_file}")
+                } else {
+                    format!("当前文件：{current_file}")
+                };
+                ui.label(
+                    egui::RichText::new(file_label)
+                        .font(crate::theme::cjk_font(11.0, 400))
+                        .color(palette.text_secondary),
+                );
+            }
+            ui.add_space(14.0);
+            indeterminate_progress_bar(ui, 304.0);
             ui.add_space(8.0);
         });
     });
@@ -914,7 +938,7 @@ mod tests {
             .allow_missing_glyphs()
             .with_accessibility_check(false)
             .build_ui(|ui| {
-                render_trace_loading_overlay(&ui.ctx().clone(), false);
+                render_trace_loading_overlay(&ui.ctx().clone(), false, &LoadState::Idle);
                 if ui.button("Background action").clicked() {
                     clicked.set(true);
                 }
@@ -931,7 +955,18 @@ mod tests {
         let mut harness = Harness::builder()
             .allow_missing_glyphs()
             .with_accessibility_check(false)
-            .build_ui(|ui| render_trace_loading_overlay(&ui.ctx().clone(), true));
+            .build_ui(|ui| {
+                render_trace_loading_overlay(
+                    &ui.ctx().clone(),
+                    true,
+                    &LoadState::Indexing {
+                        indexed_frames: 12,
+                        current_file: "test.asc".into(),
+                        current_index: 2,
+                        total_files: 3,
+                    },
+                );
+            });
 
         let _ = harness.get_by_label("正在加载…");
         harness.run();
