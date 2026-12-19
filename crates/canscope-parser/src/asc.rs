@@ -153,8 +153,43 @@ fn record_matches_query(record: &TraceRecord, query: &FrameQuery, trace: bool) -
     true
 }
 
-fn can_frame_matches(frame: &CanFrame, query: &FrameQuery) -> bool {
-    record_matches_query(&TraceRecord::Can(frame.clone()), query, false)
+fn can_frame_matches_query(frame: &CanFrame, query: &FrameQuery) -> bool {
+    if query
+        .time_start
+        .is_some_and(|start| frame.timestamp < start)
+        || query.time_end.is_some_and(|end| frame.timestamp > end)
+        || query.can_id.is_some_and(|can_id| frame.can_id != can_id)
+        || query.dlc.is_some_and(|dlc| frame.dlc != dlc)
+        || query
+            .bus_ids
+            .as_ref()
+            .is_some_and(|bus_ids| !bus_ids.contains(&frame.bus_id))
+    {
+        return false;
+    }
+
+    let flags = u8::from(frame.is_extended)
+        | (u8::from(frame.is_remote) << 1)
+        | (u8::from(frame.is_fd) << 2)
+        | (u8::from(frame.is_tx) << 3)
+        | (u8::from(frame.is_brs) << 4)
+        | (u8::from(frame.is_error) << 5);
+    if query.flags_mask != 0 && flags & query.flags_mask != query.flags_value & query.flags_mask {
+        return false;
+    }
+
+    if let Some(needle) = query.data_hex_contains.as_deref() {
+        let payload = frame.payload();
+        let mut hex = String::with_capacity(payload.len() * 2);
+        for byte in payload {
+            use std::fmt::Write as _;
+            let _ = write!(hex, "{byte:02X}");
+        }
+        if !hex.contains(&needle.to_ascii_uppercase()) {
+            return false;
+        }
+    }
+    true
 }
 
 fn trace_record_matches(record: &TraceRecord, query: &FrameQuery) -> bool {
@@ -995,7 +1030,7 @@ impl AscReader {
                     matching.push((sequence, record.clone(), previous_timestamp));
                 }
             }
-            Ok(true)
+            Ok(!(monotonic && limit > 0 && total > end))
         })?;
         if !monotonic {
             matching.sort_by(|left, right| {
@@ -1075,7 +1110,7 @@ impl AscReader {
         let mut matching = Vec::new();
         self.for_each_record(|sequence, record, _| {
             if let TraceRecord::Can(frame) = record {
-                if can_frame_matches(frame, query) {
+                if can_frame_matches_query(frame, query) {
                     total += 1;
                     if monotonic {
                         if total > offset && total <= end {
@@ -1086,7 +1121,7 @@ impl AscReader {
                     }
                 }
             }
-            Ok(true)
+            Ok(!(monotonic && limit > 0 && total > end))
         })?;
         if !monotonic {
             matching.sort_by(|left, right| {
@@ -2289,6 +2324,27 @@ End Triggerblock
         );
         assert_eq!(records[1].1, Some(0.1));
         assert_eq!(records[2].1, None);
+    }
+
+    #[test]
+    fn monotonic_filtered_pages_stop_after_requested_page_but_count_scans_all() {
+        let mut asc = String::from("Begin Triggerblock\n");
+        for index in 0..1_200 {
+            asc.push_str(&format!("{:.6} 1 100 Rx d 1 00\n", index as f64 / 1_000.0));
+        }
+        asc.push_str("End Triggerblock\n");
+        let path = write_temp_asc("bounded_filtered_page", &asc);
+        let reader = AscReader::open(&path).unwrap();
+        let query = FrameQuery::default();
+
+        let (page_total, page) = reader.query_page_by_filter(0, 10, &query).unwrap();
+        assert_eq!(page_total, 11);
+        assert_eq!(page.len(), 10);
+        assert_eq!(reader.count_by_filter(&query).unwrap(), 1_200);
+
+        let (trace_page_total, trace_page) = reader.query_trace_page(0, 10, &query).unwrap();
+        assert_eq!(trace_page_total, 11);
+        assert_eq!(trace_page.len(), 10);
     }
 
     #[test]
