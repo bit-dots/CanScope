@@ -33,6 +33,8 @@ pub struct SessionRuntime {
     signals: Vec<ChartSignalRef>,
     pending_index: Option<PendingIndex>,
     queued_indices: VecDeque<(std::path::PathBuf, std::path::PathBuf)>,
+    index_loaded_files: u64,
+    index_total_files: u64,
     last_appended_timestamp: Option<f64>,
     chartdata_resume_floor: Option<f64>,
     frame_log: FrameLog,
@@ -302,6 +304,8 @@ impl Default for SessionRuntime {
             signals: Vec::new(),
             pending_index: None,
             queued_indices: VecDeque::new(),
+            index_loaded_files: 0,
+            index_total_files: 0,
             last_appended_timestamp: None,
             chartdata_resume_floor: None,
             frame_log: FrameLog::default(),
@@ -316,8 +320,35 @@ impl Default for SessionRuntime {
 }
 
 impl SessionRuntime {
+    fn index_file_name(path: &Path) -> String {
+        path.file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("未知文件")
+            .to_string()
+    }
+
+    fn refresh_index_load_state(&mut self, indexed_frames: u64) {
+        if let Some(pending) = &self.pending_index {
+            if self.index_total_files == 0 {
+                self.index_total_files =
+                    self.index_loaded_files + 1 + self.queued_indices.len() as u64;
+            }
+            self.driver.session.load =
+                canscope_app_core::LoadState::Indexing {
+                    indexed_frames,
+                    current_file: Self::index_file_name(&pending.path),
+                    current_index: self.index_loaded_files + 1,
+                    total_files: self.index_total_files,
+                };
+        }
+    }
+
     pub fn begin_add_asc(&mut self, path: impl AsRef<Path>, cache_dir: impl AsRef<Path>) {
         let path = path.as_ref().to_path_buf();
+        if self.pending_index.is_none() && self.queued_indices.is_empty() {
+            self.index_loaded_files = 0;
+            self.index_total_files = 0;
+        }
         if self.driver.focus_source_path(&path) {
             return;
         }
@@ -336,6 +367,9 @@ impl SessionRuntime {
         let cache_dir = cache_dir.as_ref().to_path_buf();
         if self.pending_index.is_some() {
             self.queued_indices.push_back((path, cache_dir));
+            self.index_total_files =
+                self.index_loaded_files + 1 + self.queued_indices.len() as u64;
+            self.refresh_index_load_state(0);
             return;
         }
         self.start_index_task(path, cache_dir);
@@ -347,6 +381,8 @@ impl SessionRuntime {
         cache_dir: impl AsRef<Path>,
     ) {
         let cache_dir = cache_dir.as_ref().to_path_buf();
+        self.index_loaded_files = 0;
+        self.index_total_files = 0;
         for path in paths {
             self.begin_add_asc(path, &cache_dir);
         }
@@ -521,7 +557,16 @@ impl SessionRuntime {
 
     fn start_index_task(&mut self, path: std::path::PathBuf, cache_dir: std::path::PathBuf) {
         let (receiver, worker) = start_asc_index_task(path.clone(), cache_dir);
-        self.driver.session.load = canscope_app_core::LoadState::Indexing { indexed_frames: 0 };
+        if self.index_total_files == 0 {
+            self.index_total_files = self.index_loaded_files + 1;
+        }
+        self.driver.session.load =
+            canscope_app_core::LoadState::Indexing {
+                indexed_frames: 0,
+                current_file: Self::index_file_name(&path),
+                current_index: self.index_loaded_files + 1,
+                total_files: self.index_total_files,
+            };
         self.pending_index = Some(PendingIndex {
             path,
             receiver,
@@ -548,12 +593,23 @@ impl SessionRuntime {
         loop {
             match pending.receiver.try_recv() {
                 Ok(IndexTaskMessage::Progress { indexed_frames }) => {
+                    let pending_path = pending.path.clone();
+                    if self.index_total_files == 0 {
+                        self.index_total_files =
+                            self.index_loaded_files + 1 + self.queued_indices.len() as u64;
+                    }
                     self.driver.session.load =
-                        canscope_app_core::LoadState::Indexing { indexed_frames };
+                        canscope_app_core::LoadState::Indexing {
+                            indexed_frames,
+                            current_file: Self::index_file_name(&pending_path),
+                            current_index: self.index_loaded_files + 1,
+                            total_files: self.index_total_files,
+                        };
                 }
                 Ok(IndexTaskMessage::Complete(result)) => {
                     let pending = self.pending_index.take().expect("pending task exists");
                     if pending.worker.join().is_err() {
+                        self.index_loaded_files = self.index_loaded_files.saturating_add(1);
                         self.driver.session.load = canscope_app_core::LoadState::Error {
                             message: "ASC index worker panicked".into(),
                         };
@@ -561,6 +617,7 @@ impl SessionRuntime {
                     }
                     match *result {
                         Ok(reader) => {
+                            self.index_loaded_files = self.index_loaded_files.saturating_add(1);
                             let result = self.driver.add_reader(reader, pending.path);
                             self.start_queued_index();
                             result?;
@@ -570,6 +627,7 @@ impl SessionRuntime {
                             return Ok(true);
                         }
                         Err(error) => {
+                            self.index_loaded_files = self.index_loaded_files.saturating_add(1);
                             self.driver.session.load = canscope_app_core::LoadState::Error {
                                 message: error.to_string(),
                             };
@@ -585,11 +643,13 @@ impl SessionRuntime {
                 Err(TryRecvError::Disconnected) => {
                     let pending = self.pending_index.take().expect("pending task exists");
                     if pending.worker.join().is_err() {
+                        self.index_loaded_files = self.index_loaded_files.saturating_add(1);
                         self.driver.session.load = canscope_app_core::LoadState::Error {
                             message: "ASC index worker panicked".into(),
                         };
                         return Err(SessionRuntimeError::IndexWorkerPanicked);
                     }
+                    self.index_loaded_files = self.index_loaded_files.saturating_add(1);
                     self.driver.session.load = canscope_app_core::LoadState::Error {
                         message: "ASC index worker disconnected before reporting a result".into(),
                     };
@@ -1284,6 +1344,14 @@ mod tests {
         runtime.begin_add_asc(&second_path, &cache_dir);
         runtime.begin_add_asc(&second_alias, &cache_dir);
         assert_eq!(runtime.queued_indices.len(), 1);
+        assert!(matches!(
+            runtime.snapshot().load,
+            LoadState::Indexing {
+                current_index: 1,
+                total_files: 2,
+                ..
+            }
+        ));
 
         let deadline = Instant::now() + Duration::from_secs(2);
         while runtime.driver.playlist_entries().len() < 2 {
