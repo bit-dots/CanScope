@@ -255,7 +255,6 @@ pub fn render(
             |list_area| {
                 list_area.set_min_size(Vec2::new(width, list_height));
                 if playlist_entries.is_empty() {
-                    render_empty_playlist(list_area);
                     return;
                 }
 
@@ -709,40 +708,6 @@ fn render_playlist_header(
     );
 }
 
-fn render_empty_playlist(ui: &mut Ui) {
-    let palette = crate::theme::palette(ui.ctx());
-    ui.centered_and_justified(|ui| {
-        ui.vertical_centered(|ui| {
-            ui.label(
-                egui::RichText::new("暂无回放文件")
-                    .font(crate::theme::sans_font(13.0, 400))
-                    .color(palette.text_muted),
-            );
-            ui.horizontal(|line| {
-                line.label(
-                    egui::RichText::new("点击工具栏")
-                        .font(crate::theme::sans_font(13.0, 400))
-                        .color(palette.text_muted),
-                );
-                line.add(crate::ui::components::icon_with_color(
-                    Lucide::FilePlusCorner,
-                    12.0,
-                    palette.text_muted,
-                ));
-                line.label(
-                    egui::RichText::new("添加 CAN 日志文件")
-                        .font(crate::theme::sans_font(13.0, 400))
-                        .color(palette.text_muted),
-                );
-            });
-            ui.label(
-                egui::RichText::new("支持 ASC / CSV 格式")
-                    .font(crate::theme::sans_font(13.0, 400))
-                    .color(palette.text_muted),
-            );
-        });
-    });
-}
 
 #[allow(clippy::too_many_arguments)]
 fn render_playlist_row(
@@ -1535,10 +1500,6 @@ mod tests {
             });
 
         for label in [
-            "暂无回放文件",
-            "点击工具栏",
-            "添加 CAN 日志文件",
-            "支持 ASC / CSV 格式",
             "0 个文件 · 已选 0 个",
         ] {
             harness.get_by_label(label);
