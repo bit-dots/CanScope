@@ -429,7 +429,7 @@ impl App for CanScopeApp {
             self.close_detached_frame_monitor(&root.ctx());
         }
         if self.screen == Screen::Workspace {
-            if self.system_memory_updated_at.elapsed() >= Duration::from_secs(5) {
+            if self.system_memory_updated_at.elapsed() >= Duration::from_secs(1) {
                 let (available, error) = sample_available_system_memory();
                 if let Some(error) = &error
                     && self.system_memory_error.as_ref() != Some(error)
@@ -439,8 +439,11 @@ impl App for CanScopeApp {
                 self.available_system_memory_bytes = available;
                 self.system_memory_error = error;
                 self.system_memory_updated_at = Instant::now();
+                if let Err(error) = self.session.poll_memory_pressure(Instant::now()) {
+                    tracing::error!(error = %error, "memory pressure polling failed");
+                }
             }
-            root.ctx().request_repaint_after(Duration::from_secs(5));
+            root.ctx().request_repaint_after(Duration::from_secs(1));
         }
         match self.session.poll_index_task() {
             Ok(true) => {
@@ -572,11 +575,7 @@ impl App for CanScopeApp {
                 self.available_dbc_network_messages = self.session.dbc_network_messages();
                 self.available_signals_revision = self.session.dbc_revision();
             }
-            let chart_cache = self.chart_client.session_info();
-            let cache_usage_bytes = chart_cache
-                .raw_bytes
-                .saturating_add(chart_cache.lod_bytes)
-                .saturating_add(self.session.frame_log().estimated_memory_bytes());
+            let cache_usage_bytes = self.session.cache_used_bytes();
             let source_loaded = !self.session.playlist_entries().is_empty();
             events.extend(ui::statusbar::render(
                 root,
