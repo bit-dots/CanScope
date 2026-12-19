@@ -1713,11 +1713,7 @@ fn render_statusbar(
                 status.with_layout(Layout::right_to_left(Align::Center), |status| {
                     status.spacing_mut().item_spacing.x = 12.0;
                     let (received, transmitted, errors) = display_log.monitor_counts();
-                    let chart_cache_bytes = session.store.read().session_info();
-                    let cache_bytes = display_log
-                        .estimated_memory_bytes()
-                        .saturating_add(chart_cache_bytes.raw_bytes)
-                        .saturating_add(chart_cache_bytes.lod_bytes);
+                    let cache_bytes = session.cache_used_bytes();
                     let cache_mb = cache_bytes as f64 / (1024.0 * 1024.0);
                     status
                         .label(
