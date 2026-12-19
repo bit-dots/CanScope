@@ -1111,6 +1111,11 @@ mod tests {
             Ok(())
         }
 
+        fn rewind(&mut self) -> Result<(), SeekError> {
+            self.cursor = 0;
+            Ok(())
+        }
+
         fn metadata(&self) -> &StreamMetadata {
             &self.metadata
         }
