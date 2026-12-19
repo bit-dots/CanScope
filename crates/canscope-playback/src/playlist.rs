@@ -1,11 +1,14 @@
-use std::collections::HashMap;
-use std::time::Instant;
+use std::collections::{HashMap, VecDeque};
+use std::time::{Duration, Instant};
 
 use canscope_core::TraceRecordStream;
 use canscope_dbc::Dbc;
 
 use crate::engine::{PlaybackEngine, PlaybackFrame, PlaybackState};
 use crate::error::PlaybackError;
+
+const TIMED_BATCH_BUDGET: Duration = Duration::from_millis(8);
+const TIMED_PREFETCH_BATCH_SIZE: usize = 128;
 
 /// 播放列表中的一个文件条目
 pub struct PlaylistEntry<S: TraceRecordStream> {
@@ -55,6 +58,8 @@ pub struct PlaylistEngine<S: TraceRecordStream> {
     global_time: Option<f64>,
     global_frame_count: u64,
     pending_frame: Option<PlaybackFrame>,
+    prefetched_frames: VecDeque<PlaybackFrame>,
+    source_exhausted: bool,
     playback_clock: Option<(Instant, f64)>,
     resume_from_stopped_seek: bool,
 }
@@ -74,6 +79,8 @@ impl<S: TraceRecordStream> PlaylistEngine<S> {
             global_time: None,
             global_frame_count: 0,
             pending_frame: None,
+            prefetched_frames: VecDeque::new(),
+            source_exhausted: false,
             playback_clock: None,
             resume_from_stopped_seek: false,
         }
@@ -81,6 +88,47 @@ impl<S: TraceRecordStream> PlaylistEngine<S> {
 
     pub fn state(&self) -> PlaybackState {
         self.state
+    }
+
+    fn clear_pending_frames(&mut self) {
+        self.pending_frame = None;
+        self.prefetched_frames.clear();
+        self.source_exhausted = false;
+    }
+
+    fn next_pending_frame(&self) -> Option<&PlaybackFrame> {
+        self.pending_frame
+            .as_ref()
+            .or_else(|| self.prefetched_frames.front())
+    }
+
+    fn take_pending_frame(&mut self) -> Option<PlaybackFrame> {
+        self.pending_frame
+            .take()
+            .or_else(|| self.prefetched_frames.pop_front())
+    }
+
+    fn rewind_pending_tail(&mut self) -> Result<(), PlaybackError> {
+        let current_source = self
+            .next_pending_frame()
+            .and_then(|frame| frame.source_index);
+        let sources: Vec<_> = self
+            .prefetched_frames
+            .iter()
+            .skip(usize::from(self.pending_frame.is_none()))
+            .rev()
+            .filter_map(|frame| frame.source_index)
+            .collect();
+        for index in sources {
+            if let Some(entry) = self.entries.get_mut(index) {
+                let _ = entry.engine.step_back()?;
+            }
+        }
+        if let Some(index) = current_source {
+            self.current_entry_index = index;
+        }
+        self.clear_pending_frames();
+        Ok(())
     }
 
     pub fn speed(&self) -> f64 {
@@ -129,7 +177,11 @@ impl<S: TraceRecordStream> PlaylistEngine<S> {
             entry.engine.set_dbcs(dbcs.clone());
         }
 
-        if let Some(frame) = self.pending_frame.as_mut() {
+        for frame in self
+            .pending_frame
+            .iter_mut()
+            .chain(self.prefetched_frames.iter_mut())
+        {
             if let Some(index) = frame.source_index {
                 if let Some(entry) = self.entries.get(index) {
                     if let Some(logical_bus_id) =
@@ -151,20 +203,21 @@ impl<S: TraceRecordStream> PlaylistEngine<S> {
         mapping.retain(|source_bus_id, logical_bus_id| source_bus_id != logical_bus_id);
         self.channel_mappings
             .insert(file_path.to_string(), mapping.clone());
-        let pending_index = self.pending_frame.as_ref().and_then(|frame| {
-            frame.source_index.filter(|&index| {
-                self.entries
-                    .get(index)
-                    .is_some_and(|entry| entry.file_path == file_path)
-            })
-        });
         for entry in &mut self.entries {
             if entry.file_path == file_path {
                 entry.engine.set_channel_mapping(mapping.clone());
             }
         }
-        if let Some(index) = pending_index {
-            if let Some(frame) = self.pending_frame.as_mut() {
+        for frame in self
+            .pending_frame
+            .iter_mut()
+            .chain(self.prefetched_frames.iter_mut())
+        {
+            if let Some(index) = frame.source_index.filter(|&index| {
+                self.entries
+                    .get(index)
+                    .is_some_and(|entry| entry.file_path == file_path)
+            }) {
                 if let Some(source_bus_id) = frame.source_bus_id {
                     let logical_bus_id = mapping
                         .get(&source_bus_id)
@@ -220,7 +273,7 @@ impl<S: TraceRecordStream> PlaylistEngine<S> {
         self.current_entry_index = 0;
         self.global_time = None;
         self.global_frame_count = 0;
-        self.pending_frame = None;
+        self.clear_pending_frames();
         self.playback_clock = None;
         self.resume_from_stopped_seek = false;
     }
@@ -369,6 +422,9 @@ impl<S: TraceRecordStream> PlaylistEngine<S> {
         if let Some(frame) = self.pending_frame.as_mut() {
             frame.set_timestamp(frame.timestamp + shift);
         }
+        for frame in &mut self.prefetched_frames {
+            frame.set_timestamp(frame.timestamp + shift);
+        }
     }
 
     fn advance_after_current_change(
@@ -376,7 +432,7 @@ impl<S: TraceRecordStream> PlaylistEngine<S> {
         start_index: usize,
         previous_state: PlaybackState,
     ) -> Result<(), PlaybackError> {
-        self.pending_frame = None;
+        self.clear_pending_frames();
         self.playback_clock = None;
         self.resume_from_stopped_seek = false;
 
@@ -515,7 +571,7 @@ impl<S: TraceRecordStream> PlaylistEngine<S> {
                     self.current_entry_index = self.advance_to_next_enabled(0);
                     self.global_time = None;
                     self.global_frame_count = 0;
-                    self.pending_frame = None;
+                    self.clear_pending_frames();
                     self.playback_clock = None;
                     if self
                         .entries
@@ -531,7 +587,7 @@ impl<S: TraceRecordStream> PlaylistEngine<S> {
                 self.state = PlaybackState::Playing;
                 let timestamp = self
                     .global_time
-                    .or_else(|| self.pending_frame.as_ref().map(|frame| frame.timestamp));
+                    .or_else(|| self.next_pending_frame().map(|frame| frame.timestamp));
                 self.playback_clock = timestamp.map(|timestamp| (Instant::now(), timestamp));
             }
             PlaybackState::Playing => {}
@@ -551,7 +607,7 @@ impl<S: TraceRecordStream> PlaylistEngine<S> {
         self.state = PlaybackState::Stopped;
         self.global_time = None;
         self.global_frame_count = 0;
-        self.pending_frame = None;
+        self.clear_pending_frames();
         self.playback_clock = None;
         self.resume_from_stopped_seek = false;
         self.reset_all_entries();
@@ -619,9 +675,23 @@ impl<S: TraceRecordStream> PlaylistEngine<S> {
             return Ok(Vec::new());
         }
 
-        let limit = max_count.min(1024);
-        let mut batch = Vec::with_capacity(limit);
-        let mut remaining = limit;
+        let mut batch = Vec::with_capacity(max_count.min(256));
+        while batch.len() < max_count {
+            let Some(frame) = self.take_pending_frame() else {
+                break;
+            };
+            self.global_time = Some(frame.timestamp);
+            self.global_frame_count += 1;
+            batch.push(frame);
+        }
+        if self.source_exhausted {
+            if self.next_pending_frame().is_none() {
+                self.state = PlaybackState::Stopped;
+                self.source_exhausted = false;
+            }
+            return Ok(batch);
+        }
+        let mut remaining = max_count - batch.len();
         let enabled_entry_count = self.entries.iter().filter(|entry| entry.enabled).count();
         let mut consecutive_empty_entries = 0;
 
@@ -707,12 +777,21 @@ impl<S: TraceRecordStream> PlaylistEngine<S> {
         max_count: usize,
         now: Instant,
     ) -> Result<Vec<PlaybackFrame>, PlaybackError> {
+        self.next_batch_timed_with_budget(max_count, now, TIMED_BATCH_BUDGET)
+    }
+
+    fn next_batch_timed_with_budget(
+        &mut self,
+        max_count: usize,
+        now: Instant,
+        time_budget: Duration,
+    ) -> Result<Vec<PlaybackFrame>, PlaybackError> {
         if self.state != PlaybackState::Playing || max_count == 0 {
             return Ok(Vec::new());
         }
 
         if self.playback_clock.is_none() {
-            if let Some(frame) = self.pending_frame.take() {
+            if let Some(frame) = self.take_pending_frame() {
                 self.playback_clock = Some((now, frame.timestamp));
                 self.global_time = Some(frame.timestamp);
                 self.global_frame_count += 1;
@@ -729,42 +808,60 @@ impl<S: TraceRecordStream> PlaylistEngine<S> {
         let (clock_started, media_started) = self.playback_clock.expect("clock was initialized");
         let elapsed = now.saturating_duration_since(clock_started).as_secs_f64();
         let mut playback_time = media_started + elapsed * self.speed;
-        let mut batch = Vec::with_capacity(max_count.min(1024));
+        let started = Instant::now();
+        let mut batch = Vec::with_capacity(max_count.min(TIMED_PREFETCH_BATCH_SIZE));
 
-        while batch.len() < max_count.min(1024) {
+        while batch.len() < max_count && started.elapsed() < time_budget {
             if self.pending_frame.is_none() {
-                let last_emitted_time = self.global_time;
-                let Some(frame) = self.next_batch(1)?.into_iter().next() else {
+                self.pending_frame = self.prefetched_frames.pop_front();
+            }
+            if self.pending_frame.is_none() {
+                if self.source_exhausted {
                     break;
-                };
-                self.pending_frame = Some(frame);
-                self.global_frame_count = self.global_frame_count.saturating_sub(1);
+                }
+                let last_emitted_time = self.global_time;
+                let frames = self.next_batch(TIMED_PREFETCH_BATCH_SIZE)?;
+                self.source_exhausted = self.state == PlaybackState::Stopped;
+                if frames.is_empty() {
+                    break;
+                }
+                self.global_frame_count =
+                    self.global_frame_count.saturating_sub(frames.len() as u64);
                 self.global_time = batch
                     .last()
                     .map(|frame: &PlaybackFrame| frame.timestamp)
                     .or(last_emitted_time);
+                let mut frames = frames.into_iter();
+                self.pending_frame = frames.next();
+                self.prefetched_frames.extend(frames);
             }
 
-            let frame = self
-                .pending_frame
-                .as_ref()
-                .expect("pending frame was loaded");
-            if self.global_time.is_some_and(|last| frame.timestamp < last) {
-                self.playback_clock = Some((now, frame.timestamp));
-                playback_time = frame.timestamp;
+            let frame_timestamp = self
+                .next_pending_frame()
+                .expect("pending frame was loaded")
+                .timestamp;
+            if self.global_time.is_some_and(|last| frame_timestamp < last) {
+                self.playback_clock = Some((now, frame_timestamp));
+                playback_time = frame_timestamp;
             }
-            if frame.timestamp > playback_time {
+            if frame_timestamp > playback_time {
                 break;
             }
 
-            let frame = self.pending_frame.take().expect("pending frame was loaded");
+            let frame = self.take_pending_frame().expect("pending frame was loaded");
             self.global_time = Some(frame.timestamp);
             self.global_frame_count += 1;
             batch.push(frame);
         }
 
-        if self.state == PlaybackState::Stopped {
-            self.playback_clock = None;
+        if self.source_exhausted {
+            if self.next_pending_frame().is_none() {
+                self.state = PlaybackState::Stopped;
+                self.playback_clock = None;
+                self.source_exhausted = false;
+            } else {
+                self.state = PlaybackState::Playing;
+            }
         }
 
         Ok(batch)
@@ -773,7 +870,7 @@ impl<S: TraceRecordStream> PlaylistEngine<S> {
     /// 在全局时间线上定位到指定时间戳
     pub fn seek_to(&mut self, global_timestamp: f64) -> Result<(), PlaybackError> {
         self.resume_from_stopped_seek = self.state == PlaybackState::Stopped;
-        self.pending_frame = None;
+        self.clear_pending_frames();
         self.playback_clock = None;
         self.global_time = Some(global_timestamp);
 
@@ -829,9 +926,13 @@ impl<S: TraceRecordStream> PlaylistEngine<S> {
     /// 前进一帧
     pub fn step_forward(&mut self) -> Result<Option<PlaybackFrame>, PlaybackError> {
         self.playback_clock = None;
-        if let Some(frame) = self.pending_frame.take() {
+        if let Some(frame) = self.take_pending_frame() {
             self.global_time = Some(frame.timestamp);
             self.global_frame_count += 1;
+            if self.source_exhausted && self.next_pending_frame().is_none() {
+                self.state = PlaybackState::Stopped;
+                self.source_exhausted = false;
+            }
             return Ok(Some(frame));
         }
         if self.entries.is_empty() {
@@ -868,7 +969,7 @@ impl<S: TraceRecordStream> PlaylistEngine<S> {
     /// 后退一帧
     pub fn step_back(&mut self) -> Result<Option<PlaybackFrame>, PlaybackError> {
         self.playback_clock = None;
-        self.pending_frame = None;
+        self.rewind_pending_tail()?;
         if self.entries.is_empty() {
             return Ok(None);
         }
@@ -1056,6 +1157,30 @@ mod tests {
         }
     }
 
+    fn timed_engine_with_frames(count: usize) -> PlaylistEngine<MockStream> {
+        let frames: Vec<_> = (0..count)
+            .map(|index| make_frame(index as f64 / 4_000.0, index as u32))
+            .collect();
+        let mut engine = PlaylistEngine::new();
+        engine.add_entry(PlaylistEntry {
+            engine: PlaybackEngine::new(MockStream::new(
+                frames,
+                "2026-01-01T10:00:00",
+                Some(count as f64 / 4_000.0),
+            )),
+            file_name: "dense.asc".into(),
+            file_path: "dense.asc".into(),
+            enabled: true,
+            global_start_offset: 0.0,
+            global_end_offset: None,
+            play_start_offset: 0.0,
+            play_end_offset: None,
+        });
+        engine.set_speed(32.0);
+        engine.play().unwrap();
+        engine
+    }
+
     fn make_entry(
         file_name: &str,
         start_time: &str,
@@ -1210,6 +1335,98 @@ mod tests {
                 .collect::<Vec<_>>(),
             [0x103]
         );
+    }
+
+    #[test]
+    fn dense_timed_playback_emits_more_than_1024_due_frames_in_one_tick() {
+        let mut engine = timed_engine_with_frames(3_000);
+        let start = Instant::now();
+
+        assert_eq!(
+            engine
+                .next_batch_timed_with_budget(usize::MAX, start, Duration::from_secs(1))
+                .unwrap()
+                .len(),
+            1
+        );
+        let batch = engine
+            .next_batch_timed_with_budget(
+                usize::MAX,
+                start + Duration::from_millis(100),
+                Duration::from_secs(1),
+            )
+            .unwrap();
+
+        assert_eq!(batch.len(), 2_999);
+        assert!(batch.len() > 1_024);
+        assert_eq!(batch[0].can_frame().unwrap().can_id, 1);
+        assert_eq!(batch.last().unwrap().can_frame().unwrap().can_id, 2_999);
+    }
+
+    #[test]
+    fn dense_timed_playback_preserves_prefetched_frames_across_ticks() {
+        let mut engine = timed_engine_with_frames(3_000);
+        let start = Instant::now();
+        let mut frames = engine
+            .next_batch_timed_with_budget(1, start, Duration::from_secs(1))
+            .unwrap();
+        assert!(
+            engine
+                .next_batch_timed_with_budget(700, start, Duration::ZERO)
+                .unwrap()
+                .is_empty()
+        );
+
+        while frames.len() < 3_000 {
+            let batch = engine
+                .next_batch_timed_with_budget(
+                    700,
+                    start + Duration::from_millis(100),
+                    Duration::from_secs(1),
+                )
+                .unwrap();
+            assert!(!batch.is_empty());
+            frames.extend(batch);
+        }
+
+        assert_eq!(frames.len(), 3_000);
+        assert!(
+            frames
+                .iter()
+                .enumerate()
+                .all(|(index, frame)| frame.can_frame().unwrap().can_id == index as u32)
+        );
+    }
+
+    #[test]
+    fn step_back_rewinds_unemitted_prefetched_frames() {
+        let mut engine = timed_engine_with_frames(1_000);
+        engine.set_speed(1.0);
+        let start = Instant::now();
+
+        assert_eq!(
+            engine
+                .next_batch_timed_with_budget(1, start, Duration::from_secs(1))
+                .unwrap()[0]
+                .can_frame()
+                .unwrap()
+                .can_id,
+            0
+        );
+        let emitted = engine
+            .next_batch_timed_with_budget(
+                usize::MAX,
+                start + Duration::from_millis(2),
+                Duration::from_secs(1),
+            )
+            .unwrap();
+        assert_eq!(emitted.last().unwrap().can_frame().unwrap().can_id, 8);
+        assert!(engine.next_pending_frame().is_some());
+
+        let stepped_back = engine.step_back().unwrap().unwrap();
+        assert_eq!(stepped_back.can_frame().unwrap().can_id, 8);
+        assert!(engine.prefetched_frames.is_empty());
+        assert!(engine.pending_frame.is_none());
     }
 
     #[test]
