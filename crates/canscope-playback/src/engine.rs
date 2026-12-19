@@ -213,6 +213,18 @@ impl<S: TraceRecordStream> PlaybackEngine<S> {
         Ok(())
     }
 
+    pub fn rewind(&mut self) -> Result<(), PlaybackError> {
+        self.stream.rewind().map_err(|e| match e {
+            SeekError::NotSupported => PlaybackError::SeekError(e.to_string()),
+            SeekError::OutOfRange { .. } => PlaybackError::SeekError(e.to_string()),
+            SeekError::IoError(_) => PlaybackError::SeekError(e.to_string()),
+        })?;
+        self.recent_timestamps.clear();
+        self.frame_count = 0;
+        self.current_time = None;
+        Ok(())
+    }
+
     pub fn step_back(&mut self) -> Result<Option<PlaybackFrame>, PlaybackError> {
         let _discarded = self.recent_timestamps.pop_back();
 
