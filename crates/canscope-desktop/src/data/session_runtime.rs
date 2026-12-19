@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::thread::JoinHandle;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use canscope_app_core::{
     CacheSettings, ChannelBinding, ChartSignalRef, DbcConflictPolicy, DbcResource, FrameRow,
@@ -22,6 +22,10 @@ use thiserror::Error;
 const FRAME_LOG_LIMIT: usize = 200_000;
 const FRAME_LOG_CHUNK_CAPACITY: usize = 400;
 const FRAME_LOG_BYTES_PER_ROW_ESTIMATE: u64 = 256;
+const MEMORY_PRESSURE_SAMPLE_INTERVAL: Duration = Duration::from_secs(1);
+const SYSTEM_MEMORY_PRESSURE_LOW_WATERMARK: u64 = 1024 * 1024 * 1024;
+const SYSTEM_MEMORY_PRESSURE_RECOVERY: u64 = 1_200 * 1024 * 1024;
+const CACHE_EVICTION_FRACTION: f64 = 0.2;
 
 fn trace_record_is_error(record: &canscope_core::TraceRecord) -> bool {
     matches!(record, canscope_core::TraceRecord::Can(frame) if frame.is_error)
@@ -44,6 +48,9 @@ pub struct SessionRuntime {
     project_seek_after_index: Option<f64>,
     cache_full_policy: CacheFullPolicy,
     cache_limit_bytes: u64,
+    memory_limit_mb: Option<u32>,
+    memory_pressure_active: bool,
+    last_memory_pressure_sample: Option<Instant>,
 }
 
 #[derive(Clone)]
@@ -125,15 +132,12 @@ impl FrameLog {
         self.next_sequence
     }
 
+    #[cfg(test)]
     fn set_limit(&mut self, limit: usize) {
         self.limit = limit.clamp(1, FRAME_LOG_LIMIT);
         while self.len > self.limit {
             self.evict_oldest();
         }
-    }
-
-    fn is_full(&self) -> bool {
-        self.len >= self.limit
     }
 
     pub fn row(&self, sequence: u64) -> Option<&FrameRow> {
@@ -241,6 +245,12 @@ impl FrameLog {
         }
     }
 
+    fn evict_oldest_count(&mut self, count: usize) {
+        for _ in 0..count.min(self.len) {
+            self.evict_oldest();
+        }
+    }
+
     fn update_monitor_counts(&mut self, is_tx: bool, is_error: bool, add: bool) {
         let update = |count: &mut u64| {
             if add {
@@ -292,6 +302,11 @@ pub enum SessionRuntimeError {
     ProjectLoadWhilePlaying,
     #[error("project DBC was not parsed in the background: {0}")]
     ProjectDbcNotParsed(PathBuf),
+    #[error("failed to sample {metric} for memory pressure: {message}")]
+    MemoryPressure {
+        metric: &'static str,
+        message: String,
+    },
 }
 
 impl Default for SessionRuntime {
@@ -315,6 +330,9 @@ impl Default for SessionRuntime {
             project_seek_after_index: None,
             cache_full_policy: CacheFullPolicy::default(),
             cache_limit_bytes: 512 * 1024 * 1024,
+            memory_limit_mb: None,
+            memory_pressure_active: false,
+            last_memory_pressure_sample: None,
         }
     }
 }
@@ -860,23 +878,106 @@ impl SessionRuntime {
         self.cache_limit_bytes
     }
 
+    pub fn cache_used_bytes(&self) -> u64 {
+        let info = self.store.read().session_info();
+        info.raw_bytes
+            .saturating_add(info.lod_bytes)
+            .saturating_add(self.frame_log.estimated_memory_bytes())
+    }
+
+    pub fn poll_memory_pressure(&mut self, now: Instant) -> Result<(), SessionRuntimeError> {
+        let Some(memory_pressure) = self.memory_pressure(now)? else {
+            return Ok(());
+        };
+        if memory_pressure {
+            self.apply_memory_pressure_policy()?;
+        }
+        Ok(())
+    }
+
     pub fn clear_frame_log(&mut self) {
         self.frame_log.clear();
     }
 
     pub fn configure_cache(&mut self, settings: &CacheSettings) {
-        let total_limit = settings.memory_limit_mb.map_or_else(
+        let budget = settings.memory_limit_mb.map_or_else(
             || MemoryBudget::default_budget().total_limit_bytes,
             |limit| u64::from(limit.max(16)).saturating_mul(1024 * 1024),
         );
-        let chartdata_limit = total_limit.saturating_mul(3) / 4;
-        let frame_log_limit = (total_limit.saturating_sub(chartdata_limit)
-            / FRAME_LOG_BYTES_PER_ROW_ESTIMATE)
-            .clamp(1, FRAME_LOG_LIMIT as u64) as usize;
-        self.store.read().set_budget(chartdata_limit.max(1));
-        self.frame_log.set_limit(frame_log_limit);
+        self.store.read().set_budget(budget);
         self.cache_full_policy = CacheFullPolicy::from_setting(&settings.full_policy);
-        self.cache_limit_bytes = total_limit;
+        self.cache_limit_bytes = budget;
+        self.memory_limit_mb = settings.memory_limit_mb;
+        self.memory_pressure_active = false;
+        self.last_memory_pressure_sample = None;
+    }
+
+    fn memory_pressure(&mut self, now: Instant) -> Result<Option<bool>, SessionRuntimeError> {
+        if self.last_memory_pressure_sample.is_some_and(|last| {
+            now.saturating_duration_since(last) < MEMORY_PRESSURE_SAMPLE_INTERVAL
+        }) {
+            return Ok(None);
+        }
+        self.last_memory_pressure_sample = Some(now);
+
+        if let Some(limit_mb) = self.memory_limit_mb {
+            let rss = canscope_chartdata::current_process_rss_bytes()
+                .map_err(|message| SessionRuntimeError::MemoryPressure {
+                    metric: "current process RSS",
+                    message,
+                })?
+                .ok_or_else(|| SessionRuntimeError::MemoryPressure {
+                    metric: "current process RSS",
+                    message: "measurement unavailable".into(),
+                })?;
+            let limit_bytes = u64::from(limit_mb).saturating_mul(1024 * 1024);
+            return Ok(Some(self.update_memory_pressure_state(
+                rss,
+                limit_bytes,
+                limit_bytes.saturating_mul(9) / 10,
+                false,
+            )));
+        }
+
+        let available = canscope_chartdata::available_system_memory_bytes()
+            .map_err(|message| SessionRuntimeError::MemoryPressure {
+                metric: "available system memory",
+                message,
+            })?
+            .ok_or_else(|| SessionRuntimeError::MemoryPressure {
+                metric: "available system memory",
+                message: "measurement unavailable".into(),
+            })?;
+        let budget = MemoryBudget::from_available_memory(available).total_limit_bytes;
+        self.store.read().set_budget(budget);
+        self.cache_limit_bytes = budget;
+        Ok(Some(self.update_memory_pressure_state(
+            available,
+            SYSTEM_MEMORY_PRESSURE_LOW_WATERMARK,
+            SYSTEM_MEMORY_PRESSURE_RECOVERY,
+            true,
+        )))
+    }
+
+    fn update_memory_pressure_state(
+        &mut self,
+        measured_bytes: u64,
+        trigger_bytes: u64,
+        recovery_bytes: u64,
+        low_value_means_pressure: bool,
+    ) -> bool {
+        self.memory_pressure_active = if self.memory_pressure_active {
+            if low_value_means_pressure {
+                measured_bytes <= recovery_bytes
+            } else {
+                measured_bytes >= recovery_bytes
+            }
+        } else if low_value_means_pressure {
+            measured_bytes < trigger_bytes
+        } else {
+            measured_bytes >= trigger_bytes
+        };
+        self.memory_pressure_active
     }
 
     pub fn decode_frame_signals(
@@ -1012,15 +1113,20 @@ impl SessionRuntime {
     }
 
     fn apply_cache_full_policy(&mut self) -> Result<(), SessionRuntimeError> {
-        let info = self.store.read().session_info();
-        let chartdata_full =
-            info.over_budget || info.raw_bytes.saturating_add(info.lod_bytes) >= info.budget_bytes;
-        if !self.frame_log.is_full() && !chartdata_full {
-            return Ok(());
-        }
+        self.poll_memory_pressure(Instant::now())
+    }
 
+    fn apply_memory_pressure_policy(&mut self) -> Result<(), SessionRuntimeError> {
         match self.cache_full_policy {
-            CacheFullPolicy::EvictOldest => {}
+            CacheFullPolicy::EvictOldest => {
+                self.store
+                    .read()
+                    .evict_oldest_fraction(CACHE_EVICTION_FRACTION);
+                let trace_count = ((self.frame_log.len as f64 * CACHE_EVICTION_FRACTION).ceil()
+                    as usize)
+                    .max(usize::from(self.frame_log.len > 0));
+                self.frame_log.evict_oldest_count(trace_count);
+            }
             CacheFullPolicy::ClearAll => {
                 self.store.read().clear();
                 self.register_selected_signals()?;
@@ -1308,14 +1414,96 @@ mod tests {
 
         assert_eq!(
             runtime.store.read().session_info().budget_bytes,
-            12 * 1024 * 1024
+            16 * 1024 * 1024
         );
         assert_eq!(runtime.cache_limit_bytes(), 16 * 1024 * 1024);
-        assert_eq!(runtime.frame_log.limit, 16_384);
+        assert_eq!(runtime.frame_log.limit, FRAME_LOG_LIMIT);
+        assert_eq!(runtime.memory_limit_mb, Some(16));
         assert!(matches!(
             runtime.cache_full_policy,
             CacheFullPolicy::StopMeasurement
         ));
+    }
+
+    #[test]
+    fn cache_usage_combines_frame_log_with_curve_bytes_for_full_policy() {
+        let mut runtime = SessionRuntime::default();
+        runtime.cache_limit_bytes = FRAME_LOG_BYTES_PER_ROW_ESTIMATE;
+        runtime.cache_full_policy = CacheFullPolicy::ClearAll;
+        runtime.frame_log.append_test_row(frame_log_row(0.0));
+
+        assert_eq!(runtime.cache_used_bytes(), FRAME_LOG_BYTES_PER_ROW_ESTIMATE);
+        runtime.apply_memory_pressure_policy().unwrap();
+        assert_eq!(runtime.frame_log.len(), 0);
+    }
+
+    #[test]
+    fn manual_memory_pressure_uses_rss_threshold_and_hysteresis() {
+        let mut runtime = SessionRuntime::default();
+        let limit = 100 * 1024 * 1024;
+        let recovery = limit * 9 / 10;
+
+        assert!(!runtime.update_memory_pressure_state(99 * 1024 * 1024, limit, recovery, false));
+        assert!(runtime.update_memory_pressure_state(limit, limit, recovery, false));
+        assert!(runtime.update_memory_pressure_state(recovery, limit, recovery, false));
+        assert!(!runtime.update_memory_pressure_state(recovery - 1, limit, recovery, false));
+    }
+
+    #[test]
+    fn automatic_memory_pressure_uses_system_low_watermark_hysteresis() {
+        let mut runtime = SessionRuntime::default();
+
+        assert!(!runtime.update_memory_pressure_state(
+            SYSTEM_MEMORY_PRESSURE_LOW_WATERMARK,
+            SYSTEM_MEMORY_PRESSURE_LOW_WATERMARK,
+            SYSTEM_MEMORY_PRESSURE_RECOVERY,
+            true
+        ));
+        assert!(runtime.update_memory_pressure_state(
+            SYSTEM_MEMORY_PRESSURE_LOW_WATERMARK - 1,
+            SYSTEM_MEMORY_PRESSURE_LOW_WATERMARK,
+            SYSTEM_MEMORY_PRESSURE_RECOVERY,
+            true
+        ));
+        assert!(runtime.update_memory_pressure_state(
+            SYSTEM_MEMORY_PRESSURE_RECOVERY,
+            SYSTEM_MEMORY_PRESSURE_LOW_WATERMARK,
+            SYSTEM_MEMORY_PRESSURE_RECOVERY,
+            true
+        ));
+        assert!(!runtime.update_memory_pressure_state(
+            SYSTEM_MEMORY_PRESSURE_RECOVERY + 1,
+            SYSTEM_MEMORY_PRESSURE_LOW_WATERMARK,
+            SYSTEM_MEMORY_PRESSURE_RECOVERY,
+            true
+        ));
+    }
+
+    #[test]
+    fn memory_pressure_sampling_is_throttled() {
+        let mut runtime = SessionRuntime::default();
+        let sampled_at = Instant::now();
+        runtime.last_memory_pressure_sample = Some(sampled_at);
+
+        assert!(
+            runtime
+                .memory_pressure(sampled_at + Duration::from_millis(999))
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn frame_log_evicts_oldest_rows_in_batches() {
+        let mut log = FrameLog::default();
+        for index in 0..10 {
+            log.append_test_row(frame_log_row(index as f64));
+        }
+
+        log.evict_oldest_count(3);
+
+        assert_eq!(log.len(), 7);
+        assert_eq!(log.first_sequence(), 3);
     }
 
     #[test]
