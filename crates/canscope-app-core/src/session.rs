@@ -57,6 +57,9 @@ pub enum LoadState {
     Idle,
     Indexing {
         indexed_frames: u64,
+        current_file: String,
+        current_index: u64,
+        total_files: u64,
     },
     Ready,
     Error {
