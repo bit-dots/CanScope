@@ -1,6 +1,6 @@
 # ASC 流式加载改造设计（去掉 SQLite）
 
-> 状态：P0 已实现并验证；P1-P5 待评审后实施
+> 状态：P0-P2 已实现并通过工作区测试；P4 中的 SQLite 清理已完成。P3 高倍速批量上限和真实大文件性能实测仍待处理。
 > 目标文件：`crates/canscope-parser/src/asc.rs`（核心）、`crates/canscope-parser/src/asc_fast.rs`（P0 快速解析）、`crates/canscope-desktop/src/data/session_runtime.rs`（指标日志）、`crates/canscope-playback/src/engine.rs` + `playlist.rs`（批量上限修复）
 
 ## 1. 背景与目标
@@ -32,7 +32,7 @@
 
 1. **流式解析器**：持有 `BufReader<File>` 的游标，`next_record()` 从当前字节偏移现解析下一行，不物化任何帧。
 2. **稀疏索引** `Vec<(timestamp, byte_offset)>`：打开时单遍扫描建好，供 seek 二分定位。
-3. **单遍打开扫描**：打开时读一遍文件，只提取「时间戳 + 帧类型 + 通道号」算元数据并采样稀疏索引，**不解码数据字节**。
+3. **单遍打开扫描**：打开时读一遍文件，解析记录并采样稀疏索引、计算元数据；当前实现会解析帧数据，以便在打开阶段发现格式错误。
 
 这三者取代现在 `build_index`（解析 + 双表 INSERT + 4 个索引 + DELETE + commit）整套逻辑。
 
@@ -54,7 +54,7 @@ pub struct AscReader {
     total_records: u64,
     can_frame_count: u64,
     lin_frame_count: u64,
-    sparse_index: Vec<SparseEntry>,   // 2.44M/512 ≈ 4770 条 ≈ 76 KB
+    sparse_index: Vec<SparseEntry>,   // 2.44M/512 ≈ 4770 条，约 190 KB
     source_path: PathBuf,
     trace: StreamCursor,   // TraceRecordStream 用（播放走这里）
     can: StreamCursor,     // CanFrameStream 用（CAN-only）
@@ -68,17 +68,15 @@ pub struct AscReader {
 ```
 open(path):
   1. 读头部（ASC 的 date/base 行 → start_time；CSV 表头 → 列定位）
-  2. 顺序扫全文件，逐行只解析前几个字段：
-       timestamp、record_type(CAN/LIN)、bus_id/channel
+  2. 顺序扫全文件并解析记录：
        累计 min/max timestamp、max_bus、can/lin 计数
        每 N 帧 push 一条 (timestamp, 当前行字节偏移) 到 sparse_index
-       跳过 data 字节不解码
   3. 组装 StreamMetadata、timestamp_origin、counts
   4. 游标 seek 回文件头，就绪
 ```
 
-- 这一步不解码数据、不写盘、不建 B-tree。
-- 用旧解析器约 10–15s；用第 6 节重写后的解析器约 **1–2s**。
+- 这一步会解码并验证记录，不写盘、不建 B-tree；避免把格式错误延迟到播放阶段。
+- 打开耗时尚未用真实大文件实测，不据此宣称达到 1–2s 目标。
 - 进度回调 `progress(N)` 保留，`LoadState::Indexing` 进度条照常工作（文案可改为 "Scanning"）。
 
 ## 5. 各操作实现映射
@@ -87,10 +85,10 @@ open(path):
 |---|---|
 | `next_record()`（seq 顺序取一帧） | 从 `trace.reader` 当前 offset 解析下一行 → `TraceRecord`，按需解析 |
 | `next()`（CAN-only） | `can` 游标同上，解析后跳过 LIN 只返回 CAN |
-| `seek_record(t)` | 二分 `sparse_index` 找最后一个 `< t` 检查点 → `File::seek` → 向前完整解析 ≤ N 帧 → 首个 `>= t` 帧放进 `pending` |
+| `seek_record(t)` | 单调时间戳时二分 `sparse_index` 定位并向前解析；非单调时间戳时全文件扫描，按时间戳选择首条匹配记录 |
 | `seek(t)`（CAN-only） | 同上，再跳过 LIN 直到 CAN |
 | `step_back`（引擎层） | 引擎已 `seek_record(目标时间戳)` 再取一帧，走上面 seek，亚毫秒 |
-| `query_page_by_filter` / `count_by_filter` | 独立游标一次全扫 + `predicate`，边扫边计数、边收集 `offset..offset+limit`（现在 count+page 两次扫，可合并成一次） |
+| `query_page_by_filter` / `count_by_filter` | 独立游标全扫 + `predicate`；单调文件只保留目标页，非单调文件需暂存并排序匹配结果 |
 | `query_trace_page`（含 previous_timestamp） | 全扫时记住上一行时间戳（文件序），不需 SQL 的 `seq-1` 自关联 |
 | `for_each_frame(t0, t1)` | 二分定位 `t0` → 顺序解析到 `t1`，天然流式 |
 
@@ -104,7 +102,7 @@ open(path):
 - 字段用字节切片 + 手写 token 化，不用 `split_whitespace`；
 - 十六进制解码用 256 项 LUT，替代逐字节 `from_str_radix`；
 - data 数组复用临时缓冲；
-- 打开扫描只解析前几个字段、跳过 data。
+- 打开扫描当前仍解析完整记录，以保持打开阶段的格式校验行为。
 
 预期吞吐从 ~128k 帧/s 提到 **500k–2M 帧/s**，2.44M 帧完整解析落到 **1.2–5s**，打开扫描 **1–2s**。
 
@@ -112,25 +110,24 @@ open(path):
 
 - 采样间隔 N 决定 seek 后最大前向解析量；N=256~512 时 seek 后补解析几百帧 ≈ **亚毫秒**。
 - seek 二分用 `partition_point(|e| e.timestamp < t)` 定位检查点，边界（t 在首帧前）回退文件头。
-- **非单调时间戳回退**：车载单次记录基本单调，稀疏索引成立；若遇时间戳回跳文件，seek 语义变为「文件序第一个 `>= t` 的帧」，与 SQLite 的 `ORDER BY timestamp` 略有差别。作为已声明假设记录，遇真实反例再上「排序物化」兜底。
+- **非单调时间戳回退**：seek 会全文件扫描并选择时间戳最小且不小于目标的记录；查询会暂存匹配结果并排序，以保持原有时间戳/序号顺序。该路径内存随匹配结果增长。
 
 ## 8. 兼容性与删除
 
-**保留不动**：`CanFrameStream`/`TraceRecordStream` 两个 trait 签名、`AscSource` 及其 `metadata/timestamp_origin/next/seek/…`、`open_with_cache_and_progress_and_metrics` 调用签名（`tasks.rs`、`source.rs`、`app.rs` 不感知）。`PlaybackDriver`/`PlaylistEngine` 除第 11 节外不动。
+**保留不动**：`CanFrameStream`/`TraceRecordStream` 两个 trait 签名、`AscSource` 及其 `metadata/timestamp_origin/next/seek/…`、`open_with_cache_and_progress` 调用签名。`PlaybackDriver`/`PlaylistEngine` 不在本次修改范围内。
 
 **删除**（已确认无生产调用方）：
 - `rusqlite` 依赖（`bundled`，含 SQLite C 编译）与全部 SQL schema；
 - `open_query_index`、`query_index_path`（死代码）；
-- `AscCacheStatus`、`AscIndexMetrics` 中 SQLite 字段（`index_drop/clear/rebuild/commit/sqlite_insert`）→ 换成精简 `AscLoadMetrics { source_size, total_records, scan_ms, total_ms }`；
-- 热循环里每帧 `Instant::now()` 打点（已把吞吐腰斩：code.csv 53k → code3/4 29k 帧/s）。
+- SQLite 专属缓存状态、索引计时字段及对应日志；当前未引入替代的扫描耗时指标。
 
-**同步更新**：`session_runtime.rs` 指标日志字段、`LoadState::Indexing` 文案。
+进度回调和现有 `LoadState::Indexing` 行为保留。
 
 ## 9. 边界情况
 
 - **LIN / CAN FD / 错误帧**：沿用现有 `parse_frame_line/parse_lin_frame_line/parse_error_frame` 判定逻辑，只把「解析出的帧」从 INSERT 改为「直接返回给游标」，逻辑复用。
-- **CSV**：不重要（用户确认），ASC 优先。核心引擎是行式的，覆盖简单 CSV（逗号/分号、无引号换行）；复杂 CSV（带引号/多行字段）走一个「全量物化」兜底路径，不阻塞主方案。
-- **大文件内存**：223MB 文件不物化，仅稀疏索引 ~76KB；多文件文件夹不再构成内存问题。
+- **CSV**：当前为兼容现有格式，打开时将 CSV 记录全量物化；ASC 才使用稀疏索引和按需读取。
+- **大文件内存**：ASC 帧不全量物化；2.44M 帧的稀疏索引约 190 KB。非单调查询可能暂存匹配结果；CSV 当前全量物化以兼容既有读取能力。
 
 ## 10. 内存与多文件
 
@@ -167,11 +164,11 @@ open(path):
 | 阶段 | 内容 | 验证 |
 |---|---|---|
 | P0 | 独立快速行解析器（memchr + 零分配 + LUT） | 已完成：差分/扫描器测试通过；Release 合成行解析基准约 11.8M 行/s（旧解析约 4.49M 行/s） |
-| P1 | `AscReader` 换成「File + 稀疏索引 + 双游标」，实现 `TraceRecordStream`/`CanFrameStream`/metadata | 现有 playback 相关单测通过 + 新增 seek/步进/循环测试 |
-| P2 | 重写 query 方法为流式 `predicate` 扫描 | 现有过滤/分页/`previous_timestamp` 单测通过（SQLite 特化断言需改写，过滤语义必须一致） |
+| P1 | `AscReader` 换成「File + 稀疏索引 + 双游标」，实现 `TraceRecordStream`/`CanFrameStream`/metadata | 已实现；稀疏 seek、进度及独立流式查询测试通过 |
+| P2 | 重写 query 方法为流式 `predicate` 扫描 | 已实现；过滤/分页/`previous_timestamp` 及非单调时间戳测试通过 |
 | P3 | 批量上限修复（第 11 节） | 新增高倍速密集流量测试，1x 回归测试 |
-| P4 | 清理：删 rusqlite/schema/死代码/每帧打点，更新 metrics 日志 | 全量测试 + CDC_VHR.asc 实测加载耗时 |
-| P5（可选） | CSV 全量物化兜底、非单调时间戳兜底 | 按需 |
+| P4 | 清理：删 rusqlite/schema/死代码/每帧打点，更新 metrics 日志 | SQLite 依赖及索引代码已删除；工作区测试通过。真实大文件实测待执行 |
+| P5（可选） | CSV 全量物化兜底、非单调时间戳兜底 | CSV 兼容和非单调时间戳兜底已实现 |
 
 P0 基准仅重复解析一条经典 CAN 合成行，不包含 ASC 文件读取、SQLite 写入或 LIN/CAN FD 错误帧；错误帧仍回退到原解析器。因此该结果证明行解析快路径超过 500k 行/s，不代表整文件冷加载已达到目标。
 
@@ -180,7 +177,7 @@ P0 基准仅重复解析一条经典 CAN 合成行，不包含 ASC 文件读取�
 - **seek 语义在非单调文件上的差异**（第 7 节）：低概率，有兜底。
 - **复杂 CSV**（第 9 节）：不重要，ASC 优先。
 - **预算参数调优**（第 11 节）：需在真实机 + 真实 trace 上标定，避免 UI 卡顿或跑不满。
-- **回退**：改动集中在 `asc.rs` 一个文件 + 引擎少量改动，公开接口不变，随时可 `git` 回退；P1 前保留现有 SQLite 实现作对照基准。
+- **回退**：当前实现不保留 SQLite 双路径；如需回退，使用版本控制恢复此前实现。
 
 ## 14. 成功标准（验收）
 
