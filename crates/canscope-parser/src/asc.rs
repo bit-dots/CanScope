@@ -377,6 +377,16 @@ struct SparseEntry {
     line_number: usize,
 }
 
+#[derive(Clone, Copy)]
+struct SortedIndexEntry {
+    timestamp: f64,
+    offset: u64,
+    record_seq: u64,
+    can_seq: u64,
+    line_number: usize,
+    is_can: bool,
+}
+
 struct LineReader {
     path: PathBuf,
     reader: BufReader<File>,
@@ -504,6 +514,10 @@ impl RecordCursor {
         Ok(())
     }
 
+    fn rewind(&mut self, path: &Path) -> Result<(), ParseError> {
+        self.seek_to(path, 0, 0, 0, 0)
+    }
+
     fn next_record(&mut self, path: &Path) -> Result<Option<(u64, TraceRecord)>, ParseError> {
         if self.ended {
             return Ok(None);
@@ -565,6 +579,7 @@ impl RecordCursor {
 struct AscFileSource {
     path: PathBuf,
     sparse_index: Vec<SparseEntry>,
+    sorted_index: Option<Vec<SortedIndexEntry>>,
     timestamps_monotonic: bool,
     trace_cursor: RecordCursor,
     can_cursor: RecordCursor,
@@ -649,6 +664,7 @@ impl AscReader {
     ) -> Result<(StreamMetadata, f64, u64, u64, ReaderSource), ParseError> {
         let mut cursor = RecordCursor::open(path)?;
         let mut sparse_index = Vec::new();
+        let mut sorted_entries = Vec::new();
         let mut total_records = 0u64;
         let mut can_records = 0u64;
         let mut lin_records = 0u64;
@@ -660,6 +676,14 @@ impl AscReader {
 
         while let Some((offset, record)) = cursor.next_record(path)? {
             let timestamp = record.timestamp();
+            sorted_entries.push(SortedIndexEntry {
+                timestamp,
+                offset,
+                record_seq: total_records,
+                can_seq: can_records,
+                line_number: cursor.line_number,
+                is_can: matches!(record, TraceRecord::Can(_)),
+            });
             if total_records % SPARSE_INDEX_INTERVAL == 0 {
                 sparse_index.push(SparseEntry {
                     timestamp,
@@ -714,9 +738,22 @@ impl AscReader {
             metadata.duration = Some(0.0);
         }
 
+        let sorted_index = if timestamps_monotonic {
+            sorted_entries.clear();
+            None
+        } else {
+            sorted_entries.sort_by(|left, right| {
+                left.timestamp
+                    .total_cmp(&right.timestamp)
+                    .then_with(|| left.record_seq.cmp(&right.record_seq))
+            });
+            Some(sorted_entries)
+        };
+
         let source = ReaderSource::Asc(AscFileSource {
             path: path.to_path_buf(),
             sparse_index,
+            sorted_index,
             timestamps_monotonic,
             trace_cursor: RecordCursor::open(path)?,
             can_cursor: RecordCursor::open(path)?,
@@ -1217,6 +1254,7 @@ impl AscReader {
                     seek_file_cursor(
                         &source.path,
                         &source.sparse_index,
+                        source.sorted_index.as_deref(),
                         source.timestamps_monotonic,
                         &mut cursor,
                         time_start,
@@ -1611,6 +1649,7 @@ impl AscReader {
 fn seek_file_cursor(
     path: &Path,
     sparse_index: &[SparseEntry],
+    sorted_index: Option<&[SortedIndexEntry]>,
     timestamps_monotonic: bool,
     cursor: &mut RecordCursor,
     timestamp: f64,
@@ -1640,39 +1679,25 @@ fn seek_file_cursor(
             }
         }
     } else {
-        let mut scan = RecordCursor::open(path)?;
-        let mut candidate = None;
-        while let Some((offset, record)) = scan.next_record(path)? {
-            let matches_type = !can_only || matches!(record, TraceRecord::Can(_));
-            if matches_type && record.timestamp() >= timestamp {
-                let sequence = scan.next_record_seq - 1;
-                let can_sequence =
-                    scan.can_record_seq - u64::from(matches!(record, TraceRecord::Can(_)));
-                let candidate_timestamp = record.timestamp();
-                let is_better = candidate.as_ref().is_none_or(
-                    |(best_timestamp, best_sequence, ..): &(f64, u64, u64, u64, usize)| {
-                        candidate_timestamp
-                            .total_cmp(best_timestamp)
-                            .then_with(|| sequence.cmp(best_sequence))
-                            .is_lt()
-                    },
-                );
-                if is_better {
-                    candidate = Some((
-                        candidate_timestamp,
-                        sequence,
-                        can_sequence,
-                        offset,
-                        scan.line_number,
-                    ));
+        if let Some(sorted_index) = sorted_index {
+            let insertion = sorted_index.partition_point(|entry| {
+                entry.timestamp.total_cmp(&timestamp).is_lt()
+            });
+            let entry = sorted_index[insertion..]
+                .iter()
+                .find(|entry| !can_only || entry.is_can);
+            if let Some(entry) = entry {
+                cursor.seek_to(
+                    path,
+                    entry.offset,
+                    entry.record_seq,
+                    entry.can_seq,
+                    entry.line_number,
+                )?;
+                if let Some((_, record)) = cursor.next_record(path)? {
+                    cursor.pending = Some((entry.record_seq, record));
+                    return Ok(());
                 }
-            }
-        }
-        if let Some((_, sequence, can_sequence, offset, line_number)) = candidate {
-            cursor.seek_to(path, offset, sequence, can_sequence, line_number)?;
-            if let Some((_, record)) = cursor.next_record(path)? {
-                cursor.pending = Some((sequence, record));
-                return Ok(());
             }
         }
     }
@@ -1725,6 +1750,7 @@ impl CanFrameStream for AscReader {
             ReaderSource::Asc(source) => seek_file_cursor(
                 &source.path,
                 &source.sparse_index,
+                source.sorted_index.as_deref(),
                 source.timestamps_monotonic,
                 &mut source.can_cursor,
                 timestamp,
@@ -1763,6 +1789,32 @@ impl CanFrameStream for AscReader {
                     .iter()
                     .filter(|record| matches!(record, TraceRecord::Can(_)))
                     .count() as u64;
+                Ok(())
+            }
+        }
+    }
+
+    fn rewind(&mut self) -> Result<(), SeekError> {
+        match &mut self.source {
+            ReaderSource::Asc(source) => {
+                source
+                    .trace_cursor
+                    .rewind(&source.path)
+                    .map_err(|error| SeekError::IoError(error.to_string()))?;
+                source
+                    .can_cursor
+                    .rewind(&source.path)
+                    .map_err(|error| SeekError::IoError(error.to_string()))
+            }
+            ReaderSource::Csv {
+                trace_cursor,
+                can_cursor,
+                can_consumed,
+                ..
+            } => {
+                *trace_cursor = 0;
+                *can_cursor = 0;
+                *can_consumed = 0;
                 Ok(())
             }
         }
@@ -1824,6 +1876,7 @@ impl TraceRecordStream for AscReader {
             ReaderSource::Asc(source) => seek_file_cursor(
                 &source.path,
                 &source.sparse_index,
+                source.sorted_index.as_deref(),
                 source.timestamps_monotonic,
                 &mut source.trace_cursor,
                 timestamp,
@@ -1872,7 +1925,7 @@ mod tests {
 
     use canscope_core::{CanFrameStream, FileFormat, TraceRecord, TraceRecordStream};
 
-    use super::payload_contains_hex;
+    use super::{ReaderSource, payload_contains_hex};
     use crate::asc_fast::parse_can_frame_line as parse_fast_can_frame_line;
     use crate::{AscReader, FrameQuery, TraceRecordType};
 
@@ -2389,9 +2442,21 @@ End Triggerblock
         let path = write_temp_asc("non_monotonic", asc);
         let mut reader = AscReader::open(&path).unwrap();
 
+        match &reader.source {
+            ReaderSource::Asc(source) => {
+                assert!(!source.timestamps_monotonic);
+                assert_eq!(source.sorted_index.as_ref().map(Vec::len), Some(3));
+            }
+            ReaderSource::Csv { .. } => panic!("expected ASC source"),
+        }
+
         reader.seek_record(0.15).unwrap();
         let record = reader.next_record().unwrap().unwrap();
         assert_eq!(record.timestamp(), 0.2);
+
+        reader.seek_record(0.25).unwrap();
+        let record = reader.next_record().unwrap().unwrap();
+        assert_eq!(record.timestamp(), 0.3);
 
         let (total, records) = reader
             .query_trace_page(0, 10, &FrameQuery::default())
@@ -2406,6 +2471,24 @@ End Triggerblock
         );
         assert_eq!(records[1].1, Some(0.1));
         assert_eq!(records[2].1, None);
+    }
+
+    #[test]
+    fn non_monotonic_can_seek_skips_sorted_lin_entries() {
+        let asc = r#"Begin Triggerblock
+2.000000 1 100 Rx d 1 00
+1.000000 L18 17 Rx 0
+3.000000 1 102 Rx d 1 02
+End Triggerblock
+"#;
+        let path = write_temp_asc("non_monotonic_can_seek", asc);
+        let mut reader = AscReader::open(&path).unwrap();
+
+        reader.seek(0.5).unwrap();
+        let frame = reader.next().unwrap().unwrap();
+
+        assert_eq!(frame.timestamp, 2.0);
+        assert_eq!(frame.can_id, 0x100);
     }
 
     #[test]
