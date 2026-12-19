@@ -20,6 +20,10 @@ impl MemoryBudget {
             .ok()
             .flatten()
             .unwrap_or(MIN_BUDGET);
+        Self::from_available_memory(available)
+    }
+
+    pub fn from_available_memory(available: u64) -> Self {
         let total = (available / 4).clamp(MIN_BUDGET, TOTAL_CAP);
         Self {
             raw_limit_bytes: total,
@@ -33,6 +37,23 @@ impl MemoryBudget {
             total_limit_bytes: total_limit_bytes,
         }
     }
+}
+
+pub fn current_process_rss_bytes() -> Result<Option<u64>, String> {
+    let pid = sysinfo::get_current_pid().map_err(str::to_owned)?;
+    let mut system = sysinfo::System::new();
+    let refreshed = system.refresh_processes_specifics(
+        sysinfo::ProcessesToUpdate::Some(&[pid]),
+        true,
+        sysinfo::ProcessRefreshKind::nothing().with_memory(),
+    );
+    if refreshed == 0 {
+        return Ok(None);
+    }
+    Ok(system
+        .process(pid)
+        .map(|process| process.memory())
+        .filter(|memory| *memory > 0))
 }
 
 pub fn available_system_memory_bytes() -> Result<Option<u64>, String> {
@@ -128,6 +149,32 @@ mod tests {
     #[test]
     fn reports_available_system_memory() {
         assert!(available_system_memory_bytes().unwrap().unwrap() > 0);
+    }
+
+    #[test]
+    fn reports_current_process_rss() {
+        assert!(current_process_rss_bytes().unwrap().unwrap() > 0);
+    }
+}
+
+#[cfg(test)]
+mod budget_tests {
+    use super::*;
+
+    #[test]
+    fn available_memory_budget_is_quarter_clamped_to_supported_range() {
+        assert_eq!(
+            MemoryBudget::from_available_memory(8 * GB).total_limit_bytes,
+            TOTAL_CAP
+        );
+        assert_eq!(
+            MemoryBudget::from_available_memory(512 * MB).total_limit_bytes,
+            MIN_BUDGET
+        );
+        assert_eq!(
+            MemoryBudget::from_available_memory(2 * GB).total_limit_bytes,
+            512 * MB
+        );
     }
 }
 
