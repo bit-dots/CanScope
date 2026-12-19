@@ -537,9 +537,11 @@ impl App for CanScopeApp {
         }
         let mut events = Vec::new();
         if self.trace_load_feedback.is_active() {
+            let load = self.session.snapshot().load.clone();
             ui::components::render_trace_loading_overlay(
                 &root.ctx(),
                 self.trace_load_feedback.should_show_overlay(Instant::now()),
+                &load,
             );
         }
         if self.screen == Screen::UiGallery {
