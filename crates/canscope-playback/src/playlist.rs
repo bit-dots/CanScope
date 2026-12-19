@@ -617,7 +617,7 @@ impl<S: TraceRecordStream> PlaylistEngine<S> {
         let dbcs = self.dbcs.clone();
         for entry in &mut self.entries {
             entry.engine.stop();
-            let _ = entry.engine.seek_to(0.0);
+            let _ = entry.engine.rewind();
             entry.engine.set_loop(false);
             entry.engine.set_dbcs(dbcs.clone());
         }
