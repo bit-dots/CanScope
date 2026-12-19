@@ -208,10 +208,6 @@ impl ChartDataClient {
         Ok(scene)
     }
 
-    pub fn session_info(&self) -> canscope_chartdata::SessionInfo {
-        self.store.read().session_info()
-    }
-
     pub fn sample_count(&self, keys: &[SeriesKey]) -> u64 {
         self.store.read().sample_count(keys)
     }
