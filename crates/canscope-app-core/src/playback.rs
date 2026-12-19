@@ -89,7 +89,18 @@ impl PlaybackDriver {
             self.refresh_snapshot();
             return Ok(());
         }
-        self.session.load = LoadState::Indexing { indexed_frames: 0 };
+        let current_file = path
+            .as_ref()
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("未知文件")
+            .to_string();
+        self.session.load = LoadState::Indexing {
+            indexed_frames: 0,
+            current_file,
+            current_index: 1,
+            total_files: 1,
+        };
         let reader = match AscReader::open_with_cache(&path, cache_dir) {
             Ok(reader) => reader,
             Err(error) => {
