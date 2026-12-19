@@ -49,6 +49,10 @@ impl CanFrameStream for AscSource {
         self.reader.seek(timestamp)
     }
 
+    fn rewind(&mut self) -> Result<(), SeekError> {
+        self.reader.rewind()
+    }
+
     fn metadata(&self) -> &StreamMetadata {
         self.reader.metadata()
     }
