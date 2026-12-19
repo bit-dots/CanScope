@@ -242,9 +242,8 @@ impl<S: TraceRecordStream> PlaybackEngine<S> {
     }
 
     pub fn next_batch(&mut self, max_count: usize) -> Result<Vec<PlaybackFrame>, PlaybackError> {
-        let limit = max_count.min(1024);
-        let mut batch = Vec::with_capacity(limit);
-        let mut remaining = limit;
+        let mut batch = Vec::with_capacity(max_count.min(256));
+        let mut remaining = max_count;
         let mut loop_count = 0;
 
         while remaining > 0 {
