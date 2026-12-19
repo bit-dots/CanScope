@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use canscope_app_core::{
     AppState, Command, Event, FrameTimeFormat, LoopScope, PlaybackCommand, PlaybackMode,
-    PlaybackSnapshot, PlaybackStatus, PlaylistEntrySnapshot, SourceChannelMapping,
+    LoadState, PlaybackSnapshot, PlaybackStatus, PlaylistEntrySnapshot, SourceChannelMapping,
     format_frame_time,
 };
 use egui::{Align, Align2, Context, Layout, Pos2, Rect, Sense, Stroke, Ui, UiBuilder, Vec2, pos2};
@@ -304,6 +304,7 @@ pub fn render(
             ui,
             playlist_entries.len(),
             panel_state.selected_entries.len(),
+            &state.session.load,
         );
     });
 
@@ -329,7 +330,12 @@ fn playback_separator(ui: &mut Ui, width: f32) {
     );
 }
 
-fn render_statusbar(ui: &mut Ui, file_count: usize, selected_count: usize) {
+fn render_statusbar(
+    ui: &mut Ui,
+    file_count: usize,
+    selected_count: usize,
+    load: &LoadState,
+) {
     let palette = crate::theme::palette(ui.ctx());
     let (rect, _) = ui.allocate_exact_size(
         Vec2::new(ui.available_width(), STATUSBAR_HEIGHT),
@@ -350,11 +356,22 @@ fn render_statusbar(ui: &mut Ui, file_count: usize, selected_count: usize) {
             let format =
                 egui::TextFormat::simple(crate::theme::cjk_font(10.5, 400), palette.text_secondary);
             let mut job = egui::text::LayoutJob::default();
-            job.append(
-                &format!("{file_count} 个文件 · 已选 {selected_count} 个"),
-                0.0,
-                format,
-            );
+            match load {
+                LoadState::Indexing { indexed_frames, .. } => {
+                    job.append(
+                        &format!("正在索引：{indexed_frames} 帧"),
+                        0.0,
+                        format,
+                    );
+                }
+                _ => {
+                    job.append(
+                        &format!("{file_count} 个文件 · 已选 {selected_count} 个"),
+                        0.0,
+                        format,
+                    );
+                }
+            }
             status.add(egui::Label::new(job));
         },
     );
@@ -1506,6 +1523,34 @@ mod tests {
         }
         assert_eq!(harness.query_all_by_label("文件名").count(), 0);
         assert_eq!(harness.query_all_by_label("时间轴").count(), 0);
+    }
+
+    #[test]
+    fn indexing_status_is_shown_in_playback_statusbar() {
+        let mut state = AppState::default();
+        state.session.load = LoadState::Indexing {
+            indexed_frames: 2210000,
+            current_file: "CDC_VHR.asc".into(),
+            current_index: 1,
+            total_files: 1,
+        };
+        let mut panel_state = PlaybackPanelState::default();
+        let harness = Harness::builder()
+            .allow_missing_glyphs()
+            .build_ui(|ui| {
+                render(
+                    ui,
+                    &mut state,
+                    &mut panel_state,
+                    &PlaybackSnapshot::default(),
+                    PlaybackMode::Continuous,
+                    LoopScope::All,
+                    &[],
+                );
+            });
+
+        harness.get_by_label("正在索引：2210000 帧");
+        assert!(harness.query_by_label("0 个文件 · 已选 0 个").is_none());
     }
 
     #[test]
