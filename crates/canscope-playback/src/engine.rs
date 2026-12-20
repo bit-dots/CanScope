@@ -62,7 +62,6 @@ pub struct PlaybackEngine<S> {
     dbcs: HashMap<u8, Dbc>,
     channel_mapping: HashMap<u8, u8>,
     state: PlaybackState,
-    speed: f64,
     loop_enabled: bool,
     frame_count: u64,
     current_time: Option<f64>,
@@ -76,7 +75,6 @@ impl<S: TraceRecordStream> PlaybackEngine<S> {
             dbcs: HashMap::new(),
             channel_mapping: HashMap::new(),
             state: PlaybackState::Stopped,
-            speed: 1.0,
             loop_enabled: false,
             frame_count: 0,
             current_time: None,
@@ -158,14 +156,6 @@ impl<S: TraceRecordStream> PlaybackEngine<S> {
 
     pub fn stop(&mut self) {
         self.state = PlaybackState::Stopped;
-    }
-
-    pub fn speed(&self) -> f64 {
-        self.speed
-    }
-
-    pub fn set_speed(&mut self, speed: f64) {
-        self.speed = speed.clamp(0.1, 32.0);
     }
 
     pub fn set_loop(&mut self, enabled: bool) {
@@ -413,7 +403,6 @@ mod tests {
         let stream = MockStream::new(vec![]);
         let engine = PlaybackEngine::new(stream);
         assert_eq!(engine.state(), PlaybackState::Stopped);
-        assert_eq!(engine.speed(), 1.0);
         assert_eq!(engine.current_time(), None);
         assert_eq!(engine.frame_count(), 0);
     }
@@ -527,21 +516,6 @@ mod tests {
         assert_eq!(prev2.can_frame().unwrap().can_id, 0x100);
 
         assert!(engine.step_back().unwrap().is_none());
-    }
-
-    #[test]
-    fn set_speed_clamps_values() {
-        let stream = MockStream::new(vec![]);
-        let mut engine = PlaybackEngine::new(stream);
-
-        engine.set_speed(2.0);
-        assert_eq!(engine.speed(), 2.0);
-
-        engine.set_speed(-1.0);
-        assert_eq!(engine.speed(), 0.1);
-
-        engine.set_speed(100.0);
-        assert_eq!(engine.speed(), 32.0);
     }
 
     #[test]
