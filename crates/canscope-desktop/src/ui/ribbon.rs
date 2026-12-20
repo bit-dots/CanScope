@@ -87,6 +87,11 @@ pub fn render_with_state(
     let mut events = Vec::new();
     egui::Panel::top("ribbon")
         .exact_size(RIBBON_HEIGHT)
+        .frame(
+            egui::Frame::new()
+                .fill(palette.bg_secondary)
+                .inner_margin(egui::Margin::symmetric(0, 2)),
+        )
         .show(root, |ui| {
             let width = ui.available_width();
             ui.painter()
@@ -101,6 +106,7 @@ pub fn render_with_state(
                 Vec2::new(width, TAB_HEIGHT),
                 Layout::left_to_right(Align::Center),
                 |ui| {
+                    ui.add_space(8.0);
                     for tab in RibbonTab::ALL {
                         if !project_loaded && !matches!(tab, RibbonTab::File | RibbonTab::Help) {
                             continue;
@@ -127,6 +133,7 @@ pub fn render_with_state(
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
                             ui.set_min_height(CONTENT_HEIGHT - 2.0);
+                            ui.add_space(8.0);
                             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                                 render_tab_content(
                                     ui,
@@ -582,6 +589,66 @@ fn ribbon_button_with_active(
 mod tests {
     use super::*;
     use egui_kittest::{Harness, kittest::Queryable};
+
+    fn painted_rect_fill_at(
+        output: &egui::FullOutput,
+        position: egui::Pos2,
+    ) -> Option<egui::Color32> {
+        output
+            .shapes
+            .iter()
+            .filter(|clipped| clipped.clip_rect.contains(position))
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Rect(rect)
+                    if rect.rect.contains(position) && rect.fill != egui::Color32::TRANSPARENT =>
+                {
+                    Some(rect.fill)
+                }
+                _ => None,
+            })
+            .last()
+    }
+
+    #[test]
+    fn ribbon_background_covers_both_edges_in_light_and_dark_themes() {
+        for preference in [
+            canscope_app_core::ThemePreference::Light,
+            canscope_app_core::ThemePreference::Dark,
+        ] {
+            let context = egui::Context::default();
+            crate::theme::apply_theme(&context, preference);
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    Vec2::new(800.0, 600.0),
+                )),
+                ..Default::default()
+            };
+            let mut output = context.run_ui(input, |ui| {
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::NONE)
+                    .show(ui, |ui| {
+                        let mut state = AppState::default();
+                        let mut ribbon = RibbonState::default();
+                        let mut resource_panel = ResourcePanelState::default();
+                        render_with_state(ui, &mut state, &mut ribbon, &mut resource_panel, true);
+                    });
+            });
+            output.textures_delta.clear();
+            let palette = crate::theme::palette(&context);
+
+            for x in [0.5, 799.5] {
+                assert_eq!(
+                    painted_rect_fill_at(&output, egui::pos2(x, 10.0)),
+                    Some(palette.bg_secondary)
+                );
+                assert_eq!(
+                    painted_rect_fill_at(&output, egui::pos2(x, 70.0)),
+                    Some(palette.bg_tertiary)
+                );
+            }
+        }
+    }
 
     #[test]
     fn group_caption_is_centered_under_its_buttons() {
