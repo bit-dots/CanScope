@@ -59,20 +59,23 @@ pub(super) fn render(
     ui.separator();
 
     let query = panel_state.explorer_search.trim().to_lowercase();
-    match panel_state.explorer_tab {
-        ExplorerTab::Project => {
-            render_project_tree(ui, state, panel_state, bindings, &query, &mut events)
-        }
-        ExplorerTab::Network => render_network_tree(
-            ui,
-            state,
-            panel_state,
-            bindings,
-            network_messages,
-            &query,
-            &mut events,
-        ),
-    }
+    egui::ScrollArea::vertical()
+        .id_salt("resource-manager-tree-scroll")
+        .auto_shrink([false, false])
+        .show(ui, |ui| match panel_state.explorer_tab {
+            ExplorerTab::Project => {
+                render_project_tree(ui, state, panel_state, bindings, &query, &mut events)
+            }
+            ExplorerTab::Network => render_network_tree(
+                ui,
+                state,
+                panel_state,
+                bindings,
+                network_messages,
+                &query,
+                &mut events,
+            ),
+        });
     events
 }
 

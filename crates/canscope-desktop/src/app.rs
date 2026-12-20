@@ -649,11 +649,6 @@ impl App for CanScopeApp {
                 self.session.cache_limit_bytes(),
                 self.available_system_memory_bytes,
             ));
-            let log_panel_rect = self
-                .statusbar_state
-                .log_panel
-                .open
-                .then(|| ui::log_panel::reserve(root, &mut self.statusbar_state.log_panel));
             events.extend(ui::workspace::render(
                 root,
                 &mut self.state,
@@ -671,14 +666,19 @@ impl App for CanScopeApp {
                 latest,
                 self.target_format,
             ));
-            if let Some(panel_rect) = log_panel_rect {
+            if self.statusbar_state.log_panel.open {
                 let palette = theme::palette(root.ctx());
+                let workspace = self.state.workspace;
+                let workspace_rect = egui::Rect::from_min_size(
+                    egui::pos2(workspace.x, workspace.y),
+                    egui::vec2(workspace.width, workspace.height),
+                );
                 if ui::log_panel::render(
                     root,
                     &mut self.statusbar_state.log_panel,
                     &self.runtime_log_filter,
                     &palette,
-                    panel_rect,
+                    workspace_rect,
                 ) {
                     events.push(Event::ExportRuntimeLogsRequested);
                 }
