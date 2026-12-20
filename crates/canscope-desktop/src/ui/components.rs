@@ -205,6 +205,42 @@ pub fn icon_button(ui: &mut Ui, icon: Lucide, size: f32, tooltip: &str, enabled:
     icon_button_image(ui, icon, size, tooltip, enabled)
 }
 
+pub(crate) fn statusbar_icon_button(
+    ui: &mut Ui,
+    icon: Lucide,
+    label: &str,
+    color: egui::Color32,
+    badge: bool,
+) -> Response {
+    let palette = crate::theme::palette(ui.ctx());
+    let (rect, response) = ui.allocate_exact_size(egui::Vec2::splat(24.0), egui::Sense::click());
+    if response.hovered() {
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(3), palette.bg_tertiary);
+    }
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            rect.expand(1.0),
+            CornerRadius::same(3),
+            egui::Stroke::new(2.0, palette.focus_ring),
+            egui::StrokeKind::Inside,
+        );
+    }
+    ui.put(
+        egui::Rect::from_center_size(rect.center(), egui::Vec2::splat(14.0)),
+        icon_with_color(icon, 14.0, color),
+    );
+    if badge {
+        ui.painter().circle_filled(
+            rect.right_bottom() - egui::Vec2::splat(4.0),
+            2.5,
+            palette.warning,
+        );
+    }
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+    response.on_hover_text(label)
+}
+
 pub fn icon_button_with_color(
     ui: &mut Ui,
     icon: Lucide,

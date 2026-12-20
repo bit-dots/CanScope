@@ -2,6 +2,7 @@ pub mod backstage;
 pub mod components;
 pub mod frame_table;
 pub mod frame_table_settings;
+pub mod log_panel;
 pub mod new_project;
 pub mod playback;
 pub mod resource;
