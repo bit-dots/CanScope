@@ -103,6 +103,7 @@ pub struct CanScopeApp {
     project_error: Option<String>,
     runtime_log_filter: RuntimeLogFilter,
     statusbar_state: ui::statusbar::State,
+    frame_metrics: FrameMetrics,
     system_memory_updated_at: Instant,
     available_system_memory_bytes: Option<u64>,
     system_memory_error: Option<String>,
@@ -122,6 +123,57 @@ enum TraceFileDialogMessage {
 }
 
 const TRACE_LOAD_FEEDBACK_DELAY: Duration = Duration::from_millis(225);
+const FRAME_METRICS_LOG_INTERVAL: Duration = Duration::from_secs(1);
+
+#[derive(Default)]
+struct FrameMetrics {
+    frame_total: Duration,
+    tick: Duration,
+    ticks: u64,
+    frames: u64,
+    last_log: Option<Instant>,
+}
+
+impl FrameMetrics {
+    fn record(&mut self, frame_total: Duration, tick: Duration, frames: usize) {
+        self.frame_total += frame_total;
+        self.tick += tick;
+        self.ticks += 1;
+        self.frames += frames as u64;
+
+        let now = Instant::now();
+        let Some(last_log) = self.last_log else {
+            self.last_log = Some(now);
+            return;
+        };
+        let elapsed = now.saturating_duration_since(last_log);
+        if elapsed < FRAME_METRICS_LOG_INTERVAL {
+            return;
+        }
+
+        let ticks = self.ticks.max(1);
+        let render = self.frame_total.saturating_sub(self.tick);
+        tracing::debug!(
+            frame_total_us = format!(
+                "{:.1}",
+                self.frame_total.as_secs_f64() * 1_000_000.0 / ticks as f64
+            ),
+            tick_us = format!(
+                "{:.1}",
+                self.tick.as_secs_f64() * 1_000_000.0 / ticks as f64
+            ),
+            render_us = format!("{:.1}", render.as_secs_f64() * 1_000_000.0 / ticks as f64),
+            ticks = format!("{:.1}", self.ticks as f64 / elapsed.as_secs_f64()),
+            frames = format!("{:.0}", self.frames as f64 / elapsed.as_secs_f64()),
+            "playback frame timing"
+        );
+        self.frame_total = Duration::ZERO;
+        self.tick = Duration::ZERO;
+        self.ticks = 0;
+        self.frames = 0;
+        self.last_log = Some(now);
+    }
+}
 
 #[derive(Default)]
 struct TraceLoadFeedback {
@@ -394,6 +446,7 @@ impl CanScopeApp {
             project_error,
             runtime_log_filter,
             statusbar_state: ui::statusbar::State::default(),
+            frame_metrics: FrameMetrics::default(),
             system_memory_updated_at: Instant::now(),
             available_system_memory_bytes,
             system_memory_error,
@@ -408,6 +461,7 @@ impl CanScopeApp {
 
 impl App for CanScopeApp {
     fn ui(&mut self, root: &mut egui::Ui, frame: &mut Frame) {
+        let frame_started = Instant::now();
         self.poll_file_dialog_results();
         self.poll_dbc_import_results();
         self.poll_dbc_file_dialog_results();
@@ -424,7 +478,6 @@ impl App for CanScopeApp {
             root.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
             return;
         }
-        let frame_started = Instant::now();
         if self.screen != Screen::Workspace {
             self.close_detached_frame_monitor(&root.ctx());
         }
@@ -480,10 +533,19 @@ impl App for CanScopeApp {
                     .request_repaint_after(TRACE_LOAD_FEEDBACK_DELAY - elapsed);
             }
         }
+        let mut tick_duration = Duration::ZERO;
+        let mut tick_frames = 0;
+        let mut tick_called = false;
         if self.session.snapshot().playback.state == canscope_app_core::PlaybackStatus::Playing {
-            if let Err(error) = self.session.tick(Instant::now()) {
-                tracing::error!(error = %error, "session playback tick failed");
+            tick_called = true;
+            let tick_started = Instant::now();
+            match self.session.tick(tick_started) {
+                Ok(tick) => tick_frames = tick.frames.len(),
+                Err(error) => {
+                    tracing::error!(error = %error, "session playback tick failed");
+                }
             }
+            tick_duration = tick_started.elapsed();
             root.ctx().request_repaint();
         }
         let signals = self.synthetic.as_ref().map_or_else(
@@ -782,6 +844,10 @@ impl App for CanScopeApp {
         if let Some(bench) = &mut self.bench {
             bench.record_frame(frame_started.elapsed());
             root.ctx().request_repaint();
+        }
+        if tick_called {
+            self.frame_metrics
+                .record(frame_started.elapsed(), tick_duration, tick_frames);
         }
     }
 
