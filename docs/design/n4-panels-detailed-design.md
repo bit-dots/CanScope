@@ -370,13 +370,12 @@ pub struct ProjectConfig {
 - `config_dir/settings.json`（单文件，替代 legacy 多个 localStorage 键）：
   - **帧表**：`visible_columns`（含顺序）、`column_widths`、`time_format`、`can_id_format`（no-prefix/0x）、`auto_scroll`、`monitor_refresh_rate`（1–30Hz）、`highlight_changes`；
   - **图表显示**：`time_format`（relative-seconds/relative-days/absolute）、`view_mode`（overlay/stacked）、`grid_enabled`、`sample_markers`、`snap_to_samples`、`y_auto_fit`、`y_axis_viewport_width`——**随工程保存**（`.canscope` 可选 `chart_view`，D-N4-6 已定），`settings.json` 仅存新工程默认值；分轨=`stacked` 映射到 N3 `LaneMode`；
-  - **缓存/测量**：自动内存上限（沿用 `MemoryBudget::default_budget()`，按可用内存 25% 并受既有限额约束）或自定义 MB；满额策略 `evict-oldest | clear-all | stop-measurement`；
+  - **缓存/测量**：自动缓存上限（沿用 `MemoryBudget::default_budget()`，按可用内存 25% 并受既有限额约束）或自定义 MB；满额策略 `evict-oldest | clear-all | stop-measurement`；
   - **运行日志**：最大显示行数、时间格式、等级多选、写文件开关/路径；所选等级应用于全局 tracing 输出过滤，日志文件输出暂不实现；最大行数/时间格式仍只持久化（尚无内置日志查看器）；
   - **启动页行为**（§11）。
 - **缓存策略落地**：
-  - 图表：`chartdata.set_budget(bytes)` 控制原始/LOD 上限（N1 淘汰）；
-  - 报文表：`FrameLog` 行数/字节上限；`clear-all` 时清空 `FrameLog` 与 chartdata；`stop-measurement` 暂停回放并保留现有缓存（与 legacy 一致）。
-- N4a 的 `SessionRuntime` 暂以 512MB 固定内存预算启动；N4d 必须把 `CacheSettings.memory_limit_mb/full_policy` 接到 `MemoryBudget`、`FrameLog` 和测量动作。
+  - 曲线与报文共用一个缓存上限信号：曲线 raw/LOD 字节与报文估算字节合计；`FrameLog` 另按固定行数滑动自封顶；
+  - `clear-all` 清空 `FrameLog` 与 chartdata；`stop-measurement` 暂停回放并保留现有缓存；`evict-oldest` 依赖两类缓存各自的淘汰机制。
 - 加载失败回退默认；D5：不迁移 WebView 设置（可选提供 legacy 导出 JSON 导入）。
 - 设置页（`ui/settings.rs`）分帧表、图表默认值、缓存/测量、运行日志几节编辑并显式应用；图表默认值用于新工程，所有 `chart_view` 字段在打开时恢复、保存时回写，图表工具栏可调整网格、采样点、吸附、Y 轴自动适配与轴宽。
 

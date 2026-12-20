@@ -146,7 +146,7 @@ open(path):
 ### 修复
 
 1. **去掉固定帧数上限，改为时间预算背压**：`next_batch_timed` 每 tick 发射「媒体时间已到」的全部帧，只受一个墙钟时间预算（默认 ~8ms）约束，而非 1024/4096 帧。预算耗尽即停，未发射的帧仍在源中、下一 tick 继续（不丢帧）。
-2. **收紧逐帧拉取的调用链**：当前 `next_batch_timed` 每帧走一遍 `next_batch(1)` → `engine.next_batch(1)` → `next_record()` 的深层调用。改为一次拉取较大内批（如 256）后在本地循环，摊薄每帧开销，避免发射几千帧时被调用开销主导。
+2. **收紧逐帧拉取的调用链**：当前 `next_batch_timed` 每帧走一遍 `next_batch(1)` → `engine.next_batch(1)` → `next_record()` 的深层调用。改为一次预取 128 帧后在本地循环，摊薄每帧开销；尚未到播放时间的帧保留到后续 tick，step-back 时先回退预取游标。
 3. **保留既有语义**：`playback_time` 门控、时间戳回退重定基准、循环回绕、跨文件推进、`pending_frame` 全部不变，只把发射上限从「帧数」改成「时间预算」。
 4. **预算边界**：`next_batch_timed` 看不到下游 chart append（`session_runtime.tick` → `append_decoded`），因此预算要保守（~8ms），或把预算上提到 `session_runtime.tick` 层包住 `driver.tick + append_decoded`，保证单 tick 总耗时在一个重绘帧内。
 5. **语义澄清**：预算耗尽时回放变为 **CPU-bound**——媒体时间仍按墙钟 × 倍速前进，发射速率受限于解码 + 画图吞吐。这是正确的上限；若 CPU 能解 128k 帧/s，32x 即达成；否则回放按 CPU 上限运行，帧不丢。
@@ -166,7 +166,7 @@ open(path):
 | P0 | 独立快速行解析器（memchr + 零分配 + LUT） | 已完成：差分/扫描器测试通过；Release 合成行解析基准约 11.8M 行/s（旧解析约 4.49M 行/s） |
 | P1 | `AscReader` 换成「File + 稀疏索引 + 双游标」，实现 `TraceRecordStream`/`CanFrameStream`/metadata | 已实现；稀疏 seek、进度及独立流式查询测试通过 |
 | P2 | 重写 query 方法为流式 `predicate` 扫描 | 已实现；过滤/分页/`previous_timestamp` 及非单调时间戳测试通过 |
-| P3 | 批量上限修复（第 11 节） | 新增高倍速密集流量测试，1x 回归测试 |
+| P3 | 批量上限修复（第 11 节） | 已完成：移除 1024/4096 固定帧数上限，按 8ms 时间预算分批发射；32x 密集流量、跨 tick 不丢帧、step-back 与 1x 回归测试通过 |
 | P4 | 清理：删 rusqlite/schema/死代码/每帧打点，更新 metrics 日志 | SQLite 依赖及索引代码已删除；工作区测试通过。真实大文件实测待执行 |
 | P5（可选） | CSV 全量物化兜底、非单调时间戳兜底 | CSV 兼容和非单调时间戳兜底已实现 |
 
