@@ -111,10 +111,16 @@ pub fn render(
 
     egui::Panel::bottom("statusbar")
         .exact_size(24.0)
+        .frame(
+            egui::Frame::new()
+                .fill(palette.bg_secondary)
+                .inner_margin(egui::Margin::symmetric(0, 2)),
+        )
         .show(root, |ui| {
             ui.painter()
                 .rect_filled(ui.max_rect(), 0.0, palette.bg_secondary);
             ui.horizontal(|ui| {
+                ui.add_space(8.0);
                 if components::statusbar_icon_button(
                     ui,
                     Lucide::Settings,
@@ -150,6 +156,7 @@ pub fn render(
                 .response
                 .on_hover_text(mode_tooltip);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.add_space(8.0);
                     let notification_button = components::statusbar_icon_button(
                         ui,
                         Lucide::Bell,
@@ -418,6 +425,70 @@ fn format_memory(bytes: u64) -> String {
 mod tests {
     use super::*;
     use egui_kittest::{Harness, kittest::Queryable};
+
+    fn painted_rect_fill_at(
+        output: &egui::FullOutput,
+        position: egui::Pos2,
+    ) -> Option<egui::Color32> {
+        output
+            .shapes
+            .iter()
+            .filter(|clipped| clipped.clip_rect.contains(position))
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Rect(rect)
+                    if rect.rect.contains(position) && rect.fill != egui::Color32::TRANSPARENT =>
+                {
+                    Some(rect.fill)
+                }
+                _ => None,
+            })
+            .last()
+    }
+
+    #[test]
+    fn statusbar_background_covers_both_edges_in_light_and_dark_themes() {
+        for preference in [
+            canscope_app_core::ThemePreference::Light,
+            canscope_app_core::ThemePreference::Dark,
+        ] {
+            let context = egui::Context::default();
+            crate::theme::apply_theme(&context, preference);
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::Vec2::new(800.0, 600.0),
+                )),
+                ..Default::default()
+            };
+            let mut output = context.run_ui(input, |ui| {
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::NONE)
+                    .show(ui, |ui| {
+                        let mut state = State::default();
+                        render(
+                            ui,
+                            &mut state,
+                            PlaybackStatus::Stopped,
+                            false,
+                            WorkMode::Offline,
+                            0,
+                            512 * 1024 * 1024,
+                            Some(4 * 1024 * 1024 * 1024),
+                        );
+                    });
+            });
+            output.textures_delta.clear();
+            let palette = crate::theme::palette(&context);
+            let y = 588.0;
+
+            for x in [0.5, 799.5] {
+                assert_eq!(
+                    painted_rect_fill_at(&output, egui::pos2(x, y)),
+                    Some(palette.bg_secondary)
+                );
+            }
+        }
+    }
 
     #[test]
     fn settings_button_requests_settings() {
