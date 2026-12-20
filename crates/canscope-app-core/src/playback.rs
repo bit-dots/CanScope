@@ -6,8 +6,8 @@ use canscope_chartdata::SeriesKey;
 use canscope_core::{CanFrame, CanFrameStream};
 use canscope_parser::{AscReader, ParseError};
 use canscope_playback::{
-    LoopScope, PlaybackEngine, PlaybackError, PlaybackFrame, PlaybackMode, PlaybackState,
-    PlaylistEngine, PlaylistEntry,
+    LoopScope, PlaybackEngine, PlaybackError, PlaybackFrame, PlaybackMode, PlaybackSpeed,
+    PlaybackState, PlaylistEngine, PlaylistEntry,
 };
 use thiserror::Error;
 
@@ -640,7 +640,7 @@ impl PlaybackDriver {
         }))
     }
 
-    pub fn set_speed(&mut self, speed: f64) {
+    pub fn set_speed(&mut self, speed: PlaybackSpeed) {
         if let Some(engine) = &mut self.session.engine {
             engine.set_speed(speed);
         }
