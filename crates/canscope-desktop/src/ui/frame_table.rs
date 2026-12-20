@@ -700,8 +700,7 @@ fn render_filter_bar(
                 .layout(Layout::left_to_right(Align::Center)),
             |cell| {
                 cell.spacing_mut().item_spacing.x = 0.0;
-                cell.spacing_mut().interact_size =
-                    Vec2::new((column_width - 8.0).max(0.0), 22.0);
+                cell.spacing_mut().interact_size = Vec2::new((column_width - 8.0).max(0.0), 22.0);
                 cell.spacing_mut().button_padding = Vec2::ZERO;
                 render_filter_cell(cell, filter, *column, column_width);
             },
@@ -3314,12 +3313,24 @@ mod tests {
 
     #[test]
     fn auto_follow_requires_active_unpaused_playback() {
-        assert!(should_auto_follow_latest(true, PlaybackStatus::Playing, false));
-        assert!(!should_auto_follow_latest(false, PlaybackStatus::Playing, false));
+        assert!(should_auto_follow_latest(
+            true,
+            PlaybackStatus::Playing,
+            false
+        ));
+        assert!(!should_auto_follow_latest(
+            false,
+            PlaybackStatus::Playing,
+            false
+        ));
         for playback_state in [PlaybackStatus::Paused, PlaybackStatus::Stopped] {
             assert!(!should_auto_follow_latest(true, playback_state, false));
         }
-        assert!(!should_auto_follow_latest(true, PlaybackStatus::Playing, true));
+        assert!(!should_auto_follow_latest(
+            true,
+            PlaybackStatus::Playing,
+            true
+        ));
     }
 
     #[test]
