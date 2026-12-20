@@ -330,12 +330,7 @@ fn playback_separator(ui: &mut Ui, width: f32) {
     );
 }
 
-fn render_statusbar(
-    ui: &mut Ui,
-    file_count: usize,
-    selected_count: usize,
-    load: &LoadState,
-) {
+fn render_statusbar(ui: &mut Ui, file_count: usize, selected_count: usize, load: &LoadState) {
     let palette = crate::theme::palette(ui.ctx());
     let (rect, _) = ui.allocate_exact_size(
         Vec2::new(ui.available_width(), STATUSBAR_HEIGHT),
@@ -358,11 +353,7 @@ fn render_statusbar(
             let mut job = egui::text::LayoutJob::default();
             match load {
                 LoadState::Indexing { indexed_frames, .. } => {
-                    job.append(
-                        &format!("正在索引：{indexed_frames} 帧"),
-                        0.0,
-                        format,
-                    );
+                    job.append(&format!("正在索引：{indexed_frames} 帧"), 0.0, format);
                 }
                 _ => {
                     job.append(
@@ -731,7 +722,6 @@ fn render_playlist_header(
         },
     );
 }
-
 
 #[allow(clippy::too_many_arguments)]
 fn render_playlist_row(
@@ -1523,9 +1513,7 @@ mod tests {
                 );
             });
 
-        for label in [
-            "0 个文件 · 已选 0 个",
-        ] {
+        for label in ["0 个文件 · 已选 0 个"] {
             harness.get_by_label(label);
         }
         assert_eq!(harness.query_all_by_label("文件名").count(), 0);
@@ -1542,19 +1530,17 @@ mod tests {
             total_files: 1,
         };
         let mut panel_state = PlaybackPanelState::default();
-        let harness = Harness::builder()
-            .allow_missing_glyphs()
-            .build_ui(|ui| {
-                render(
-                    ui,
-                    &mut state,
-                    &mut panel_state,
-                    &PlaybackSnapshot::default(),
-                    PlaybackMode::Continuous,
-                    LoopScope::All,
-                    &[],
-                );
-            });
+        let harness = Harness::builder().allow_missing_glyphs().build_ui(|ui| {
+            render(
+                ui,
+                &mut state,
+                &mut panel_state,
+                &PlaybackSnapshot::default(),
+                PlaybackMode::Continuous,
+                LoopScope::All,
+                &[],
+            );
+        });
 
         harness.get_by_label("正在索引：2210000 帧");
         assert!(harness.query_by_label("0 个文件 · 已选 0 个").is_none());
