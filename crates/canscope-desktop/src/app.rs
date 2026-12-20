@@ -98,7 +98,7 @@ pub struct CanScopeApp {
     new_project_dialog_state: ui::new_project::State,
     allow_dirty_close: bool,
     recent_projects: Vec<RecentProjectEntry>,
-    restoring_last_project: bool,
+    project_open_stage: Option<ProjectOpenStage>,
     settings_draft: Option<canscope_app_core::AppSettings>,
     project_error: Option<String>,
     runtime_log_filter: RuntimeLogFilter,
@@ -112,8 +112,23 @@ pub struct CanScopeApp {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Screen {
     Welcome,
+    ProjectLoading,
     Workspace,
     UiGallery,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ProjectOpenStage {
+    Loading,
+    Scanning,
+}
+
+fn project_open_scan_finished(
+    stage: Option<ProjectOpenStage>,
+    load: &canscope_app_core::LoadState,
+) -> bool {
+    stage == Some(ProjectOpenStage::Scanning)
+        && !matches!(load, canscope_app_core::LoadState::Indexing { .. })
 }
 
 enum TraceFileDialogMessage {
@@ -390,9 +405,9 @@ impl CanScopeApp {
         let available_signal_groups = collect_available_signal_groups(&session);
         let available_dbc_network_messages = session.dbc_network_messages();
         let available_signals_revision = session.dbc_revision();
-        let (project_error, restoring_last_project) = match (&restore_path, initial_project_error) {
-            (Some(_), error) => (error, true),
-            (None, error) => (error, false),
+        let (project_error, project_open_stage) = match (&restore_path, initial_project_error) {
+            (Some(_), error) => (error, Some(ProjectOpenStage::Loading)),
+            (None, error) => (error, None),
         };
         let (available_system_memory_bytes, system_memory_error) = sample_available_system_memory();
         if let Some(error) = &system_memory_error {
@@ -441,7 +456,7 @@ impl CanScopeApp {
             new_project_dialog_state: ui::new_project::State::default(),
             allow_dirty_close: false,
             recent_projects,
-            restoring_last_project,
+            project_open_stage,
             settings_draft: None,
             project_error,
             runtime_log_filter,
@@ -512,19 +527,21 @@ impl App for CanScopeApp {
             Ok(false) => {}
             Err(error) => {
                 tracing::error!(error = %error, "ASC indexing failed");
+                if self.project_open_stage == Some(ProjectOpenStage::Scanning) {
+                    self.project_error = Some(format!("工程回放文件预扫描失败：{error}"));
+                }
                 self.startup_traces.clear();
             }
         }
-        if matches!(
-            self.session.snapshot().load,
-            canscope_app_core::LoadState::Indexing { .. }
-        ) {
+        let load = self.session.snapshot().load;
+        if project_open_scan_finished(self.project_open_stage, &load) {
+            self.project_open_stage = None;
+            self.screen = Screen::Workspace;
+        }
+        if matches!(&load, canscope_app_core::LoadState::Indexing { .. }) {
             root.ctx().request_repaint_after(Duration::from_millis(50));
         }
-        let is_indexing = matches!(
-            self.session.snapshot().load,
-            canscope_app_core::LoadState::Indexing { .. }
-        );
+        let is_indexing = matches!(&load, canscope_app_core::LoadState::Indexing { .. });
         self.trace_load_feedback.sync(is_indexing);
         if let Some(started_at) = self.trace_load_feedback.started_at {
             let elapsed = Instant::now().saturating_duration_since(started_at);
@@ -620,10 +637,12 @@ impl App for CanScopeApp {
                 root,
                 &self.recent_projects,
                 &mut self.state.settings.restore_last_project_on_startup,
-                self.restoring_last_project,
                 self.project_error.as_deref(),
             );
             self.dispatch_welcome_actions(actions);
+        } else if self.screen == Screen::ProjectLoading {
+            let message = self.project_open_message();
+            ui::project_loading::render(root, &message);
         } else {
             events.extend(ui::ribbon::render_with_state(
                 root,
@@ -891,7 +910,28 @@ fn persist_ui_layout(state: &AppState) {
 }
 
 impl CanScopeApp {
-    fn open_project_file_dialog(&self) {
+    fn project_open_message(&self) -> String {
+        match self.project_open_stage.unwrap_or(ProjectOpenStage::Loading) {
+            ProjectOpenStage::Loading => "正在加载工程并恢复界面布局…".to_owned(),
+            ProjectOpenStage::Scanning => match self.session.snapshot().load {
+                canscope_app_core::LoadState::Indexing {
+                    current_file,
+                    current_index,
+                    total_files,
+                    indexed_frames,
+                } => format!(
+                    "正在预扫描回放文件（{current_index}/{total_files}）：{current_file}，已索引 {indexed_frames} 帧"
+                ),
+                _ => "正在完成回放文件预扫描…".to_owned(),
+            },
+        }
+    }
+
+    fn open_project_file_dialog(&mut self) {
+        if self.screen == Screen::Welcome {
+            self.project_open_stage = Some(ProjectOpenStage::Loading);
+            self.screen = Screen::ProjectLoading;
+        }
         let sender = self.project_open_dialog_sender.clone();
         let ctx = self.egui_ctx.clone();
         std::thread::spawn(move || {
@@ -963,12 +1003,20 @@ impl CanScopeApp {
         loop {
             match self.project_open_dialog_receiver.try_recv() {
                 Ok(Ok(Some(project))) => {
-                    self.restoring_last_project = false;
+                    self.project_open_stage = None;
                     self.request_project_open(project);
                 }
-                Ok(Ok(None)) => self.restoring_last_project = false,
+                Ok(Ok(None)) => {
+                    self.project_open_stage = None;
+                    if self.screen == Screen::ProjectLoading {
+                        self.screen = Screen::Welcome;
+                    }
+                }
                 Ok(Err(error)) => {
-                    self.restoring_last_project = false;
+                    self.project_open_stage = None;
+                    if self.screen == Screen::ProjectLoading {
+                        self.screen = Screen::Welcome;
+                    }
                     self.show_project_error(error);
                 }
                 Err(TryRecvError::Empty) => break,
@@ -980,7 +1028,11 @@ impl CanScopeApp {
         }
     }
 
-    fn open_project_path_async(&self, path: PathBuf) {
+    fn open_project_path_async(&mut self, path: PathBuf) {
+        if self.screen == Screen::Welcome {
+            self.project_open_stage = Some(ProjectOpenStage::Loading);
+            self.screen = Screen::ProjectLoading;
+        }
         let sender = self.project_open_dialog_sender.clone();
         let ctx = self.egui_ctx.clone();
         std::thread::spawn(move || {
@@ -1046,6 +1098,7 @@ impl CanScopeApp {
         self.state = AppState::default();
         self.state.settings = settings;
         self.screen = Screen::Welcome;
+        self.project_open_stage = None;
         self.frame_table_state = FrameTableState::default();
         self.playback_panel_state = PlaybackPanelState::default();
         self.resource_panel_state = ResourcePanelState::default();
@@ -1163,6 +1216,10 @@ impl CanScopeApp {
 
     fn load_project(&mut self, loaded: LoadedProject) {
         let Some(cache_dir) = config::cache_dir() else {
+            if self.screen == Screen::ProjectLoading {
+                self.screen = Screen::Welcome;
+                self.project_open_stage = None;
+            }
             self.show_project_error("无法获取缓存目录".into());
             return;
         };
@@ -1175,6 +1232,10 @@ impl CanScopeApp {
             .session
             .load_project(project, &path, cache_dir, parsed_dbcs)
         {
+            self.project_open_stage = None;
+            if self.screen == Screen::ProjectLoading {
+                self.screen = Screen::Welcome;
+            }
             self.show_project_error(error.to_string());
             return;
         }
@@ -1182,10 +1243,18 @@ impl CanScopeApp {
         self.dbc_import_generation = self.dbc_import_generation.saturating_add(1);
         self.pending_dbc_imports.clear();
         self.ready_dbc_imports.clear();
-        self.screen = Screen::Workspace;
-        self.restoring_last_project = false;
         self.frame_table_state = FrameTableState::default();
         let snapshot = self.session.snapshot();
+        let is_indexing = matches!(
+            &snapshot.load,
+            canscope_app_core::LoadState::Indexing { .. }
+        );
+        self.project_open_stage = is_indexing.then_some(ProjectOpenStage::Scanning);
+        self.screen = if is_indexing {
+            Screen::ProjectLoading
+        } else {
+            Screen::Workspace
+        };
         self.frame_table_state.filter = snapshot.filter.clone();
         self.state.session.project.dirty = false;
         self.state
@@ -2171,6 +2240,29 @@ mod tests {
     use super::*;
     use canscope_app_core::ChartViewJson;
     use egui_kittest::{Harness, kittest::Queryable};
+
+    #[test]
+    fn project_stays_out_of_workspace_until_trace_scanning_finishes() {
+        let indexing = canscope_app_core::LoadState::Indexing {
+            indexed_frames: 100,
+            current_file: "capture.asc".into(),
+            current_index: 1,
+            total_files: 2,
+        };
+
+        assert!(!project_open_scan_finished(
+            Some(ProjectOpenStage::Scanning),
+            &indexing
+        ));
+        assert!(project_open_scan_finished(
+            Some(ProjectOpenStage::Scanning),
+            &canscope_app_core::LoadState::Ready
+        ));
+        assert!(!project_open_scan_finished(
+            Some(ProjectOpenStage::Loading),
+            &canscope_app_core::LoadState::Ready
+        ));
+    }
 
     #[test]
     fn trace_load_feedback_shows_after_delay_and_clears_when_idle() {
