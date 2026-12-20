@@ -32,25 +32,12 @@ impl Default for LogPanelState {
     }
 }
 
-pub fn reserve(root: &mut Ui, state: &mut LogPanelState) -> Rect {
-    let max_height = (root.ctx().content_rect().height() * 0.65).max(LOG_PANEL_MIN_HEIGHT);
-    state.height = state.height.clamp(LOG_PANEL_MIN_HEIGHT, max_height);
-    let mut panel_rect = Rect::NOTHING;
-    egui::Panel::bottom("runtime-log-panel-reservation")
-        .exact_size(state.height)
-        .resizable(false)
-        .show(root, |ui| {
-            panel_rect = ui.max_rect();
-        });
-    panel_rect
-}
-
 pub fn render(
     root: &mut Ui,
     state: &mut LogPanelState,
     logs: &RuntimeLogFilter,
     palette: &Palette,
-    panel_rect: Rect,
+    workspace_rect: Rect,
 ) -> bool {
     let entries = logs.entries();
     let time_format = logs.time_format();
@@ -89,7 +76,11 @@ pub fn render(
         .or_else(|| filtered_entries.last().map(|entry| entry.id));
     state.selected_log_id = selected_id;
 
-    let max_height = (root.ctx().content_rect().height() * 0.65).max(LOG_PANEL_MIN_HEIGHT);
+    let max_height = ((root.ctx().content_rect().height() * 0.65).max(LOG_PANEL_MIN_HEIGHT))
+        .min(workspace_rect.height());
+    let min_height = LOG_PANEL_MIN_HEIGHT.min(max_height);
+    state.height = state.height.clamp(min_height, max_height);
+    let panel_rect = overlay_rect(workspace_rect, state.height);
     if state.clear_confirmation
         && root
             .ctx()
@@ -123,8 +114,7 @@ pub fn render(
                 ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
             }
             if resize.dragged() {
-                state.height =
-                    (state.height - resize.drag_delta().y).clamp(LOG_PANEL_MIN_HEIGHT, max_height);
+                state.height = (state.height - resize.drag_delta().y).clamp(min_height, max_height);
                 ui.ctx().request_repaint();
             }
             ui.painter().line_segment(
@@ -378,6 +368,14 @@ pub fn render(
     export_requested
 }
 
+fn overlay_rect(workspace_rect: Rect, height: f32) -> Rect {
+    let height = height.min(workspace_rect.height());
+    Rect::from_min_size(
+        egui::pos2(workspace_rect.left(), workspace_rect.bottom() - height),
+        Vec2::new(workspace_rect.width(), height),
+    )
+}
+
 fn log_level_name(level: &str) -> &'static str {
     match level {
         "all" => "全部等级",
@@ -430,9 +428,9 @@ mod tests {
         if !state.open {
             return false;
         }
-        let panel_rect = reserve(root, state);
         let palette = crate::theme::palette(root.ctx());
-        render(root, state, logs, &palette, panel_rect)
+        let workspace_rect = root.available_rect_before_wrap();
+        render(root, state, logs, &palette, workspace_rect)
     }
 
     fn add_test_logs(logs: &RuntimeLogFilter) {
@@ -447,7 +445,7 @@ mod tests {
     }
 
     #[test]
-    fn log_panel_filters_entries_and_reserves_workspace_height() {
+    fn log_panel_filters_entries_without_reserving_workspace_height() {
         let logs = RuntimeLogFilter::default();
         add_test_logs(&logs);
         let state = std::cell::RefCell::new(LogPanelState {
@@ -455,8 +453,10 @@ mod tests {
             search: "needle".to_owned(),
             ..LogPanelState::default()
         });
+        let initial_height = Cell::new(0.0);
         let remaining_height = Cell::new(0.0);
         let mut harness = Harness::builder().allow_missing_glyphs().build_ui(|ui| {
+            initial_height.set(ui.available_height());
             render_if_open(ui, &mut state.borrow_mut(), &logs);
             remaining_height.set(ui.available_height());
         });
@@ -467,13 +467,18 @@ mod tests {
             harness.get_by_label("needle message").rect().top()
                 >= harness.get_by_label("运行日志").rect().bottom()
         );
-        assert!(remaining_height.get() < 350.0);
+        assert!(
+            (remaining_height.get() - initial_height.get()).abs() < 1.0,
+            "opening the log overlay must not change workspace height"
+        );
 
         state.borrow_mut().search.clear();
         state.borrow_mut().level_filter = "warn".to_owned();
+        state.borrow_mut().height = 420.0;
         harness.run();
         assert!(harness.query_by_label("needle message").is_none());
         assert!(harness.query_by_label("other message").is_some());
+        assert!((remaining_height.get() - initial_height.get()).abs() < 1.0);
 
         harness.get_by_label("清空").click();
         harness.run();
@@ -483,7 +488,7 @@ mod tests {
 
         state.borrow_mut().open = false;
         harness.run();
-        assert!(remaining_height.get() > 350.0);
+        assert!((remaining_height.get() - initial_height.get()).abs() < 1.0);
     }
 
     #[test]
@@ -524,7 +529,8 @@ mod tests {
         });
         let header_layer = Cell::new(None);
         let harness = Harness::builder().allow_missing_glyphs().build_ui(|ui| {
-            let panel_rect = reserve(ui, &mut state.borrow_mut());
+            let workspace_rect = ui.available_rect_before_wrap();
+            let panel_rect = overlay_rect(workspace_rect, state.borrow().height);
             egui::Area::new(egui::Id::unique(("test-workspace-panel", 3)))
                 .order(egui::Order::Middle)
                 .fixed_pos(panel_rect.min)
@@ -534,7 +540,7 @@ mod tests {
                     ui.allocate_exact_size([320.0, 48.0].into(), Sense::hover());
                 });
             let palette = crate::theme::palette(ui.ctx());
-            render(ui, &mut state.borrow_mut(), &logs, &palette, panel_rect);
+            render(ui, &mut state.borrow_mut(), &logs, &palette, workspace_rect);
             header_layer.set(
                 ui.ctx()
                     .layer_id_at(egui::pos2(panel_rect.center().x, panel_rect.top() + 20.0)),
