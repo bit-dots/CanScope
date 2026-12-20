@@ -329,6 +329,11 @@ pub fn render(
                                                     state.selected_log_id = Some(entry.id);
                                                     state.follow_latest = false;
                                                 }
+                                                if ui.rect_contains_pointer(row_rect) {
+                                                    // Keep text selectable while using the list's default cursor.
+                                                    ui.ctx()
+                                                        .set_cursor_icon(egui::CursorIcon::Default);
+                                                }
                                             }
                                         },
                                     );
@@ -551,6 +556,27 @@ mod tests {
 
         assert_eq!(state.borrow().selected_log_id, Some(target_id));
         assert!(!state.borrow().follow_latest);
+    }
+
+    #[test]
+    fn hovering_log_row_text_keeps_default_cursor() {
+        let logs = RuntimeLogFilter::default();
+        add_test_logs(&logs);
+        let state = std::cell::RefCell::new(LogPanelState {
+            open: true,
+            ..LogPanelState::default()
+        });
+        let mut harness = Harness::builder().allow_missing_glyphs().build_ui(|ui| {
+            render_if_open(ui, &mut state.borrow_mut(), &logs);
+        });
+
+        harness.get_by_label("needle message ").hover();
+        harness.run();
+
+        assert_eq!(
+            harness.ctx.output(|output| output.cursor_icon),
+            egui::CursorIcon::Default
+        );
     }
 
     #[test]
