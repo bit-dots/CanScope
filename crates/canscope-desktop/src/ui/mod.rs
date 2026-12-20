@@ -5,6 +5,7 @@ pub mod frame_table_settings;
 pub mod log_panel;
 pub mod new_project;
 pub mod playback;
+pub mod project_loading;
 pub mod resource;
 pub mod ribbon;
 pub mod settings;
