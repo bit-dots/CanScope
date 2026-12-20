@@ -1,6 +1,6 @@
+use canscope_app_core::LoadState;
 use egui::{CornerRadius, Response, Ui, WidgetText};
 use egui_lucide::{Lucide, LucideIcon};
-use canscope_app_core::LoadState;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[allow(dead_code)]
@@ -624,11 +624,7 @@ pub fn dialog(
     }
 }
 
-pub fn render_trace_loading_overlay(
-    ctx: &egui::Context,
-    visible: bool,
-    load: &LoadState,
-) {
+pub fn render_trace_loading_overlay(ctx: &egui::Context, visible: bool, load: &LoadState) {
     let palette = crate::theme::palette(ctx);
     let frame = egui::Frame::new()
         .fill(if visible {
