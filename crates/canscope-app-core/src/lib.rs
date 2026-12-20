@@ -14,7 +14,7 @@ mod state;
 mod tasks;
 
 pub use canscope_dbc::DecodedSignal;
-pub use canscope_playback::{LoopScope, PlaybackFrame, PlaybackMode};
+pub use canscope_playback::{LoopScope, PlaybackFrame, PlaybackMode, PlaybackSpeed};
 pub use chart::{
     ChartSignalRef, ChartViewState, ChartWindowState, LaneMode, MAX_SPAN_SECS, MIN_SPAN_SECS,
     TimeFormat, XView, YOverride, clamp_range, clamp_span, follow_range, format_axis_tick,
