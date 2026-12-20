@@ -18,7 +18,6 @@ const START_ACTION_WIDTH: f32 = 340.0;
 const RECENT_DIVIDER_PADDING: f32 = 24.0;
 const ACTION_HEIGHT: f32 = 46.0;
 const START_CONTENT_HEIGHT: f32 = 233.0;
-const START_RESTORING_EXTRA_HEIGHT: f32 = 26.0;
 const START_ERROR_EXTRA_HEIGHT: f32 = 56.0;
 const RECENT_ROW_HEIGHT: f32 = 58.0;
 const RECENT_ROW_GAP: f32 = 4.0;
@@ -53,7 +52,6 @@ pub fn render(
     root: &mut Ui,
     recent_projects: &[RecentProjectEntry],
     restore_last_project_on_startup: &mut bool,
-    restoring_last_project: bool,
     project_error: Option<&str>,
 ) -> Vec<WelcomeAction> {
     let palette = crate::theme::palette(root.ctx());
@@ -83,7 +81,6 @@ pub fn render(
                 horizontal_padding,
                 recent_projects,
                 restore_last_project_on_startup,
-                restoring_last_project,
                 project_error,
                 &mut actions,
             );
@@ -143,7 +140,6 @@ fn render_launchpad(
     horizontal_padding: f32,
     recent_projects: &[RecentProjectEntry],
     restore_last_project_on_startup: &mut bool,
-    restoring_last_project: bool,
     project_error: Option<&str>,
     actions: &mut Vec<WelcomeAction>,
 ) {
@@ -172,7 +168,6 @@ fn render_launchpad(
                     ui,
                     body_width,
                     restore_last_project_on_startup,
-                    restoring_last_project,
                     project_error,
                     actions,
                     true,
@@ -197,9 +192,6 @@ fn render_launchpad(
             .layout(Layout::top_down(Align::Min).with_main_align(Align::Center)),
     );
     let mut start_height = START_CONTENT_HEIGHT;
-    if restoring_last_project {
-        start_height += START_RESTORING_EXTRA_HEIGHT;
-    }
     if project_error.is_some() {
         start_height += START_ERROR_EXTRA_HEIGHT;
     }
@@ -208,7 +200,6 @@ fn render_launchpad(
         &mut start,
         start_width,
         restore_last_project_on_startup,
-        restoring_last_project,
         project_error,
         actions,
         false,
@@ -242,19 +233,13 @@ fn render_launchpad(
             .max_rect(restore_rect)
             .layout(Layout::top_down(Align::Center).with_main_align(Align::Center)),
     );
-    render_restore_setting(
-        &mut restore_ui,
-        restore_last_project_on_startup,
-        restoring_last_project,
-        actions,
-    );
+    render_restore_setting(&mut restore_ui, restore_last_project_on_startup, actions);
 }
 
 fn render_start(
     ui: &mut Ui,
     width: f32,
     restore_last_project_on_startup: &mut bool,
-    restoring_last_project: bool,
     project_error: Option<&str>,
     actions: &mut Vec<WelcomeAction>,
     show_restore_setting: bool,
@@ -283,80 +268,58 @@ fn render_start(
     );
     ui.add_space(30.0);
 
-    if restoring_last_project {
-        ui.horizontal(|ui| {
-            ui.spinner();
-            ui.label(
-                RichText::new("正在恢复上次工程…")
-                    .font(theme::sans_font(SECONDARY_FONT_SIZE, 400))
-                    .color(palette.text_secondary),
-            );
-        });
-        ui.add_space(12.0);
-    }
-
     if let Some(error) = project_error {
         render_error(ui, action_width, error, actions);
         ui.add_space(20.0);
     }
 
-    ui.add_enabled_ui(!restoring_last_project, |ui| {
-        let button_size = Vec2::new(action_width, ACTION_HEIGHT);
-        if components::button_with_icon_sized(
-            ui,
-            Lucide::Plus,
-            "新建工程",
-            ButtonVariant::WelcomePrimary,
-            button_size,
-        )
-        .clicked()
-        {
-            actions.push(WelcomeAction::NewProject);
-        }
-        ui.add_space(10.0);
-        if components::button_with_icon_sized(
-            ui,
-            Lucide::FolderOpen,
-            "打开工程",
-            ButtonVariant::WelcomeSecondary,
-            button_size,
-        )
-        .clicked()
-        {
-            actions.push(WelcomeAction::OpenProject);
-        }
-    });
+    let button_size = Vec2::new(action_width, ACTION_HEIGHT);
+    if components::button_with_icon_sized(
+        ui,
+        Lucide::Plus,
+        "新建工程",
+        ButtonVariant::WelcomePrimary,
+        button_size,
+    )
+    .clicked()
+    {
+        actions.push(WelcomeAction::NewProject);
+    }
+    ui.add_space(10.0);
+    if components::button_with_icon_sized(
+        ui,
+        Lucide::FolderOpen,
+        "打开工程",
+        ButtonVariant::WelcomeSecondary,
+        button_size,
+    )
+    .clicked()
+    {
+        actions.push(WelcomeAction::OpenProject);
+    }
     if show_restore_setting {
         ui.add_space(18.0);
-        render_restore_setting(
-            ui,
-            restore_last_project_on_startup,
-            restoring_last_project,
-            actions,
-        );
+        render_restore_setting(ui, restore_last_project_on_startup, actions);
     }
 }
 
 fn render_restore_setting(
     ui: &mut Ui,
     restore_last_project_on_startup: &mut bool,
-    restoring_last_project: bool,
     actions: &mut Vec<WelcomeAction>,
 ) {
-    ui.add_enabled_ui(!restoring_last_project, |ui| {
-        if components::checkbox(
-            ui,
-            restore_last_project_on_startup,
-            "启动时恢复上次工程",
-            true,
-        )
-        .changed()
-        {
-            actions.push(WelcomeAction::RestoreLastProjectOnStartupChanged(
-                *restore_last_project_on_startup,
-            ));
-        }
-    });
+    if components::checkbox(
+        ui,
+        restore_last_project_on_startup,
+        "启动时恢复上次工程",
+        true,
+    )
+    .changed()
+    {
+        actions.push(WelcomeAction::RestoreLastProjectOnStartupChanged(
+            *restore_last_project_on_startup,
+        ));
+    }
 }
 
 fn render_error(ui: &mut Ui, width: f32, error: &str, actions: &mut Vec<WelcomeAction>) {
@@ -762,7 +725,7 @@ mod tests {
         let mut harness = Harness::builder().allow_missing_glyphs().build_ui(|ui| {
             actions
                 .borrow_mut()
-                .extend(render(ui, &projects, &mut restore, false, None));
+                .extend(render(ui, &projects, &mut restore, None));
         });
 
         harness
@@ -779,7 +742,7 @@ mod tests {
             .build_ui(|ui| {
                 actions
                     .borrow_mut()
-                    .extend(render(ui, &projects, &mut restore, false, None));
+                    .extend(render(ui, &projects, &mut restore, None));
             });
         harness
             .get_by_role_and_label(egui::Role::Button, "打开工程")
@@ -792,7 +755,7 @@ mod tests {
         let mut harness = Harness::builder().allow_missing_glyphs().build_ui(|ui| {
             actions
                 .borrow_mut()
-                .extend(render(ui, &projects, &mut restore, false, None));
+                .extend(render(ui, &projects, &mut restore, None));
         });
         harness.get_by_label("Engine").click();
         harness.run();
@@ -814,7 +777,7 @@ mod tests {
         let mut harness = Harness::builder().allow_missing_glyphs().build_ui(|ui| {
             actions
                 .borrow_mut()
-                .extend(render(ui, &projects, &mut restore, false, None));
+                .extend(render(ui, &projects, &mut restore, None));
         });
 
         harness
@@ -834,7 +797,7 @@ mod tests {
         let mut harness = Harness::builder().allow_missing_glyphs().build_ui(|ui| {
             actions
                 .borrow_mut()
-                .extend(render(ui, &projects, &mut restore, false, None));
+                .extend(render(ui, &projects, &mut restore, None));
         });
         harness.get_by_label("启动时恢复上次工程").click();
         harness.run();
@@ -860,7 +823,7 @@ mod tests {
                 .allow_missing_glyphs()
                 .with_size([1280.0, 800.0])
                 .build_ui(|ui| {
-                    render(ui, &projects, &mut restore, false, None);
+                    render(ui, &projects, &mut restore, None);
                 });
             harness.run();
             let shapes = &harness.output().shapes;
@@ -889,7 +852,7 @@ mod tests {
             .with_size([1280.0, 800.0])
             .build_ui(|ui| {
                 expected_right.set(ui.max_rect().right() - PAGE_PADDING);
-                render(ui, &[], &mut restore, false, None);
+                render(ui, &[], &mut restore, None);
             });
         harness.run();
 
@@ -909,7 +872,7 @@ mod tests {
             .allow_missing_glyphs()
             .with_size([1280.0, 800.0])
             .build_ui(|ui| {
-                render(ui, &projects, &mut restore, false, None);
+                render(ui, &projects, &mut restore, None);
             });
         harness.run();
 
@@ -934,7 +897,7 @@ mod tests {
             .allow_missing_glyphs()
             .with_size([1280.0, 800.0])
             .build_ui(|ui| {
-                render(ui, &[], &mut restore, false, None);
+                render(ui, &[], &mut restore, None);
             });
         harness.run();
 
@@ -966,7 +929,7 @@ mod tests {
             .allow_missing_glyphs()
             .with_size([1280.0, 800.0])
             .build_ui(|ui| {
-                render(ui, &[], &mut restore, false, None);
+                render(ui, &[], &mut restore, None);
             });
         harness.run();
 
@@ -990,13 +953,9 @@ mod tests {
         let mut restore = false;
         let actions = std::cell::RefCell::new(Vec::new());
         let mut harness = Harness::builder().allow_missing_glyphs().build_ui(|ui| {
-            actions.borrow_mut().extend(render(
-                ui,
-                &projects,
-                &mut restore,
-                false,
-                Some("无法打开工程"),
-            ));
+            actions
+                .borrow_mut()
+                .extend(render(ui, &projects, &mut restore, Some("无法打开工程")));
         });
 
         harness
@@ -1016,7 +975,7 @@ mod tests {
             .with_size([700.0, 600.0])
             .with_pixels_per_point(1.5)
             .build_ui(|ui| {
-                render(ui, &projects, &mut restore, false, None);
+                render(ui, &projects, &mut restore, None);
             });
 
         harness.run();
