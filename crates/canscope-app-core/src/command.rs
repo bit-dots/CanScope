@@ -1,5 +1,5 @@
 use canscope_chartdata::SeriesKey;
-use canscope_playback::{LoopScope, PlaybackMode};
+use canscope_playback::{LoopScope, PlaybackMode, PlaybackSpeed};
 use std::path::PathBuf;
 
 use crate::{
@@ -17,7 +17,7 @@ pub enum PlaybackCommand {
     },
     StepForward,
     StepBack,
-    SetSpeed(f64),
+    SetSpeed(PlaybackSpeed),
     SetLoop(bool),
     SetPlaybackMode(PlaybackMode),
     SetLoopScope(LoopScope),
