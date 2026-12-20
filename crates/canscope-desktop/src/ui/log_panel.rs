@@ -250,22 +250,18 @@ pub fn render(
                                                 let entry = filtered_entries[index];
                                                 let selected =
                                                     Some(entry.id) == state.selected_log_id;
-                                                let (row_rect, response) = ui.allocate_exact_size(
+                                                let (row_rect, _) = ui.allocate_exact_size(
                                                     Vec2::new(ui.available_width(), 24.0),
-                                                    Sense::click(),
+                                                    Sense::hover(),
                                                 );
                                                 let row_fill = if selected {
                                                     palette.bg_tertiary
-                                                } else if response.hovered() {
+                                                } else if ui.rect_contains_pointer(row_rect) {
                                                     palette.bg_tertiary
                                                 } else {
                                                     palette.bg_secondary
                                                 };
                                                 ui.painter().rect_filled(row_rect, 0.0, row_fill);
-                                                if response.clicked() {
-                                                    state.selected_log_id = Some(entry.id);
-                                                    state.follow_latest = false;
-                                                }
                                                 ui.scope_builder(
                                                     egui::UiBuilder::new().max_rect(
                                                         row_rect.shrink2(Vec2::new(8.0, 2.0)),
@@ -321,6 +317,18 @@ pub fn render(
                                                         });
                                                     },
                                                 );
+                                                let response = ui.interact(
+                                                    row_rect,
+                                                    ui.make_persistent_id((
+                                                        "runtime-log-row",
+                                                        entry.id,
+                                                    )),
+                                                    Sense::click(),
+                                                );
+                                                if response.clicked() {
+                                                    state.selected_log_id = Some(entry.id);
+                                                    state.follow_latest = false;
+                                                }
                                             }
                                         },
                                     );
@@ -518,6 +526,31 @@ mod tests {
         let latest_row_rect = harness.get_by_label("bulk row 127").rect();
         assert!(latest_row_rect.top() >= header_rect.bottom());
         assert!(harness.query_by_label("导出 CSV").is_some());
+    }
+
+    #[test]
+    fn clicking_log_row_text_selects_that_entry() {
+        let logs = RuntimeLogFilter::default();
+        add_test_logs(&logs);
+        let target_id = logs
+            .entries()
+            .into_iter()
+            .find(|entry| entry.message == "needle message")
+            .unwrap()
+            .id;
+        let state = std::cell::RefCell::new(LogPanelState {
+            open: true,
+            ..LogPanelState::default()
+        });
+        let mut harness = Harness::builder().allow_missing_glyphs().build_ui(|ui| {
+            render_if_open(ui, &mut state.borrow_mut(), &logs);
+        });
+
+        harness.get_by_label("needle message ").click();
+        harness.run();
+
+        assert_eq!(state.borrow().selected_log_id, Some(target_id));
+        assert!(!state.borrow().follow_latest);
     }
 
     #[test]
