@@ -1,10 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use canscope_app_core::{
-    AppState, Command, Event, FrameColumn, FrameDirection, FrameFilter, FrameRow,
-    FrameTimeFormat, FrameType, LoadState, PanelKind, PlaybackStatus, format_frame_time,
+    AppState, Command, Event, FrameColumn, FrameDirection, FrameFilter, FrameRow, FrameTimeFormat,
+    FrameType, LoadState, PanelKind, PlaybackStatus, format_frame_time,
     matches_trace_filter_with_time,
 };
 use egui::{Align, Layout, Sense, Ui, UiBuilder, Vec2};
@@ -24,6 +24,7 @@ const FILTER_DEBOUNCE_SECONDS: f64 = 0.2;
 const DATA_BYTE_WIDTH: f32 = 17.0;
 const DATA_CELL_LEFT_PADDING: f32 = 10.0;
 const DATA_CELL_RIGHT_PADDING: f32 = 2.0;
+const HIGHLIGHT_METRICS_LOG_INTERVAL: Duration = Duration::from_secs(1);
 
 #[derive(Default)]
 pub struct FrameTableState {
@@ -33,6 +34,8 @@ pub struct FrameTableState {
     filter_changed_at: f64,
     cached_filter: Option<FrameFilter>,
     matching_sequences: VecDeque<u64>,
+    matching_payload_lengths: VecDeque<usize>,
+    matching_payload_length_counts: BTreeMap<usize, usize>,
     matching_max_payload_len: usize,
     scanned_until: u64,
     table_paused: bool,
@@ -65,6 +68,8 @@ pub struct FrameTableState {
     last_seen_sequence: u64,
     last_frame_by_key: HashMap<(u8, u32, bool), (u64, canscope_core::CanFrame)>,
     changed_by_sequence: HashMap<u64, (u64, f64)>,
+    changed_sequence_order: VecDeque<u64>,
+    render_metrics: FrameTableMetrics,
     decoded_cache: HashMap<
         (u64, u8, u32, bool, [u8; 64]),
         Result<Vec<canscope_app_core::DecodedSignal>, String>,
@@ -76,15 +81,187 @@ pub struct FrameTableState {
     settings_window: FrameTableSettingsWindow,
 }
 
+#[derive(Default)]
+struct FrameTableMetrics {
+    total: Duration,
+    snapshot: Duration,
+    controls: Duration,
+    refresh: Duration,
+    selection: Duration,
+    table_body: Duration,
+    statusbar: Duration,
+    highlight_refresh: Duration,
+    changed_eviction: Duration,
+    last_frame_retain: Duration,
+    render_calls: u64,
+    highlight_calls: u64,
+    changed_entries: u64,
+    last_frame_entries: u64,
+    new_rows: u64,
+    evicted_rows: u64,
+    last_log: Option<Instant>,
+}
+
+impl FrameTableMetrics {
+    fn record_highlight(
+        &mut self,
+        total: Duration,
+        changed_eviction: Duration,
+        last_frame_retain: Duration,
+        changed_entries: usize,
+        last_frame_entries: usize,
+        new_rows: u64,
+        evicted_rows: u64,
+    ) {
+        self.highlight_refresh += total;
+        self.changed_eviction += changed_eviction;
+        self.last_frame_retain += last_frame_retain;
+        self.highlight_calls += 1;
+        self.changed_entries += changed_entries as u64;
+        self.last_frame_entries += last_frame_entries as u64;
+        self.new_rows += new_rows;
+        self.evicted_rows += evicted_rows;
+    }
+
+    fn record_render(
+        &mut self,
+        total: Duration,
+        snapshot: Duration,
+        controls: Duration,
+        refresh: Duration,
+        selection: Duration,
+        table_body: Duration,
+        statusbar: Duration,
+    ) {
+        self.total += total;
+        self.snapshot += snapshot;
+        self.controls += controls;
+        self.refresh += refresh;
+        self.selection += selection;
+        self.table_body += table_body;
+        self.statusbar += statusbar;
+        self.render_calls += 1;
+
+        let now = Instant::now();
+        let Some(last_log) = self.last_log else {
+            self.last_log = Some(now);
+            return;
+        };
+        let elapsed = now.saturating_duration_since(last_log);
+        if elapsed < HIGHLIGHT_METRICS_LOG_INTERVAL {
+            return;
+        }
+
+        let render_calls = self.render_calls.max(1);
+        let highlight_calls = self.highlight_calls.max(1);
+        let categorized = self
+            .snapshot
+            .saturating_add(self.controls)
+            .saturating_add(self.refresh)
+            .saturating_add(self.selection)
+            .saturating_add(self.table_body)
+            .saturating_add(self.statusbar);
+        let other = self.total.saturating_sub(categorized);
+        tracing::debug!(
+            renders_per_sec = format!("{:.1}", self.render_calls as f64 / elapsed.as_secs_f64()),
+            frame_table_total_avg_us = format!(
+                "{:.1}",
+                self.total.as_secs_f64() * 1_000_000.0 / render_calls as f64
+            ),
+            snapshot_avg_us = format!(
+                "{:.1}",
+                self.snapshot.as_secs_f64() * 1_000_000.0 / render_calls as f64
+            ),
+            controls_avg_us = format!(
+                "{:.1}",
+                self.controls.as_secs_f64() * 1_000_000.0 / render_calls as f64
+            ),
+            refresh_avg_us = format!(
+                "{:.1}",
+                self.refresh.as_secs_f64() * 1_000_000.0 / render_calls as f64
+            ),
+            selection_avg_us = format!(
+                "{:.1}",
+                self.selection.as_secs_f64() * 1_000_000.0 / render_calls as f64
+            ),
+            table_body_avg_us = format!(
+                "{:.1}",
+                self.table_body.as_secs_f64() * 1_000_000.0 / render_calls as f64
+            ),
+            statusbar_avg_us = format!(
+                "{:.1}",
+                self.statusbar.as_secs_f64() * 1_000_000.0 / render_calls as f64
+            ),
+            other_avg_us = format!(
+                "{:.1}",
+                other.as_secs_f64() * 1_000_000.0 / render_calls as f64
+            ),
+            highlight_refresh_avg_us = format!(
+                "{:.1}",
+                self.highlight_refresh.as_secs_f64() * 1_000_000.0 / highlight_calls as f64
+            ),
+            changed_eviction_avg_us = format!(
+                "{:.1}",
+                self.changed_eviction.as_secs_f64() * 1_000_000.0 / highlight_calls as f64
+            ),
+            last_frame_retain_avg_us = format!(
+                "{:.1}",
+                self.last_frame_retain.as_secs_f64() * 1_000_000.0 / highlight_calls as f64
+            ),
+            changed_entries_avg = format!(
+                "{:.0}",
+                self.changed_entries as f64 / highlight_calls as f64
+            ),
+            last_frame_entries_avg = format!(
+                "{:.0}",
+                self.last_frame_entries as f64 / highlight_calls as f64
+            ),
+            new_rows_per_sec = format!("{:.0}", self.new_rows as f64 / elapsed.as_secs_f64()),
+            evicted_rows_per_sec =
+                format!("{:.0}", self.evicted_rows as f64 / elapsed.as_secs_f64()),
+            "frame table render timing"
+        );
+        *self = Self {
+            last_log: Some(now),
+            ..Self::default()
+        };
+    }
+}
+
 impl FrameTableState {
-    fn refresh_matching_max_payload_len(&mut self, log: &FrameLog) {
+    fn evict_expired_change_highlights(&mut self, first_sequence: u64) -> u64 {
+        let mut evicted_rows = 0u64;
+        while self
+            .changed_sequence_order
+            .front()
+            .is_some_and(|sequence| *sequence < first_sequence)
+        {
+            if let Some(sequence) = self.changed_sequence_order.pop_front() {
+                self.changed_by_sequence.remove(&sequence);
+                evicted_rows += 1;
+            }
+        }
+        evicted_rows
+    }
+
+    fn refresh_matching_max_payload_len(&mut self) {
         self.matching_max_payload_len = self
-            .matching_sequences
-            .iter()
-            .filter_map(|sequence| log.row(*sequence))
-            .map(|row| row.frame.payload().len())
-            .max()
-            .unwrap_or(0);
+            .matching_payload_length_counts
+            .last_key_value()
+            .map_or(0, |(payload_len, _)| *payload_len);
+    }
+
+    fn remove_matching_payload_length(&mut self, payload_len: usize) {
+        let Some(count) = self.matching_payload_length_counts.get_mut(&payload_len) else {
+            return;
+        };
+        *count -= 1;
+        if *count == 0 {
+            self.matching_payload_length_counts.remove(&payload_len);
+            if payload_len == self.matching_max_payload_len {
+                self.refresh_matching_max_payload_len();
+            }
+        }
     }
 
     fn refresh_display_snapshot(&mut self, log: &FrameLog, now: f64, refresh_rate: u8) {
@@ -138,6 +315,8 @@ impl FrameTableState {
         let next = log.next_sequence();
         if self.cached_filter.as_ref() != Some(&self.applied_filter) {
             self.matching_sequences.clear();
+            self.matching_payload_lengths.clear();
+            self.matching_payload_length_counts.clear();
             self.matching_max_payload_len = 0;
             self.scanned_until = first;
             self.cached_filter = Some(self.applied_filter.clone());
@@ -145,19 +324,17 @@ impl FrameTableState {
             self.selection_anchor = None;
             self.expanded_rows.clear();
         } else {
-            let mut evicted = false;
             while self
                 .matching_sequences
                 .front()
                 .is_some_and(|sequence| *sequence < first)
             {
                 self.matching_sequences.pop_front();
-                evicted = true;
+                if let Some(payload_len) = self.matching_payload_lengths.pop_front() {
+                    self.remove_matching_payload_length(payload_len);
+                }
             }
             self.scanned_until = self.scanned_until.max(first);
-            if evicted {
-                self.refresh_matching_max_payload_len(log);
-            }
         }
 
         for sequence in self.scanned_until..next {
@@ -180,8 +357,13 @@ impl FrameTableState {
                     formatted_time.as_deref(),
                 ) {
                     self.matching_sequences.push_back(sequence);
-                    self.matching_max_payload_len =
-                        self.matching_max_payload_len.max(row.frame.payload().len());
+                    let payload_len = row.frame.payload().len();
+                    self.matching_payload_lengths.push_back(payload_len);
+                    *self
+                        .matching_payload_length_counts
+                        .entry(payload_len)
+                        .or_default() += 1;
+                    self.matching_max_payload_len = self.matching_max_payload_len.max(payload_len);
                 }
             }
         }
@@ -233,12 +415,19 @@ impl FrameTableState {
     }
 
     fn refresh_change_highlights(&mut self, log: &FrameLog, now: f64) {
+        let refresh_started = Instant::now();
         let first = log.first_sequence();
         let next = log.next_sequence();
-        self.changed_by_sequence
-            .retain(|sequence, _| *sequence >= first);
+        let new_rows = next.saturating_sub(self.last_seen_sequence.max(first));
+        let changed_entries = self.changed_by_sequence.len();
+        let changed_evict_started = Instant::now();
+        let evicted_rows = self.evict_expired_change_highlights(first);
+        let changed_eviction = changed_evict_started.elapsed();
+        let last_frame_entries = self.last_frame_by_key.len();
+        let last_frame_retain_started = Instant::now();
         self.last_frame_by_key
             .retain(|_, (sequence, _)| *sequence >= first);
+        let last_frame_retain = last_frame_retain_started.elapsed();
         for sequence in self.last_seen_sequence.max(first)..next {
             let Some(row) = log.row(sequence) else {
                 continue;
@@ -254,11 +443,21 @@ impl FrameTableState {
                 .unwrap_or_default();
             if changed != 0 {
                 self.changed_by_sequence.insert(sequence, (changed, now));
+                self.changed_sequence_order.push_back(sequence);
             }
             self.last_frame_by_key
                 .insert(key, (sequence, can_frame.clone()));
         }
         self.last_seen_sequence = next;
+        self.render_metrics.record_highlight(
+            refresh_started.elapsed(),
+            changed_eviction,
+            last_frame_retain,
+            changed_entries,
+            last_frame_entries,
+            new_rows,
+            evicted_rows,
+        );
     }
 }
 
@@ -380,9 +579,13 @@ fn render_toolbar(
                     state.selected_previous_timestamp = None;
                     state.selected_byte_index = None;
                     state.matching_sequences.clear();
+                    state.matching_payload_lengths.clear();
+                    state.matching_payload_length_counts.clear();
+                    state.matching_max_payload_len = 0;
                     state.search_matches.clear();
                     state.last_frame_by_key.clear();
                     state.changed_by_sequence.clear();
+                    state.changed_sequence_order.clear();
                 } else {
                     state.clear_confirm_until = Some(now + 2.0);
                 }
@@ -797,17 +1000,20 @@ pub fn render(
     revision: u64,
     start_time: Option<&str>,
 ) -> Vec<Event> {
+    let render_started = Instant::now();
     let palette = crate::theme::palette(ui.ctx());
     let mut events = Vec::new();
     state.filter.time_format = app_state.settings.frame.time_format;
     let initial_filter = state.filter.clone();
     let now = ui.input(|input| input.time);
+    let snapshot_started = Instant::now();
     state.refresh_display_snapshot(log, now, app_state.settings.frame.monitor_refresh_rate);
     let display_log = state
         .display_snapshot
         .clone()
         .unwrap_or_else(|| Arc::new(log.clone()));
     let display_log = display_log.as_ref();
+    let snapshot_time = snapshot_started.elapsed();
     if state.decoded_cache_revision != Some(revision) {
         state.decoded_cache.clear();
         state.expanded_rows.clear();
@@ -822,6 +1028,7 @@ pub fn render(
     if state.search_open && ui.input(|input| input.key_pressed(egui::Key::Escape)) {
         state.search_open = false;
     }
+    let controls_started = Instant::now();
     render_toolbar(ui, state, app_state, display_log, now);
     state.settings_window.render(
         ui.ctx(),
@@ -835,6 +1042,8 @@ pub fn render(
         ui.ctx()
             .request_repaint_after(Duration::from_secs_f64(remaining));
     }
+    let controls_time = controls_started.elapsed();
+    let refresh_started = Instant::now();
     let paused_snapshot = state.paused_snapshot.take();
     let displayed_log = paused_snapshot.as_ref().unwrap_or(display_log);
     state.refresh(displayed_log, start_time);
@@ -843,6 +1052,8 @@ pub fn render(
         state.refresh_change_highlights(displayed_log, ui.input(|input| input.time));
     }
     state.paused_snapshot = paused_snapshot;
+    let refresh_time = refresh_started.elapsed();
+    let selection_started = Instant::now();
     let paused_snapshot = state.paused_snapshot.take();
     let display_log = paused_snapshot.as_ref().unwrap_or(display_log);
     let total = state.matching_sequences.len() as u64;
@@ -872,6 +1083,8 @@ pub fn render(
         state.table_paused,
     );
     let table_height = frame_table_body_height(ui);
+    let selection_time = selection_started.elapsed();
+    let table_body_started = Instant::now();
     ui.allocate_ui_with_layout(
         Vec2::new(ui.available_width(), table_height),
         Layout::left_to_right(Align::Min),
@@ -1425,6 +1638,8 @@ pub fn render(
             );
         },
     );
+    let table_body_time = table_body_started.elapsed();
+    let statusbar_started = Instant::now();
     render_statusbar(
         ui,
         state,
@@ -1434,10 +1649,20 @@ pub fn render(
         total,
         display_log.len(),
     );
+    let statusbar_time = statusbar_started.elapsed();
     state.paused_snapshot = paused_snapshot;
     if state.filter != initial_filter {
         events.push(app_state.apply(Command::SetFrameFilter(state.filter.clone())));
     }
+    state.render_metrics.record_render(
+        render_started.elapsed(),
+        snapshot_time,
+        controls_time,
+        refresh_time,
+        selection_time,
+        table_body_time,
+        statusbar_time,
+    );
     events
 }
 
@@ -3029,6 +3254,29 @@ mod tests {
     }
 
     #[test]
+    fn change_highlights_evict_expired_entries_incrementally() {
+        let mut state = FrameTableState::default();
+        for sequence in 0..3 {
+            state.changed_by_sequence.insert(sequence, (u64::MAX, 0.0));
+            state.changed_sequence_order.push_back(sequence);
+        }
+
+        assert_eq!(state.evict_expired_change_highlights(1), 1);
+
+        assert_eq!(
+            state
+                .changed_sequence_order
+                .iter()
+                .copied()
+                .collect::<Vec<_>>(),
+            vec![1, 2]
+        );
+        assert!(!state.changed_by_sequence.contains_key(&0));
+        assert!(state.changed_by_sequence.contains_key(&1));
+        assert!(state.changed_by_sequence.contains_key(&2));
+    }
+
+    #[test]
     fn change_highlights_only_animate_while_unpaused() {
         assert!(should_highlight_changed_bytes(false, true, false));
         assert!(should_highlight_changed_bytes(true, false, true));
@@ -3811,6 +4059,59 @@ mod tests {
         log.append_test_row(frame(2.0, 0x100));
         state.refresh(&log, None);
 
+        assert_eq!(state.matching_max_payload_len, 0);
+    }
+
+    #[test]
+    fn matching_rows_keep_longest_payload_when_shorter_row_is_evicted() {
+        let mut log = FrameLog::default();
+        log.set_limit_test(2);
+        let mut short = frame(0.0, 0x100);
+        if let canscope_core::TraceRecord::Can(frame) = &mut short.frame {
+            frame.dlc = 1;
+        }
+        let mut long = frame(1.0, 0x100);
+        if let canscope_core::TraceRecord::Can(frame) = &mut long.frame {
+            frame.dlc = 8;
+        }
+        log.append_test_row(short);
+        log.append_test_row(long);
+
+        let mut state = FrameTableState::default();
+        state.refresh(&log, None);
+        assert_eq!(state.matching_max_payload_len, 8);
+
+        log.append_test_row(frame(2.0, 0x100));
+        state.refresh(&log, None);
+
+        assert_eq!(state.matching_max_payload_len, 8);
+        assert_eq!(
+            state.matching_sequences.len(),
+            state.matching_payload_lengths.len()
+        );
+    }
+
+    #[test]
+    fn matching_rows_keep_tied_maximum_until_last_matching_row_is_evicted() {
+        let mut log = FrameLog::default();
+        log.set_limit_test(2);
+        for timestamp in [0.0, 1.0] {
+            let mut row = frame(timestamp, 0x100);
+            if let canscope_core::TraceRecord::Can(frame) = &mut row.frame {
+                frame.dlc = 8;
+            }
+            log.append_test_row(row);
+        }
+
+        let mut state = FrameTableState::default();
+        state.refresh(&log, None);
+
+        log.append_test_row(frame(2.0, 0x100));
+        state.refresh(&log, None);
+        assert_eq!(state.matching_max_payload_len, 8);
+
+        log.append_test_row(frame(3.0, 0x100));
+        state.refresh(&log, None);
         assert_eq!(state.matching_max_payload_len, 0);
     }
 
