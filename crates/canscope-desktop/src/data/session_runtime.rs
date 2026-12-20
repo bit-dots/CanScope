@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 use canscope_app_core::{
     CacheSettings, ChannelBinding, ChartSignalRef, DbcConflictPolicy, DbcResource, FrameRow,
     IndexTaskMessage, LoopScope, PlaybackDriver, PlaybackDriverError, PlaybackFrame, PlaybackMode,
-    PlaybackTick, PlaylistEntrySnapshot, ProjectConfig, SessionSnapshot, SourceChannelMapping,
-    start_asc_index_task,
+    PlaybackSpeed, PlaybackTick, PlaylistEntrySnapshot, ProjectConfig, SessionSnapshot,
+    SourceChannelMapping, start_asc_index_task,
 };
 use canscope_chartdata::{
     AppendError, ChartDataStore, MemoryBudget, Precision, SeriesKey, SeriesMeta,
@@ -26,6 +26,69 @@ const MEMORY_PRESSURE_SAMPLE_INTERVAL: Duration = Duration::from_secs(1);
 const SYSTEM_MEMORY_PRESSURE_LOW_WATERMARK: u64 = 1024 * 1024 * 1024;
 const SYSTEM_MEMORY_PRESSURE_RECOVERY: u64 = 1_200 * 1024 * 1024;
 const CACHE_EVICTION_FRACTION: f64 = 0.2;
+const TICK_METRICS_LOG_INTERVAL: Duration = Duration::from_secs(1);
+
+#[derive(Default)]
+struct TickMetrics {
+    driver_tick: Duration,
+    append_decoded: Duration,
+    frame_log_append: Duration,
+    ticks: u64,
+    frames: u64,
+    last_log: Option<Instant>,
+}
+
+impl TickMetrics {
+    fn record(
+        &mut self,
+        driver_tick: Duration,
+        append_decoded: Duration,
+        frame_log_append: Duration,
+        frames: usize,
+    ) {
+        self.driver_tick += driver_tick;
+        self.append_decoded += append_decoded;
+        self.frame_log_append += frame_log_append;
+        self.ticks += 1;
+        self.frames += frames as u64;
+
+        let now = Instant::now();
+        let Some(last) = self.last_log else {
+            self.last_log = Some(now);
+            return;
+        };
+        if now.duration_since(last) >= TICK_METRICS_LOG_INTERVAL {
+            self.log_and_reset();
+        }
+    }
+
+    fn log_and_reset(&mut self) {
+        let ticks = self.ticks.max(1);
+        let total_seconds = self.driver_tick.as_secs_f64()
+            + self.append_decoded.as_secs_f64()
+            + self.frame_log_append.as_secs_f64();
+        let frames_per_second = if total_seconds > 0.0 {
+            self.frames as f64 / total_seconds
+        } else {
+            0.0
+        };
+        tracing::debug!(
+            ticks = self.ticks,
+            frames = self.frames,
+            frames_per_second = format!("{:.0}", frames_per_second),
+            avg_driver_tick_us = format!("{:.1}", self.driver_tick.as_secs_f64() * 1_000_000.0 / ticks as f64),
+            avg_append_decoded_us = format!("{:.1}", self.append_decoded.as_secs_f64() * 1_000_000.0 / ticks as f64),
+            avg_frame_log_us = format!("{:.1}", self.frame_log_append.as_secs_f64() * 1_000_000.0 / ticks as f64),
+            "playback tick phase timing"
+        );
+        self.driver_tick = Duration::ZERO;
+        self.append_decoded = Duration::ZERO;
+        self.frame_log_append = Duration::ZERO;
+        self.ticks = 0;
+        self.frames = 0;
+        self.last_log = Some(Instant::now());
+    }
+}
 
 fn trace_record_is_error(record: &canscope_core::TraceRecord) -> bool {
     matches!(record, canscope_core::TraceRecord::Can(frame) if frame.is_error)
@@ -51,6 +114,7 @@ pub struct SessionRuntime {
     memory_limit_mb: Option<u32>,
     memory_pressure_active: bool,
     last_memory_pressure_sample: Option<Instant>,
+    tick_metrics: TickMetrics,
 }
 
 #[derive(Clone)]
@@ -333,6 +397,7 @@ impl Default for SessionRuntime {
             memory_limit_mb: None,
             memory_pressure_active: false,
             last_memory_pressure_sample: None,
+            tick_metrics: TickMetrics::default(),
         }
     }
 }
@@ -1033,7 +1098,7 @@ impl SessionRuntime {
         self.frame_log.clear();
     }
 
-    pub fn set_speed(&mut self, speed: f64) {
+    pub fn set_speed(&mut self, speed: PlaybackSpeed) {
         self.driver.set_speed(speed);
     }
 
@@ -1087,15 +1152,32 @@ impl SessionRuntime {
     }
 
     pub fn tick(&mut self, now: Instant) -> Result<PlaybackTick, SessionRuntimeError> {
+        let driver_started = Instant::now();
         let tick = self.driver.tick(now)?;
-        self.append_tick(&tick)?;
+        let driver_elapsed = driver_started.elapsed();
+        let frames = tick.frames.len();
+        self.append_tick(&tick, driver_elapsed, frames)?;
         Ok(tick)
     }
 
-    fn append_tick(&mut self, tick: &PlaybackTick) -> Result<(), SessionRuntimeError> {
+    fn append_tick(
+        &mut self,
+        tick: &PlaybackTick,
+        driver_elapsed: Duration,
+        frames: usize,
+    ) -> Result<(), SessionRuntimeError> {
+        let decoded_started = Instant::now();
         self.append_decoded(tick)?;
+        let decoded_elapsed = decoded_started.elapsed();
+
+        let frame_log_started = Instant::now();
         self.frame_log.append_batch(&tick.frames, &self.driver);
-        self.apply_cache_full_policy()
+        let frame_log_elapsed = frame_log_started.elapsed();
+
+        self.apply_cache_full_policy()?;
+        self.tick_metrics
+            .record(driver_elapsed, decoded_elapsed, frame_log_elapsed, frames);
+        Ok(())
     }
 
     fn append_step_tick(&mut self, tick: &PlaybackTick) -> Result<(), SessionRuntimeError> {
@@ -1652,6 +1734,7 @@ mod tests {
         runtime.import_dbc(&dbc_path).unwrap();
         runtime.bind_dbc(0, true, vec![dbc_path.clone()]).unwrap();
         runtime.set_signals(vec![signal]).unwrap();
+        runtime.set_speed(PlaybackSpeed::Max);
         assert_eq!(runtime.snapshot().source_meta.time_origin, 47_730.0);
         assert_eq!(
             runtime.snapshot().source_meta.start_time.as_deref(),
@@ -1675,9 +1758,9 @@ mod tests {
                 .value,
             42.0
         );
-        assert_eq!(runtime.snapshot().playback.state, PlaybackStatus::Playing);
+        assert_eq!(runtime.snapshot().playback.state, PlaybackStatus::Stopped);
         runtime.seek_to(0.0).unwrap();
-        assert_eq!(runtime.snapshot().playback.state, PlaybackStatus::Paused);
+        assert_eq!(runtime.snapshot().playback.state, PlaybackStatus::Stopped);
         assert_eq!(runtime.store.read().session_info().total_samples, 0);
         runtime.play().unwrap();
         let replayed = runtime.tick(Instant::now()).unwrap();
@@ -1718,7 +1801,7 @@ mod tests {
 
         let start = Instant::now();
         let first = runtime.tick(start).unwrap();
-        let second = runtime.tick(start + Duration::from_millis(200)).unwrap();
+        let second = runtime.tick(start + Duration::from_millis(100)).unwrap();
 
         assert_eq!(first.frames[0].timestamp, 0.0);
         assert!((second.frames[0].timestamp - 0.1).abs() < 1e-9);
@@ -1839,30 +1922,32 @@ mod tests {
 
         let start = Instant::now();
         let first = runtime.tick(start).unwrap();
-        let second = runtime.tick(start + Duration::from_millis(25)).unwrap();
+        let second = runtime.tick(start + Duration::from_millis(100)).unwrap();
+        let third = runtime.tick(start + Duration::from_millis(300)).unwrap();
         assert_eq!(first.decoded[0].timestamp, 0.0);
+        assert_eq!(second.decoded[0].timestamp, 0.01);
         assert_eq!(
-            second
+            third
                 .decoded
                 .iter()
                 .map(|sample| sample.timestamp)
                 .collect::<Vec<_>>(),
-            [0.01, 0.02]
+            [0.02, 0.03]
         );
-        assert_eq!(runtime.store.read().session_info().total_samples, 3);
-        assert_eq!(runtime.frame_log().len(), 3);
+        assert_eq!(runtime.store.read().session_info().total_samples, 4);
+        assert_eq!(runtime.frame_log().len(), 4);
         runtime.pause();
 
         let current_step = runtime.step_back().unwrap().unwrap();
         let stepped_back = runtime.step_back().unwrap().unwrap();
 
-        assert_eq!(current_step.decoded[0].timestamp, 0.02);
-        assert!(stepped_back.decoded[0].timestamp < 0.02);
+        assert_eq!(current_step.decoded[0].timestamp, 0.03);
+        assert!((stepped_back.decoded[0].timestamp - 0.02).abs() < 1e-9);
         assert_eq!(
             runtime.latest_timestamp(),
             Some(stepped_back.decoded[0].timestamp)
         );
-        assert_eq!(runtime.store.read().session_info().total_samples, 3);
+        assert_eq!(runtime.store.read().session_info().total_samples, 4);
         assert_eq!(
             runtime
                 .store
@@ -1872,7 +1957,7 @@ mod tests {
                 .value,
             44.0
         );
-        assert_eq!(runtime.frame_log().len(), 5);
+        assert_eq!(runtime.frame_log().len(), 6);
 
         runtime.play().unwrap();
         runtime.tick(Instant::now()).unwrap();
@@ -1948,17 +2033,27 @@ mod tests {
 
         let start = Instant::now();
         let initial = runtime.tick(start).unwrap();
-        let wrapped = runtime
+        let middle = runtime
             .tick(start + std::time::Duration::from_millis(100))
+            .unwrap();
+        let third = runtime
+            .tick(start + std::time::Duration::from_millis(200))
+            .unwrap();
+        let wrapped = runtime
+            .tick(start + std::time::Duration::from_millis(300))
             .unwrap();
 
         assert_eq!(initial.decoded.len(), 1);
-        assert_eq!(wrapped.decoded.first().unwrap().timestamp, 0.01);
-        assert_eq!(wrapped.decoded.last().unwrap().timestamp, 0.0);
+        assert_eq!(initial.decoded[0].timestamp, 0.0);
+        assert_eq!(middle.decoded[0].timestamp, 0.01);
+        assert_eq!(third.decoded[0].timestamp, 0.02);
+        assert_eq!(wrapped.decoded[0].timestamp, 0.0);
         assert_eq!(runtime.store.read().session_info().total_samples, 1);
         let expected_frames = initial
             .frames
             .iter()
+            .chain(&middle.frames)
+            .chain(&third.frames)
             .chain(&wrapped.frames)
             .collect::<Vec<_>>();
         assert_eq!(runtime.frame_log().len(), expected_frames.len());
