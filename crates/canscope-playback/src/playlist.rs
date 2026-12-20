@@ -3,6 +3,7 @@ use std::time::{Duration, Instant};
 
 use canscope_core::TraceRecordStream;
 use canscope_dbc::Dbc;
+use serde::{Deserialize, Serialize};
 
 use crate::engine::{PlaybackEngine, PlaybackFrame, PlaybackState};
 use crate::error::PlaybackError;
@@ -40,6 +41,40 @@ pub enum LoopScope {
     Single,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "mode", rename_all = "camelCase")]
+pub enum PlaybackSpeed {
+    /// Emit 10 * multiplier records per second.
+    Rate { multiplier: f64 },
+    /// Emit records as quickly as the per-tick time budget allows.
+    Max,
+}
+
+impl PlaybackSpeed {
+    pub fn rate(multiplier: f64) -> Self {
+        Self::Rate {
+            multiplier: if multiplier.is_finite() {
+                multiplier.clamp(1.0, 32.0)
+            } else {
+                1.0
+            },
+        }
+    }
+
+    pub fn normalized(self) -> Self {
+        match self {
+            Self::Rate { multiplier } => Self::rate(multiplier),
+            Self::Max => Self::Max,
+        }
+    }
+}
+
+impl Default for PlaybackSpeed {
+    fn default() -> Self {
+        Self::Rate { multiplier: 1.0 }
+    }
+}
+
 /// 串联播放引擎：按列表顺序首尾相连播放多个 CAN 日志文件
 ///
 /// 文件按原始时间戳自动排序。启用复选框的文件参与串联播放：
@@ -48,7 +83,9 @@ pub enum LoopScope {
 pub struct PlaylistEngine<S: TraceRecordStream> {
     entries: Vec<PlaylistEntry<S>>,
     state: PlaybackState,
-    speed: f64,
+    speed: PlaybackSpeed,
+    rate_accumulator: f64,
+    last_rate_sample: Option<Instant>,
     loop_enabled: bool,
     playback_mode: PlaybackMode,
     loop_scope: LoopScope,
@@ -60,7 +97,6 @@ pub struct PlaylistEngine<S: TraceRecordStream> {
     pending_frame: Option<PlaybackFrame>,
     prefetched_frames: VecDeque<PlaybackFrame>,
     source_exhausted: bool,
-    playback_clock: Option<(Instant, f64)>,
     resume_from_stopped_seek: bool,
 }
 
@@ -69,7 +105,9 @@ impl<S: TraceRecordStream> PlaylistEngine<S> {
         Self {
             entries: Vec::new(),
             state: PlaybackState::Stopped,
-            speed: 1.0,
+            speed: PlaybackSpeed::default(),
+            rate_accumulator: 1.0,
+            last_rate_sample: None,
             loop_enabled: false,
             playback_mode: PlaybackMode::Continuous,
             loop_scope: LoopScope::All,
@@ -81,7 +119,6 @@ impl<S: TraceRecordStream> PlaylistEngine<S> {
             pending_frame: None,
             prefetched_frames: VecDeque::new(),
             source_exhausted: false,
-            playback_clock: None,
             resume_from_stopped_seek: false,
         }
     }
@@ -131,25 +168,18 @@ impl<S: TraceRecordStream> PlaylistEngine<S> {
         Ok(())
     }
 
-    pub fn speed(&self) -> f64 {
+    pub fn speed(&self) -> PlaybackSpeed {
         self.speed
     }
 
-    pub fn set_speed(&mut self, speed: f64) {
-        let now = Instant::now();
-        let current_time = self.clock_time(now).or(self.global_time);
-        self.speed = speed.clamp(0.1, 32.0);
-        if self.state == PlaybackState::Playing {
-            if let Some(timestamp) = current_time {
-                self.playback_clock = Some((now, timestamp));
-            }
-        }
+    pub fn set_speed(&mut self, speed: PlaybackSpeed) {
+        self.speed = speed.normalized();
+        self.last_rate_sample = None;
     }
 
-    fn clock_time(&self, now: Instant) -> Option<f64> {
-        self.playback_clock.map(|(started, media_started)| {
-            media_started + now.saturating_duration_since(started).as_secs_f64() * self.speed
-        })
+    fn reset_rate_clock(&mut self) {
+        self.rate_accumulator = 1.0;
+        self.last_rate_sample = None;
     }
 
     pub fn set_loop(&mut self, enabled: bool) {
@@ -274,13 +304,13 @@ impl<S: TraceRecordStream> PlaylistEngine<S> {
         self.global_time = None;
         self.global_frame_count = 0;
         self.clear_pending_frames();
-        self.playback_clock = None;
+        self.reset_rate_clock();
         self.resume_from_stopped_seek = false;
     }
 
     /// 添加文件到播放列表，自动按 start_time 排序后重新计算全局偏移
     pub fn add_entry(&mut self, entry: PlaylistEntry<S>) {
-        let current_position = self.current_timeline_position(Instant::now());
+        let current_position = self.current_timeline_position();
         self.entries.push(entry);
         self.sort_and_recalc_offsets();
         self.rebase_current_position(current_position);
@@ -293,7 +323,7 @@ impl<S: TraceRecordStream> PlaylistEngine<S> {
         }
         let was_current = index == self.current_entry_index;
         let previous_state = self.state;
-        let current_position = self.current_timeline_position(Instant::now());
+        let current_position = self.current_timeline_position();
         self.entries.remove(index);
         if index < self.current_entry_index {
             self.current_entry_index -= 1;
@@ -321,7 +351,7 @@ impl<S: TraceRecordStream> PlaylistEngine<S> {
         }
         let was_current = index == self.current_entry_index;
         let previous_state = self.state;
-        let current_position = self.current_timeline_position(Instant::now());
+        let current_position = self.current_timeline_position();
         if let Some(entry) = self.entries.get_mut(index) {
             entry.enabled = enabled;
         }
@@ -363,7 +393,7 @@ impl<S: TraceRecordStream> PlaylistEngine<S> {
         if from >= self.entries.len() || to >= self.entries.len() || from == to {
             return;
         }
-        let current_position = self.current_timeline_position(Instant::now());
+        let current_position = self.current_timeline_position();
         let entry = self.entries.remove(from);
         self.entries.insert(to, entry);
         if self.current_entry_index == from {
@@ -397,9 +427,9 @@ impl<S: TraceRecordStream> PlaylistEngine<S> {
         self.recalc_offsets();
     }
 
-    fn current_timeline_position(&self, now: Instant) -> Option<(f64, f64)> {
+    fn current_timeline_position(&self) -> Option<(f64, f64)> {
         let entry = self.entries.get(self.current_entry_index)?;
-        let timestamp = self.clock_time(now).or(self.global_time)?;
+        let timestamp = self.global_time?;
         Some((timestamp, entry.global_start_offset))
     }
 
@@ -416,9 +446,6 @@ impl<S: TraceRecordStream> PlaylistEngine<S> {
         if let Some(timestamp) = self.global_time.as_mut() {
             *timestamp = new_timestamp;
         }
-        if self.playback_clock.is_some() {
-            self.playback_clock = Some((Instant::now(), new_timestamp));
-        }
         if let Some(frame) = self.pending_frame.as_mut() {
             frame.set_timestamp(frame.timestamp + shift);
         }
@@ -433,7 +460,7 @@ impl<S: TraceRecordStream> PlaylistEngine<S> {
         previous_state: PlaybackState,
     ) -> Result<(), PlaybackError> {
         self.clear_pending_frames();
-        self.playback_clock = None;
+        self.last_rate_sample = None;
         self.resume_from_stopped_seek = false;
 
         if previous_state == PlaybackState::Stopped {
@@ -457,9 +484,6 @@ impl<S: TraceRecordStream> PlaylistEngine<S> {
             let timestamp = self.entries[index].global_start_offset;
             self.global_time = Some(timestamp);
             self.state = previous_state;
-            if self.state == PlaybackState::Playing {
-                self.playback_clock = Some((Instant::now(), timestamp));
-            }
             return Ok(());
         }
 
@@ -554,16 +578,14 @@ impl<S: TraceRecordStream> PlaylistEngine<S> {
         match self.state {
             PlaybackState::Stopped => {
                 if self.resume_from_stopped_seek {
-                    if let (Some(timestamp), Some(entry)) = (
-                        self.global_time,
-                        self.entries.get_mut(self.current_entry_index),
-                    ) {
-                        if entry.enabled {
-                            entry.engine.play();
-                            entry.engine.set_dbcs(self.dbcs.clone());
-                            self.playback_clock = Some((Instant::now(), timestamp));
-                            self.state = PlaybackState::Playing;
-                        }
+                    if self.global_time.is_some()
+                        && let Some(entry) = self.entries.get_mut(self.current_entry_index)
+                        && entry.enabled
+                    {
+                        entry.engine.play();
+                        entry.engine.set_dbcs(self.dbcs.clone());
+                        self.state = PlaybackState::Playing;
+                        self.last_rate_sample = None;
                     }
                     self.resume_from_stopped_seek = false;
                 } else {
@@ -572,7 +594,7 @@ impl<S: TraceRecordStream> PlaylistEngine<S> {
                     self.global_time = None;
                     self.global_frame_count = 0;
                     self.clear_pending_frames();
-                    self.playback_clock = None;
+                    self.reset_rate_clock();
                     if self
                         .entries
                         .get(self.current_entry_index)
@@ -585,10 +607,7 @@ impl<S: TraceRecordStream> PlaylistEngine<S> {
             }
             PlaybackState::Paused => {
                 self.state = PlaybackState::Playing;
-                let timestamp = self
-                    .global_time
-                    .or_else(|| self.next_pending_frame().map(|frame| frame.timestamp));
-                self.playback_clock = timestamp.map(|timestamp| (Instant::now(), timestamp));
+                self.last_rate_sample = None;
             }
             PlaybackState::Playing => {}
         }
@@ -597,9 +616,8 @@ impl<S: TraceRecordStream> PlaylistEngine<S> {
 
     pub fn pause(&mut self) {
         if self.state == PlaybackState::Playing {
-            self.global_time = self.clock_time(Instant::now()).or(self.global_time);
             self.state = PlaybackState::Paused;
-            self.playback_clock = None;
+            self.last_rate_sample = None;
         }
     }
 
@@ -608,7 +626,7 @@ impl<S: TraceRecordStream> PlaylistEngine<S> {
         self.global_time = None;
         self.global_frame_count = 0;
         self.clear_pending_frames();
-        self.playback_clock = None;
+        self.reset_rate_clock();
         self.resume_from_stopped_seek = false;
         self.reset_all_entries();
     }
@@ -771,7 +789,7 @@ impl<S: TraceRecordStream> PlaylistEngine<S> {
         Ok(batch)
     }
 
-    /// Return only frames whose log timestamps have elapsed at the selected playback speed.
+    /// Return frames at the selected record rate, regardless of timestamp gaps.
     pub fn next_batch_timed(
         &mut self,
         max_count: usize,
@@ -790,28 +808,24 @@ impl<S: TraceRecordStream> PlaylistEngine<S> {
             return Ok(Vec::new());
         }
 
-        if self.playback_clock.is_none() {
-            if let Some(frame) = self.take_pending_frame() {
-                self.playback_clock = Some((now, frame.timestamp));
-                self.global_time = Some(frame.timestamp);
-                self.global_frame_count += 1;
-                return Ok(vec![frame]);
+        let target = match self.speed {
+            PlaybackSpeed::Max => usize::MAX,
+            PlaybackSpeed::Rate { multiplier } => {
+                if let Some(last) = self.last_rate_sample {
+                    let elapsed = now.saturating_duration_since(last).as_secs_f64();
+                    self.rate_accumulator += elapsed * 10.0 * multiplier;
+                }
+                self.last_rate_sample = Some(now);
+                let frames_due = self.rate_accumulator.floor();
+                self.rate_accumulator -= frames_due;
+                frames_due as usize
             }
-
-            let Some(frame) = self.next_batch(1)?.into_iter().next() else {
-                return Ok(Vec::new());
-            };
-            self.playback_clock = Some((now, frame.timestamp));
-            return Ok(vec![frame]);
         }
-
-        let (clock_started, media_started) = self.playback_clock.expect("clock was initialized");
-        let elapsed = now.saturating_duration_since(clock_started).as_secs_f64();
-        let mut playback_time = media_started + elapsed * self.speed;
+        .min(max_count);
         let started = Instant::now();
-        let mut batch = Vec::with_capacity(max_count.min(TIMED_PREFETCH_BATCH_SIZE));
+        let mut batch = Vec::with_capacity(target.min(TIMED_PREFETCH_BATCH_SIZE));
 
-        while batch.len() < max_count && started.elapsed() < time_budget {
+        while batch.len() < target && started.elapsed() < time_budget {
             if self.pending_frame.is_none() {
                 self.pending_frame = self.prefetched_frames.pop_front();
             }
@@ -836,18 +850,6 @@ impl<S: TraceRecordStream> PlaylistEngine<S> {
                 self.prefetched_frames.extend(frames);
             }
 
-            let frame_timestamp = self
-                .next_pending_frame()
-                .expect("pending frame was loaded")
-                .timestamp;
-            if self.global_time.is_some_and(|last| frame_timestamp < last) {
-                self.playback_clock = Some((now, frame_timestamp));
-                playback_time = frame_timestamp;
-            }
-            if frame_timestamp > playback_time {
-                break;
-            }
-
             let frame = self.take_pending_frame().expect("pending frame was loaded");
             self.global_time = Some(frame.timestamp);
             self.global_frame_count += 1;
@@ -857,7 +859,7 @@ impl<S: TraceRecordStream> PlaylistEngine<S> {
         if self.source_exhausted {
             if self.next_pending_frame().is_none() {
                 self.state = PlaybackState::Stopped;
-                self.playback_clock = None;
+                self.last_rate_sample = None;
                 self.source_exhausted = false;
             } else {
                 self.state = PlaybackState::Playing;
@@ -871,7 +873,7 @@ impl<S: TraceRecordStream> PlaylistEngine<S> {
     pub fn seek_to(&mut self, global_timestamp: f64) -> Result<(), PlaybackError> {
         self.resume_from_stopped_seek = self.state == PlaybackState::Stopped;
         self.clear_pending_frames();
-        self.playback_clock = None;
+        self.reset_rate_clock();
         self.global_time = Some(global_timestamp);
 
         for (i, entry) in self.entries.iter_mut().enumerate() {
@@ -915,17 +917,13 @@ impl<S: TraceRecordStream> PlaylistEngine<S> {
         if total <= 0.0 {
             return None;
         }
-        let current_time = if self.state == PlaybackState::Playing {
-            self.clock_time(Instant::now()).or(self.global_time)
-        } else {
-            self.global_time
-        }?;
+        let current_time = self.global_time?;
         Some((current_time / total).clamp(0.0, 1.0))
     }
 
     /// 前进一帧
     pub fn step_forward(&mut self) -> Result<Option<PlaybackFrame>, PlaybackError> {
-        self.playback_clock = None;
+        self.reset_rate_clock();
         if let Some(frame) = self.take_pending_frame() {
             self.global_time = Some(frame.timestamp);
             self.global_frame_count += 1;
@@ -962,13 +960,13 @@ impl<S: TraceRecordStream> PlaylistEngine<S> {
                 _ => {}
             }
         }
-        self.playback_clock = None;
+        self.reset_rate_clock();
         Ok(result?.into_iter().next())
     }
 
     /// 后退一帧
     pub fn step_back(&mut self) -> Result<Option<PlaybackFrame>, PlaybackError> {
-        self.playback_clock = None;
+        self.reset_rate_clock();
         self.rewind_pending_tail()?;
         if self.entries.is_empty() {
             return Ok(None);
@@ -1164,14 +1162,14 @@ mod tests {
 
     fn timed_engine_with_frames(count: usize) -> PlaylistEngine<MockStream> {
         let frames: Vec<_> = (0..count)
-            .map(|index| make_frame(index as f64 / 4_000.0, index as u32))
+            .map(|index| make_frame(index as f64 * 10.0, index as u32))
             .collect();
         let mut engine = PlaylistEngine::new();
         engine.add_entry(PlaylistEntry {
             engine: PlaybackEngine::new(MockStream::new(
                 frames,
                 "2026-01-01T10:00:00",
-                Some(count as f64 / 4_000.0),
+                Some(count.saturating_sub(1) as f64 * 10.0),
             )),
             file_name: "dense.asc".into(),
             file_path: "dense.asc".into(),
@@ -1181,7 +1179,7 @@ mod tests {
             play_start_offset: 0.0,
             play_end_offset: None,
         });
-        engine.set_speed(32.0);
+        engine.set_speed(PlaybackSpeed::Max);
         engine.play().unwrap();
         engine
     }
@@ -1285,16 +1283,15 @@ mod tests {
     }
 
     #[test]
-    fn timed_playback_releases_frames_by_timestamp() {
+    fn rate_playback_releases_frames_without_waiting_for_timestamp_gaps() {
         let stream = MockStream::new(
             vec![
                 make_frame(0.0, 0x100),
-                make_frame(0.02, 0x101),
-                make_frame(0.04, 0x102),
-                make_frame(0.06, 0x103),
+                make_frame(10.0, 0x101),
+                make_frame(100.0, 0x102),
             ],
             "2026-01-01T10:00:00",
-            Some(0.06),
+            Some(100.0),
         );
         let mut engine = PlaylistEngine::new();
         engine.add_entry(PlaylistEntry {
@@ -1310,50 +1307,56 @@ mod tests {
         engine.play().unwrap();
 
         let start = Instant::now();
-        let first = engine.next_batch_timed(100, start).unwrap();
         assert_eq!(
-            first
+            engine
+                .next_batch_timed(100, start)
+                .unwrap()
                 .iter()
                 .map(|frame| frame.can_frame().unwrap().can_id)
                 .collect::<Vec<_>>(),
             [0x100]
         );
+        assert!(
+            engine
+                .next_batch_timed(100, start + Duration::from_millis(50))
+                .unwrap()
+                .is_empty()
+        );
 
         let second = engine
-            .next_batch_timed(100, start + Duration::from_millis(50))
+            .next_batch_timed(100, start + Duration::from_millis(100))
             .unwrap();
         assert_eq!(
             second
                 .iter()
                 .map(|frame| frame.can_frame().unwrap().can_id)
                 .collect::<Vec<_>>(),
-            [0x101, 0x102]
+            [0x101]
         );
 
         let third = engine
-            .next_batch_timed(100, start + Duration::from_millis(100))
+            .next_batch_timed(100, start + Duration::from_millis(300))
             .unwrap();
         assert_eq!(
             third
                 .iter()
                 .map(|frame| frame.can_frame().unwrap().can_id)
                 .collect::<Vec<_>>(),
-            [0x103]
+            [0x102]
         );
     }
 
     #[test]
-    fn dense_timed_playback_emits_more_than_1024_due_frames_in_one_tick() {
+    fn rate_32_emits_320_frames_per_second_even_with_sparse_timestamps() {
         let mut engine = timed_engine_with_frames(3_000);
+        engine.set_speed(PlaybackSpeed::rate(32.0));
         let start = Instant::now();
 
-        assert_eq!(
-            engine
-                .next_batch_timed_with_budget(usize::MAX, start, Duration::from_secs(1))
-                .unwrap()
-                .len(),
-            1
-        );
+        let first = engine
+            .next_batch_timed_with_budget(usize::MAX, start, Duration::from_secs(1))
+            .unwrap();
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].can_frame().unwrap().can_id, 0);
         let batch = engine
             .next_batch_timed_with_budget(
                 usize::MAX,
@@ -1362,14 +1365,32 @@ mod tests {
             )
             .unwrap();
 
-        assert_eq!(batch.len(), 2_999);
-        assert!(batch.len() > 1_024);
+        assert_eq!(batch.len(), 32);
         assert_eq!(batch[0].can_frame().unwrap().can_id, 1);
-        assert_eq!(batch.last().unwrap().can_frame().unwrap().can_id, 2_999);
+        assert_eq!(batch.last().unwrap().can_frame().unwrap().can_id, 32);
     }
 
     #[test]
-    fn dense_timed_playback_preserves_prefetched_frames_across_ticks() {
+    fn max_speed_emits_many_frames_without_dropping_or_reordering() {
+        let mut engine = timed_engine_with_frames(3_000);
+        let start = Instant::now();
+
+        let batch = engine
+            .next_batch_timed_with_budget(usize::MAX, start, Duration::from_secs(1))
+            .unwrap();
+
+        assert_eq!(batch.len(), 3_000);
+        assert!(batch.len() > 1_000);
+        assert!(
+            batch
+                .iter()
+                .enumerate()
+                .all(|(index, frame)| frame.can_frame().unwrap().can_id == index as u32)
+        );
+    }
+
+    #[test]
+    fn max_speed_preserves_prefetched_frames_across_ticks() {
         let mut engine = timed_engine_with_frames(3_000);
         let start = Instant::now();
         let mut frames = engine
@@ -1406,36 +1427,32 @@ mod tests {
     #[test]
     fn step_back_rewinds_unemitted_prefetched_frames() {
         let mut engine = timed_engine_with_frames(1_000);
-        engine.set_speed(1.0);
+        engine.set_speed(PlaybackSpeed::rate(32.0));
         let start = Instant::now();
 
-        assert_eq!(
-            engine
-                .next_batch_timed_with_budget(1, start, Duration::from_secs(1))
-                .unwrap()[0]
-                .can_frame()
-                .unwrap()
-                .can_id,
-            0
-        );
+        let first = engine
+            .next_batch_timed_with_budget(1, start, Duration::from_secs(1))
+            .unwrap();
+        assert_eq!(first[0].can_frame().unwrap().can_id, 0);
         let emitted = engine
             .next_batch_timed_with_budget(
                 usize::MAX,
-                start + Duration::from_millis(2),
+                start + Duration::from_millis(100),
                 Duration::from_secs(1),
             )
             .unwrap();
-        assert_eq!(emitted.last().unwrap().can_frame().unwrap().can_id, 8);
+        assert_eq!(emitted.len(), 32);
+        assert_eq!(emitted.last().unwrap().can_frame().unwrap().can_id, 32);
         assert!(engine.next_pending_frame().is_some());
 
         let stepped_back = engine.step_back().unwrap().unwrap();
-        assert_eq!(stepped_back.can_frame().unwrap().can_id, 8);
+        assert_eq!(stepped_back.can_frame().unwrap().can_id, 32);
         assert!(engine.prefetched_frames.is_empty());
         assert!(engine.pending_frame.is_none());
     }
 
     #[test]
-    fn progress_advances_smoothly_between_sparse_frames() {
+    fn progress_tracks_last_emitted_frame_between_sparse_frames() {
         let stream = MockStream::new(
             vec![make_frame(5.0, 0x100), make_frame(9.0, 0x101)],
             "2026-01-01T10:00:00",
@@ -1452,16 +1469,13 @@ mod tests {
             play_start_offset: 0.0,
             play_end_offset: None,
         });
+        engine.set_speed(PlaybackSpeed::Max);
         engine.play().unwrap();
 
-        let first = engine.next_batch_timed(10, Instant::now()).unwrap();
+        let first = engine.next_batch_timed(1, Instant::now()).unwrap();
         assert_eq!(first.len(), 1);
         assert_eq!(first[0].timestamp, 5.0);
-        std::thread::sleep(Duration::from_millis(20));
-
-        let progress = engine.progress().unwrap();
-        assert!(progress > 0.5);
-        assert!(progress < 0.51);
+        assert_eq!(engine.progress(), Some(0.5));
     }
 
     #[test]
@@ -1487,6 +1501,7 @@ mod tests {
             play_start_offset: 0.0,
             play_end_offset: None,
         });
+        engine.set_speed(PlaybackSpeed::Max);
         engine.play().unwrap();
 
         let first = engine.next_batch_timed(1, Instant::now()).unwrap();
@@ -1594,6 +1609,7 @@ mod tests {
         });
 
         engine.seek_to(1.0).unwrap();
+        engine.set_speed(PlaybackSpeed::Max);
         engine.play().unwrap();
         let frame = engine
             .next_batch_timed(1, Instant::now())
@@ -1608,6 +1624,7 @@ mod tests {
     fn adding_an_earlier_file_keeps_current_file_and_playhead() {
         let mut engine = PlaylistEngine::new();
         engine.add_entry(make_entry("current.asc", "2026-01-01T11:00:00", 0x200, 2));
+        engine.set_speed(PlaybackSpeed::Max);
         engine.play().unwrap();
 
         let first = engine
@@ -1632,6 +1649,7 @@ mod tests {
         let mut engine = PlaylistEngine::new();
         engine.add_entry(make_entry("first.asc", "2026-01-01T10:00:00", 0x100, 1));
         engine.add_entry(make_entry("current.asc", "2026-01-01T11:00:00", 0x200, 1));
+        engine.set_speed(PlaybackSpeed::Max);
         engine.play().unwrap();
         assert_eq!(engine.next_batch(2).unwrap().len(), 2);
         assert_eq!(
@@ -1658,6 +1676,7 @@ mod tests {
         engine.add_entry(make_entry("first.asc", "2026-01-01T10:00:00", 0x100, 1));
         engine.add_entry(make_entry("current.asc", "2026-01-01T11:00:00", 0x200, 1));
         engine.add_entry(make_entry("next.asc", "2026-01-01T12:00:00", 0x300, 1));
+        engine.set_speed(PlaybackSpeed::Max);
         engine.play().unwrap();
         assert_eq!(engine.next_batch(2).unwrap().len(), 2);
         assert_eq!(
@@ -1684,6 +1703,7 @@ mod tests {
         engine.add_entry(make_entry("first.asc", "2026-01-01T10:00:00", 0x100, 1));
         engine.add_entry(make_entry("current.asc", "2026-01-01T11:00:00", 0x200, 1));
         engine.add_entry(make_entry("next.asc", "2026-01-01T12:00:00", 0x300, 1));
+        engine.set_speed(PlaybackSpeed::Max);
         engine.play().unwrap();
         assert_eq!(engine.next_batch(2).unwrap().len(), 2);
         assert_eq!(
@@ -1765,10 +1785,11 @@ mod tests {
             make_frame(0.0, 0x100),
             make_frame(0.1, 0x100),
             make_frame(0.2, 0x100),
+            make_frame(0.3, 0x100),
         ];
         let mut engine = PlaylistEngine::new();
         engine.add_entry(PlaylistEntry {
-            engine: PlaybackEngine::new(MockStream::new(frames, "2026-01-01T10:00:00", Some(0.2))),
+            engine: PlaybackEngine::new(MockStream::new(frames, "2026-01-01T10:00:00", Some(0.3))),
             file_name: "a.asc".into(),
             file_path: "a.asc".into(),
             enabled: true,
@@ -1788,18 +1809,29 @@ mod tests {
         assert_eq!(first[0].can_frame().unwrap().bus_id, 2);
         assert!(first[0].signals.is_none());
 
-        assert!(engine.next_batch_timed(1, start).unwrap().is_empty());
-        assert!(engine.pending_frame.as_ref().unwrap().signals.is_none());
+        let second = engine
+            .next_batch_timed(1, start + Duration::from_millis(100))
+            .unwrap();
+        assert_eq!(second.len(), 1);
+        assert!(second[0].signals.is_none());
+        assert!(
+            engine
+                .next_batch_timed(1, start + Duration::from_millis(100))
+                .unwrap()
+                .is_empty()
+        );
+        assert!(engine.next_pending_frame().unwrap().signals.is_none());
 
         engine
             .set_dbcs(HashMap::from([(2, make_test_dbc())]))
             .unwrap();
 
-        let pending = engine.pending_frame.as_ref().unwrap();
+        let pending = engine.next_pending_frame().unwrap();
         assert_eq!(pending.can_frame().unwrap().bus_id, 2);
         assert_eq!(pending.signals.as_ref().unwrap()[0].name, "TestSignal");
+        engine.set_speed(PlaybackSpeed::Max);
         let after_update = engine
-            .next_batch_timed(2, start + Duration::from_secs(1))
+            .next_batch_timed(2, start + Duration::from_millis(150))
             .unwrap();
         assert_eq!(after_update.len(), 2);
         assert!(after_update.iter().all(|frame| {
@@ -1897,6 +1929,7 @@ mod tests {
     fn changing_mapping_remaps_a_buffered_playback_frame() {
         let mut engine = PlaylistEngine::new();
         engine.add_entry(make_entry("capture.asc", "2026-01-01T10:00:00", 0x100, 2));
+        engine.set_speed(PlaybackSpeed::Max);
         engine
             .set_file_channel_mapping("capture.asc", HashMap::from([(0, 1)]))
             .unwrap();
@@ -1910,15 +1943,12 @@ mod tests {
                 .bus_id,
             1
         );
-        assert!(engine.next_batch_timed(1, now).unwrap().is_empty());
 
         engine
             .set_file_channel_mapping("capture.asc", HashMap::from([(0, 2)]))
             .unwrap();
 
-        let batch = engine
-            .next_batch_timed(1, now + Duration::from_secs(2))
-            .unwrap();
+        let batch = engine.next_batch_timed(1, now).unwrap();
         assert_eq!(batch[0].timestamp, 1.0);
         assert_eq!(batch[0].can_frame().unwrap().bus_id, 2);
     }
@@ -1948,6 +1978,7 @@ mod tests {
         let mut engine = PlaylistEngine::new();
         engine.add_entry(make_empty_entry("empty.asc", "2026-01-01T10:00:00"));
         engine.add_entry(make_entry("frames.asc", "2026-01-01T11:00:00", 0x100, 0));
+        engine.set_speed(PlaybackSpeed::Max);
         engine.set_loop(true);
         engine.play().unwrap();
 
@@ -2104,13 +2135,12 @@ mod tests {
             play_start_offset: 0.0,
             play_end_offset: None,
         });
-        engine.set_speed(4.0);
+        engine.set_speed(PlaybackSpeed::Max);
         engine.set_loop(true);
         engine.play().unwrap();
         let start = Instant::now();
         engine.next_batch_timed(1, start).unwrap();
-        engine.next_batch_timed(1, start).unwrap();
-        assert!(engine.pending_frame.is_some());
+        assert!(engine.next_pending_frame().is_some());
 
         engine.clear();
 
@@ -2120,8 +2150,9 @@ mod tests {
         assert_eq!(engine.global_time(), None);
         assert_eq!(engine.global_frame_count(), 0);
         assert!(engine.pending_frame.is_none());
-        assert!(engine.playback_clock.is_none());
-        assert_eq!(engine.speed(), 4.0);
+        assert!(engine.prefetched_frames.is_empty());
+        assert!(engine.last_rate_sample.is_none());
+        assert_eq!(engine.speed(), PlaybackSpeed::Max);
         assert!(engine.loop_enabled());
     }
 }
