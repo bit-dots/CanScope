@@ -1,8 +1,8 @@
 use std::collections::BTreeSet;
 
 use canscope_app_core::{
-    AppState, Command, Event, FrameTimeFormat, LoopScope, PlaybackCommand, PlaybackMode,
-    LoadState, PlaybackSnapshot, PlaybackStatus, PlaylistEntrySnapshot, SourceChannelMapping,
+    AppState, Command, Event, FrameTimeFormat, LoadState, LoopScope, PlaybackCommand, PlaybackMode,
+    PlaybackSnapshot, PlaybackSpeed, PlaybackStatus, PlaylistEntrySnapshot, SourceChannelMapping,
     format_frame_time,
 };
 use egui::{Align, Align2, Context, Layout, Pos2, Rect, Sense, Stroke, Ui, UiBuilder, Vec2, pos2};
@@ -607,7 +607,7 @@ fn toolbar_icon_button(
     .inner
 }
 
-fn speed_menu_button(ui: &mut Ui, current_speed: f64, next_speed: &mut f64) {
+fn speed_menu_button(ui: &mut Ui, current_speed: PlaybackSpeed, next_speed: &mut PlaybackSpeed) {
     let palette = crate::theme::palette(ui.ctx());
     let button = egui::Button::image(
         crate::ui::components::icon_with_color(Lucide::Gauge, 14.0, palette.text_secondary).image(),
@@ -617,12 +617,19 @@ fn speed_menu_button(ui: &mut Ui, current_speed: f64, next_speed: &mut f64) {
     .corner_radius(4.0)
     .frame_when_inactive(false);
     let (response, _) = egui::containers::menu::MenuButton::from_button(button).ui(ui, |menu| {
-        for option in [0.1, 0.25, 0.5, 0.75, 1.0, 1.5, 2.0, 4.0, 8.0, 16.0, 32.0] {
-            menu.selectable_value(next_speed, option, format!("{option}x"));
+        for option in [1.0, 2.0, 4.0, 8.0, 16.0, 32.0] {
+            let speed = PlaybackSpeed::rate(option);
+            menu.selectable_value(next_speed, speed, format!("{option}x"));
         }
+        menu.separator();
+        menu.selectable_value(next_speed, PlaybackSpeed::Max, "尽可能快");
     });
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "播放速度"));
-    response.on_hover_text(format!("播放速度: {current_speed}x"));
+    let label = match current_speed {
+        PlaybackSpeed::Rate { multiplier } => format!("{multiplier}x"),
+        PlaybackSpeed::Max => "尽可能快".into(),
+    };
+    response.on_hover_text(format!("播放速度: {label}"));
 }
 
 fn toolbar_separator(ui: &mut Ui) {
