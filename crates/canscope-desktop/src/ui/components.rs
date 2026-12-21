@@ -689,7 +689,7 @@ pub fn render_trace_loading_overlay(ctx: &egui::Context, visible: bool, load: &L
     });
 }
 
-fn indeterminate_progress_bar(ui: &mut Ui, width: f32) {
+pub(crate) fn indeterminate_progress_bar(ui: &mut Ui, width: f32) {
     let height = 4.0;
     let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
     let palette = crate::theme::palette(ui.ctx());
