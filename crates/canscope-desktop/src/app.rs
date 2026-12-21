@@ -641,8 +641,14 @@ impl App for CanScopeApp {
             );
             self.dispatch_welcome_actions(actions);
         } else if self.screen == Screen::ProjectLoading {
+            let _ = ui::welcome::render(
+                root,
+                &self.recent_projects,
+                &mut self.state.settings.restore_last_project_on_startup,
+                self.project_error.as_deref(),
+            );
             let message = self.project_open_message();
-            ui::project_loading::render(root, &message);
+            ui::project_loading::render(&root.ctx().clone(), &message);
         } else {
             events.extend(ui::ribbon::render_with_state(
                 root,
