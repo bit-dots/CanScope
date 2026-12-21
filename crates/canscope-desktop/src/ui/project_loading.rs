@@ -3,7 +3,7 @@ use egui::{Align, Context, Layout, RichText, Vec2};
 use crate::theme;
 use crate::ui::components;
 
-const DIALOG_SIZE: Vec2 = Vec2::new(520.0, 148.0);
+const DIALOG_SIZE: Vec2 = Vec2::new(520.0, 120.0);
 const BRAND_ICON_SIZE: f32 = 22.0;
 const BRAND_ICON_BYTES: &[u8] = include_bytes!("../../../../assets/icons/icon.png");
 
@@ -39,12 +39,6 @@ pub fn render(ctx: &Context, message: &str) {
                 ui.add_space(10.0);
                 ui.separator();
                 ui.add_space(10.0);
-                ui.label(
-                    RichText::new("正在准备工程")
-                        .font(theme::sans_font(19.0, 600))
-                        .color(palette.text_primary),
-                );
-                ui.add_space(5.0);
                 ui.horizontal(|ui| {
                     ui.spinner();
                     ui.add(
