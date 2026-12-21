@@ -107,7 +107,7 @@ pub fn render(root: &mut Ui, draft: &mut Option<AppSettings>) -> Option<Settings
 
             let footer_height = 44.0;
             let body_height = (height - 38.0 - footer_height - 2.0).max(0.0);
-            ui.horizontal(|ui| {
+            let row = ui.horizontal(|ui| {
                 let nav_width = (width * 0.22).clamp(168.0, 220.0);
                 ui.allocate_ui_with_layout(
                     egui::vec2(nav_width, body_height),
@@ -148,7 +148,8 @@ pub fn render(root: &mut Ui, draft: &mut Option<AppSettings>) -> Option<Settings
                         );
                     },
                 );
-                ui.separator();
+                let (divider_rect, _) =
+                    ui.allocate_exact_size(egui::vec2(8.0, body_height), egui::Sense::hover());
                 let detail_width = ui.available_width();
                 ui.allocate_ui_with_layout(
                     egui::vec2(detail_width, body_height),
@@ -174,9 +175,15 @@ pub fn render(root: &mut Ui, draft: &mut Option<AppSettings>) -> Option<Settings
                             });
                     },
                 );
+                divider_rect.center().x
             });
 
-            ui.separator();
+            let footer_separator = ui.separator();
+            ui.painter().vline(
+                row.inner,
+                header.bottom()..=footer_separator.rect.center().y,
+                egui::Stroke::new(1.0, palette.border),
+            );
             ui.allocate_ui_with_layout(
                 egui::vec2(width, footer_height),
                 Layout::left_to_right(Align::Center),
@@ -794,6 +801,71 @@ mod tests {
                 .as_ref()
                 .map(|settings| settings.theme_preference),
             Some(ThemePreference::System)
+        );
+    }
+
+    #[test]
+    fn settings_sidebar_divider_matches_header_and_footer_bounds() {
+        let mut draft = Some(AppSettings::default());
+        let expected = std::cell::Cell::new(None);
+        let mut harness = Harness::builder()
+            .allow_missing_glyphs()
+            .with_accessibility_check(false)
+            .with_size([1280.0, 800.0])
+            .build_ui(|ui| {
+                let content = ui.ctx().content_rect();
+                let page_size = egui::vec2(
+                    (content.width() * 0.88).min(1200.0),
+                    (content.height() * 0.84).min(760.0),
+                );
+                let left = content.center().x - page_size.x * 0.5;
+                let nav_width = (page_size.x * 0.22).clamp(168.0, 220.0);
+                expected.set(Some((left + nav_width + 4.0, page_size.x)));
+                let _ = render(ui, &mut draft);
+            });
+
+        harness.run();
+        let (expected_x, page_width) = expected.get().unwrap();
+        let shapes = &harness.output().shapes;
+        let horizontal_page_edges = shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::epaint::Shape::LineSegment { points, .. }
+                    if (points[0].y - points[1].y).abs() < 0.1
+                        && (points[0].x - points[1].x).abs() > page_width * 0.9 =>
+                {
+                    Some(points[0].y)
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        let expected_top = horizontal_page_edges
+            .iter()
+            .copied()
+            .reduce(f32::min)
+            .unwrap();
+        let expected_bottom = horizontal_page_edges
+            .iter()
+            .copied()
+            .reduce(f32::max)
+            .unwrap();
+        let line_segments = shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::epaint::Shape::LineSegment { points, .. } => Some(*points),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        let divider_is_exact = line_segments.iter().any(|points| {
+            (points[0].x - expected_x).abs() < 0.5
+                && (points[1].x - expected_x).abs() < 0.5
+                && (points[0].y.min(points[1].y) - expected_top).abs() < 0.1
+                && (points[0].y.max(points[1].y) - expected_bottom).abs() < 0.1
+        });
+
+        assert!(
+            divider_is_exact,
+            "expected divider x={expected_x}, y={expected_top}..{expected_bottom}; lines={line_segments:?}"
         );
     }
 }
