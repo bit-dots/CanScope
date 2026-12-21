@@ -1,53 +1,47 @@
-use egui::{Align, Layout, RichText, Ui, Vec2};
+use egui::{Align, Context, Layout, RichText, Vec2};
 
 use crate::theme;
 
-const BRAND_ICON_SIZE: f32 = 48.0;
-const BRAND_ICON_BYTES: &[u8] = include_bytes!("../../../../assets/icons/icon.png");
+const DIALOG_SIZE: Vec2 = Vec2::new(520.0, 132.0);
 
-pub fn render(root: &mut Ui, message: &str) {
-    let palette = crate::theme::palette(root.ctx());
-    egui_extras::install_image_loaders(root.ctx());
-    let size = root.available_size_before_wrap();
+pub fn render(ctx: &Context, message: &str) {
+    let palette = crate::theme::palette(ctx);
+    let frame = egui::Frame::new()
+        .fill(palette.bg_secondary)
+        .stroke(egui::Stroke::new(1.0, palette.border))
+        .corner_radius(egui::CornerRadius::same(8))
+        .inner_margin(egui::Margin::symmetric(28, 22));
 
-    egui::Frame::NONE.fill(palette.bg_primary).show(root, |ui| {
-        ui.set_min_size(size);
-        ui.with_layout(
-            Layout::top_down(Align::Center).with_main_align(Align::Center),
-            |ui| {
-                ui.add(
-                    egui::Image::from_bytes("bytes://canscope-loading-brand.png", BRAND_ICON_BYTES)
-                        .fit_to_exact_size(Vec2::splat(BRAND_ICON_SIZE)),
-                );
-                ui.add_space(24.0);
-                ui.label(
-                    RichText::new("正在准备工程")
-                        .font(theme::sans_font(24.0, 600))
-                        .color(palette.text_primary),
-                );
-                ui.add_space(18.0);
-                egui::Frame::new()
-                    .fill(palette.bg_secondary)
-                    .stroke(egui::Stroke::new(1.0, palette.border))
-                    .corner_radius(egui::CornerRadius::same(8))
-                    .inner_margin(egui::Margin::symmetric(20, 16))
-                    .show(ui, |ui| {
-                        ui.set_max_width(520.0);
-                        ui.horizontal(|ui| {
-                            ui.spinner();
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(message)
-                                        .font(theme::cjk_font(13.0, 400))
-                                        .color(palette.text_secondary),
-                                )
-                                .wrap(),
-                            );
-                        });
+    egui::Modal::new(egui::Id::unique(egui::IdSalt::new("project-loading-modal")))
+        .backdrop_color(palette.overlay_bg)
+        .frame(frame)
+        .show(ctx, |ui| {
+            ui.set_min_size(DIALOG_SIZE);
+            ui.set_max_size(DIALOG_SIZE);
+            ui.with_layout(
+                Layout::top_down(Align::Center).with_main_align(Align::Center),
+                |ui| {
+                    ui.label(
+                        RichText::new("正在准备工程")
+                            .font(theme::sans_font(20.0, 600))
+                            .color(palette.text_primary),
+                    );
+                    ui.add_space(14.0);
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(message)
+                                    .font(theme::cjk_font(12.0, 400))
+                                    .color(palette.text_secondary),
+                            )
+                            .wrap(),
+                        );
                     });
-            },
-        );
-    });
+                },
+            );
+        });
+    ctx.request_repaint_after(std::time::Duration::from_millis(33));
 }
 
 #[cfg(test)]
@@ -61,7 +55,7 @@ mod tests {
         let message = "正在预扫描回放文件（1/2）：capture.asc，已索引 100 帧";
         let harness = Harness::builder()
             .allow_missing_glyphs()
-            .build_ui(|ui| render(ui, message));
+            .build_ui(|ui| render(ui.ctx(), message));
 
         harness.get_by_label(message);
     }
