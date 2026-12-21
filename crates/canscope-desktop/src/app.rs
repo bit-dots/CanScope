@@ -475,6 +475,11 @@ impl CanScopeApp {
 }
 
 impl App for CanScopeApp {
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut Frame) {
+        self.poll_project_open_dialog_result();
+        self.poll_project_open_progress(ctx);
+    }
+
     fn ui(&mut self, root: &mut egui::Ui, frame: &mut Frame) {
         let frame_started = Instant::now();
         self.poll_file_dialog_results();
@@ -482,7 +487,6 @@ impl App for CanScopeApp {
         self.poll_dbc_file_dialog_results();
         self.poll_project_save_dialog_result();
         self.poll_runtime_log_export_result();
-        self.poll_project_open_dialog_result();
         self.poll_new_project_folder_dialog_result();
         if let Some(bench) = &self.bench
             && bench.complete()
@@ -513,34 +517,7 @@ impl App for CanScopeApp {
             }
             root.ctx().request_repaint_after(Duration::from_secs(1));
         }
-        match self.session.poll_index_task() {
-            Ok(true) => {
-                if let Some(path) = self.startup_traces.pop_front() {
-                    if let Some(cache_dir) = config::cache_dir() {
-                        self.session.begin_add_asc(path, cache_dir);
-                    } else {
-                        tracing::error!("failed to resolve application cache directory");
-                        self.startup_traces.clear();
-                    }
-                }
-            }
-            Ok(false) => {}
-            Err(error) => {
-                tracing::error!(error = %error, "ASC indexing failed");
-                if self.project_open_stage == Some(ProjectOpenStage::Scanning) {
-                    self.project_error = Some(format!("工程回放文件预扫描失败：{error}"));
-                }
-                self.startup_traces.clear();
-            }
-        }
         let load = self.session.snapshot().load;
-        if project_open_scan_finished(self.project_open_stage, &load) {
-            self.project_open_stage = None;
-            self.screen = Screen::Workspace;
-        }
-        if matches!(&load, canscope_app_core::LoadState::Indexing { .. }) {
-            root.ctx().request_repaint_after(Duration::from_millis(50));
-        }
         let is_indexing = matches!(&load, canscope_app_core::LoadState::Indexing { .. });
         self.trace_load_feedback.sync(is_indexing);
         if let Some(started_at) = self.trace_load_feedback.started_at {
@@ -1031,6 +1008,39 @@ impl CanScopeApp {
                     break;
                 }
             }
+        }
+    }
+
+    fn poll_project_open_progress(&mut self, ctx: &egui::Context) {
+        match self.session.poll_index_task() {
+            Ok(true) => {
+                if let Some(path) = self.startup_traces.pop_front() {
+                    if let Some(cache_dir) = config::cache_dir() {
+                        self.session.begin_add_asc(path, cache_dir);
+                    } else {
+                        tracing::error!("failed to resolve application cache directory");
+                        self.startup_traces.clear();
+                    }
+                }
+            }
+            Ok(false) => {}
+            Err(error) => {
+                tracing::error!(error = %error, "ASC indexing failed");
+                if self.project_open_stage == Some(ProjectOpenStage::Scanning) {
+                    self.project_error = Some(format!("工程回放文件预扫描失败：{error}"));
+                }
+                self.startup_traces.clear();
+            }
+        }
+
+        let load = self.session.snapshot().load;
+        if project_open_scan_finished(self.project_open_stage, &load) {
+            self.project_open_stage = None;
+            self.screen = Screen::Workspace;
+            ctx.request_repaint();
+        }
+        if matches!(load, canscope_app_core::LoadState::Indexing { .. }) {
+            ctx.request_repaint_after(Duration::from_millis(50));
         }
     }
 
