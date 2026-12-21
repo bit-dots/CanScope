@@ -35,7 +35,7 @@ cargo build -p canscope-dbc     # 构建单个 Rust crate
 **交接提示**
 
 - 本文当前可能是**未跟踪文件**，交接前请确保已 `git add` 并提交，否则新环境/新 agent 可能看不到。
-- 新 agent 的第一条指令建议为："阅读 `docs/design/chart-rendering-architecture.md`、`CLAUDE.md` 和 `frontend/src/components/SignalChart.tsx`，按文档 §0/§8 执行，不要重新选型，除非 §2.3 条件被触发。"
+- 新 agent 的第一条指令建议为："阅读 `docs/design/chart-rendering-architecture.md`、`AGENTS.md` 和 `frontend/src/components/SignalChart.tsx`，按文档 §0/§8 执行，不要重新选型，除非 §2.3 条件被触发。"
 - 每完成一个阶段，更新本节的状态与 §7.3 的回归记录。
 
 ---

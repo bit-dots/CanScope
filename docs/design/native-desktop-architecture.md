@@ -36,7 +36,7 @@ cd frontend && npm run build                    # legacy WebView 前端（回退
 
 **交接提示**
 
-- 新 agent 的第一条指令建议："阅读 `docs/design/native-desktop-architecture.md`、`docs/design/chart-rendering-architecture.md`、`CLAUDE.md`，先执行 §7 Spike，不要偏离原生 Rust UI + wgpu 方向。"
+- 新 agent 的第一条指令建议："阅读 `docs/design/native-desktop-architecture.md`、`docs/design/chart-rendering-architecture.md`、`AGENTS.md`，先执行 §7 Spike，不要偏离原生 Rust UI + wgpu 方向。"
 - 本文与旧文档均为未跟踪/新文件时，交接前必须先提交。
 
 ---
