@@ -13,8 +13,8 @@ use crate::chart::renderer::{ChartRenderer, LodInstance};
 use crate::chart::scene::ChartScene;
 use crate::data::client::ChartDataClient;
 use crate::theme::{mono_font, sans_font, signal_color};
+use crate::ui::chart_sidebar::SidebarState;
 use crate::ui::components;
-use crate::ui::sidebar::SidebarState;
 use canscope_chartdata::SeriesKey;
 use wgpu::TextureFormat;
 
@@ -863,8 +863,7 @@ impl ChartSettingsWindow {
             ctx,
             id.with("settings-window"),
             "信号图设置",
-            |ui| {
-                let content_top = ui.max_rect().top();
+            |ui, content_top| {
                 ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
 
                 let body_height =
@@ -879,7 +878,7 @@ impl ChartSettingsWindow {
                             nav.set_min_height(body_height);
                             nav.set_max_height(body_height);
                             nav.painter()
-                                .rect_filled(nav.max_rect(), 0.0, palette.bg_primary);
+                                .rect_filled(nav.max_rect(), 0.0, palette.bg_secondary);
                             nav.spacing_mut().item_spacing.y = 3.0;
                             nav.add_space(16.0);
                             components::settings_modal_nav_item(
