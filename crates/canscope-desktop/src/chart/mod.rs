@@ -859,19 +859,13 @@ impl ChartSettingsWindow {
 
         let mut apply = false;
         let mut cancel = false;
-        let mut close_button = false;
-        let available = (ctx.content_rect().size() - egui::Vec2::splat(24.0)).max(egui::Vec2::ZERO);
-        let size = egui::Vec2::new(640.0, 420.0).min(available);
-        let modal_response = egui::Modal::new(id.with("modal"))
-            .backdrop_color(palette.overlay_bg)
-            .frame(components::settings_modal_frame(ctx))
-            .show(ctx, |ui| {
-                ui.set_min_size(size);
-                ui.set_max_size(size);
+        let window_closed = components::settings_modal_window(
+            ctx,
+            id.with("settings-window"),
+            "信号图设置",
+            |ui| {
+                let content_top = ui.max_rect().top();
                 ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-
-                let header = components::settings_modal_header(ui, "信号图设置");
-                close_button = header.close_clicked;
 
                 let body_height =
                     (ui.available_height() - components::SETTINGS_MODAL_FOOTER_HEIGHT).max(0.0);
@@ -913,7 +907,7 @@ impl ChartSettingsWindow {
                 });
 
                 let footer =
-                    components::settings_modal_footer(ui, "确定", body_row.inner, header.bottom);
+                    components::settings_modal_footer(ui, "确定", body_row.inner, content_top);
                 if footer.reset_clicked {
                     let defaults = ChartViewState::default();
                     draft.snap_to_samples = defaults.snap_to_samples;
@@ -921,10 +915,11 @@ impl ChartSettingsWindow {
                 }
                 apply = footer.confirm_clicked;
                 cancel = footer.cancel_clicked;
-            });
+            },
+        );
 
         let result = apply.then_some(*draft);
-        if apply || cancel || close_button || modal_response.should_close() {
+        if apply || cancel || window_closed {
             self.open = false;
             self.draft = None;
         }
