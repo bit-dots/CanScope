@@ -102,7 +102,10 @@ fn button_impl(
 ) -> Response {
     let palette = crate::theme::palette(ui.ctx());
     let text = text.into();
-    let text = if variant == ButtonVariant::WelcomePrimary {
+    let text = if matches!(
+        variant,
+        ButtonVariant::Accent | ButtonVariant::WelcomePrimary
+    ) {
         text.color(palette.accent_foreground)
     } else {
         text
@@ -129,8 +132,7 @@ fn button_impl(
             .fill(palette.bg_tertiary)
             .stroke(egui::Stroke::NONE)
             .sense(egui::Sense::click()),
-        ButtonVariant::Default => button.fill(palette.bg_tertiary).stroke(egui::Stroke::NONE),
-        ButtonVariant::Accent => button.fill(palette.accent).stroke(egui::Stroke::NONE),
+        ButtonVariant::Default | ButtonVariant::Accent => button.stroke(egui::Stroke::NONE),
         ButtonVariant::Toggle => button
             .fill(palette.accent)
             .stroke(egui::Stroke::new(1.0, palette.accent_hover))
@@ -160,11 +162,35 @@ fn button_impl(
             .corner_radius(CornerRadius::same(6)),
     };
 
-    let response = if let Some(size) = size {
-        ui.add_sized(size, button)
-    } else {
-        ui.add(button)
-    };
+    let response = ui
+        .scope(|ui| {
+            if matches!(variant, ButtonVariant::Default | ButtonVariant::Accent) {
+                let widgets = &mut ui.visuals_mut().widgets;
+                let (inactive_fill, hovered_fill, active_fill) = match variant {
+                    ButtonVariant::Default => (
+                        palette.bg_tertiary,
+                        palette.bg_secondary,
+                        palette.bg_primary,
+                    ),
+                    _ => (
+                        palette.accent,
+                        palette.accent_hover,
+                        palette.accent.gamma_multiply(0.88),
+                    ),
+                };
+                widgets.inactive.bg_fill = inactive_fill;
+                widgets.hovered.bg_fill = hovered_fill;
+                widgets.active.bg_fill = active_fill;
+                widgets.hovered.fg_stroke.color = palette.text_primary;
+                widgets.active.fg_stroke.color = palette.text_primary;
+            }
+            if let Some(size) = size {
+                ui.add_sized(size, button)
+            } else {
+                ui.add(button)
+            }
+        })
+        .inner;
     if response.has_focus() {
         let radius = if matches!(
             variant,
