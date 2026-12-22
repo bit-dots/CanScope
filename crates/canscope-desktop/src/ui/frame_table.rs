@@ -1616,19 +1616,6 @@ pub fn render(
                             );
                             state.auto_follow_offset =
                                 Some((body.content_size.y - body.inner_rect.height()).max(0.0));
-                            if total == 0 {
-                                let icon_rect = egui::Rect::from_center_size(
-                                    body.inner_rect.center(),
-                                    Vec2::splat(40.0),
-                                );
-                                ui.put(
-                                    icon_rect,
-                                    Lucide::Activity
-                                        .size(40.0)
-                                        .color(palette.text_secondary.gamma_multiply(0.3))
-                                        .stroke_width(1.2),
-                                );
-                            }
                             if state.scroll_to_index.is_some() {
                                 state.scroll_to_index = None;
                             }
