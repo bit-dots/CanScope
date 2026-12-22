@@ -8,6 +8,8 @@ use canscope_app_core::{
 use egui::{Align, Align2, Context, Layout, Pos2, Rect, Sense, Stroke, Ui, UiBuilder, Vec2, pos2};
 use egui_lucide::Lucide;
 
+use crate::ui::components;
+
 #[derive(Default)]
 pub struct PlaybackPanelState {
     selected_entries: BTreeSet<usize>,
@@ -1068,41 +1070,19 @@ fn render_settings_modal(
         "playback-settings-modal",
     )))
     .backdrop_color(palette.overlay_bg)
-    .frame(
-        egui::Frame::new()
-            .fill(palette.bg_secondary)
-            .stroke(Stroke::new(1.0, palette.border))
-            .corner_radius(egui::CornerRadius::same(8))
-            .inner_margin(egui::Margin::same(0)),
-    )
+    .frame(components::settings_modal_frame(ctx))
     .show(ctx, |ui| {
         ui.set_min_size(size);
         ui.set_max_size(size);
         ui.spacing_mut().item_spacing = Vec2::ZERO;
-        ui.horizontal(|header| {
-            header.add_space(14.0);
-            header.label(egui::RichText::new("回放设置").font(crate::theme::sans_font(13.0, 600)));
-            header.add_space((header.available_width() - 50.0).max(0.0));
-            if toolbar_icon_button(
-                header,
-                Lucide::X,
-                "关闭",
-                true,
-                false,
-                palette.text_secondary,
-            )
-            .clicked()
-            {
-                close = true;
-            }
-            header.add_space(8.0);
-        });
-        ui.separator();
+        let header = components::settings_modal_header(ui, "回放设置");
+        close = header.close_clicked;
 
-        let content_height = (ui.available_height() - 52.0).max(0.0);
-        ui.horizontal(|body| {
+        let content_height =
+            (ui.available_height() - components::SETTINGS_MODAL_FOOTER_HEIGHT).max(0.0);
+        let body_row = ui.horizontal(|body| {
             body.allocate_ui_with_layout(
-                Vec2::new(168.0, content_height),
+                Vec2::new(components::SETTINGS_MODAL_NAV_WIDTH, content_height),
                 Layout::top_down(Align::Min),
                 |nav| {
                     nav.painter()
@@ -1113,19 +1093,21 @@ fn render_settings_modal(
                         (PlaybackSettingsCategory::LoopScope, "循环范围"),
                     ] {
                         let selected = panel_state.settings_category == category;
-                        if nav
-                            .add_sized(
-                                Vec2::new(148.0, 30.0),
-                                egui::Button::new(label).selected(selected),
-                            )
-                            .clicked()
+                        if components::settings_modal_nav_item(
+                            nav,
+                            nav.scope_id().with(("playback-settings-category", label)),
+                            label,
+                            selected,
+                        )
+                        .clicked()
                         {
                             panel_state.settings_category = category;
                         }
                     }
                 },
             );
-            body.separator();
+            let (divider_rect, _) =
+                body.allocate_exact_size(Vec2::new(8.0, content_height), egui::Sense::hover());
             body.add_space(26.0);
             body.allocate_ui_with_layout(
                 Vec2::new(body.available_width().max(0.0), content_height),
@@ -1192,33 +1174,24 @@ fn render_settings_modal(
                     }
                 },
             );
+            divider_rect.center().x
         });
-        ui.separator();
-        ui.horizontal(|footer| {
-            footer.add_space(16.0);
-            if footer.button("恢复默认").clicked() {
-                mode = PlaybackMode::Continuous;
-                scope = LoopScope::All;
-            }
-            footer.with_layout(Layout::right_to_left(Align::Center), |actions| {
-                if actions.button("确定").clicked() {
-                    apply = true;
-                }
-                if actions.button("取消").clicked() {
-                    cancel = true;
-                }
-                actions.add_space(8.0);
-            });
-        });
+        let footer = components::settings_modal_footer(ui, "确定", body_row.inner, header.bottom);
+        if footer.reset_clicked {
+            mode = PlaybackMode::Continuous;
+            scope = LoopScope::All;
+        }
+        apply = footer.confirm_clicked;
+        cancel = footer.cancel_clicked;
     });
 
+    close |= response.should_close();
     if apply {
         events.push(state.apply(Command::Playback(PlaybackCommand::SetPlaybackMode(mode))));
         events.push(state.apply(Command::Playback(PlaybackCommand::SetLoopScope(scope))));
     }
-    panel_state.settings_draft =
-        (!apply && !cancel && !close && !response.should_close()).then_some((mode, scope));
-    if apply || cancel || close || response.should_close() {
+    panel_state.settings_draft = (!apply && !cancel && !close).then_some((mode, scope));
+    if apply || cancel || close {
         panel_state.settings_open = false;
         panel_state.settings_draft = None;
     }
