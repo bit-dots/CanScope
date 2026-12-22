@@ -559,9 +559,12 @@ mod tests {
         let _ = harness.get_by_label("硬件映射");
         let _ = harness.get_by_label("数据库");
         let _ = harness.get_by_label("engine.dbc");
-        let _ = harness.get_by_label("确定");
-        let _ = harness.get_by_label("应用");
-        let _ = harness.get_by_label("取消");
+        let confirm = harness.get_by_label("确定").rect();
+        let apply = harness.get_by_label("应用").rect();
+        let cancel = harness.get_by_label("取消").rect();
+        assert!(cancel.left() > harness.ctx.content_rect().center().x);
+        assert!(cancel.right() < apply.left());
+        assert!(apply.right() < confirm.left());
     }
 
     #[test]
