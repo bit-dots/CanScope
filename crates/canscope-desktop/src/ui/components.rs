@@ -213,14 +213,10 @@ fn button_impl(
     response
 }
 
-pub(crate) const SETTINGS_MODAL_HEADER_HEIGHT: f32 = 48.0;
 pub(crate) const SETTINGS_MODAL_FOOTER_HEIGHT: f32 = 52.0;
 pub(crate) const SETTINGS_MODAL_NAV_WIDTH: f32 = 176.0;
-
-pub(crate) struct SettingsModalHeaderResponse {
-    pub close_clicked: bool,
-    pub bottom: f32,
-}
+const SETTINGS_WINDOW_DEFAULT_SIZE: egui::Vec2 = egui::vec2(900.0, 640.0);
+const SETTINGS_WINDOW_MIN_SIZE: egui::Vec2 = egui::vec2(720.0, 520.0);
 
 pub(crate) struct SettingsModalFooterResponse {
     pub reset_clicked: bool,
@@ -228,66 +224,126 @@ pub(crate) struct SettingsModalFooterResponse {
     pub confirm_clicked: bool,
 }
 
-pub(crate) fn settings_modal_frame(ctx: &egui::Context) -> egui::Frame {
+struct ModalWindowHeaderResponse {
+    close_clicked: bool,
+    rect: egui::Rect,
+}
+
+pub(crate) fn modal_window_frame(ctx: &egui::Context) -> egui::Frame {
     let palette = crate::theme::palette(ctx);
     egui::Frame::new()
         .fill(palette.bg_secondary)
         .stroke(egui::Stroke::new(1.0, palette.border))
-        .corner_radius(CornerRadius::same(8))
+        .corner_radius(CornerRadius::same(6))
         .inner_margin(egui::Margin::same(0))
 }
 
-pub(crate) fn settings_modal_header(ui: &mut Ui, title: &str) -> SettingsModalHeaderResponse {
+fn modal_window_header(ui: &mut Ui, id: egui::Id, title: &str) -> ModalWindowHeaderResponse {
     let palette = crate::theme::palette(ui.ctx());
-    let (rect, _) = ui.allocate_exact_size(
-        egui::vec2(ui.available_width(), SETTINGS_MODAL_HEADER_HEIGHT),
-        egui::Sense::hover(),
+    let (rect, _) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 36.0), egui::Sense::hover());
+    ui.painter().rect_filled(
+        rect,
+        egui::CornerRadius {
+            nw: 5,
+            ne: 5,
+            sw: 0,
+            se: 0,
+        },
+        palette.bg_secondary,
     );
-    ui.painter().rect_filled(rect, 0.0, palette.bg_secondary);
+    ui.painter().text(
+        rect.left_center() + egui::vec2(12.0, 0.0),
+        egui::Align2::LEFT_CENTER,
+        title,
+        crate::theme::sans_font(12.0, 600),
+        palette.text_primary,
+    );
+    let drag_rect =
+        egui::Rect::from_min_max(rect.min, egui::pos2(rect.right() - 44.0, rect.bottom()));
+    ui.interact(drag_rect, id.with("drag"), egui::Sense::drag());
+
+    let close_rect = egui::Rect::from_center_size(
+        egui::pos2(rect.right() - 24.0, rect.center().y),
+        egui::vec2(24.0, 24.0),
+    );
+    let close_response = ui.interact(close_rect, id.with("close"), egui::Sense::click());
+    if close_response.hovered() {
+        ui.painter()
+            .rect_filled(close_rect, CornerRadius::same(4), palette.bg_tertiary);
+    }
+    ui.put(
+        close_rect.shrink(5.0),
+        icon_with_color(Lucide::X, 14.0, palette.text_secondary),
+    );
+    close_response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "关闭"));
+
     ui.painter().hline(
         rect.x_range(),
         rect.bottom(),
         egui::Stroke::new(1.0, palette.border),
     );
-    ui.put(
-        egui::Rect::from_min_max(
-            rect.left_top() + egui::vec2(16.0, 0.0),
-            egui::pos2(rect.right() - 56.0, rect.bottom()),
-        ),
-        egui::Label::new(
-            egui::RichText::new(title)
-                .font(crate::theme::sans_font(14.0, 600))
-                .color(palette.text_primary),
-        ),
-    );
-    let close_rect = egui::Rect::from_center_size(
-        egui::pos2(rect.right() - 24.0, rect.center().y),
-        egui::Vec2::splat(32.0),
-    );
-    let close_clicked = ui
-        .scope_builder(
-            egui::UiBuilder::new().max_rect(close_rect).layout(
-                egui::Layout::top_down(egui::Align::Center).with_main_align(egui::Align::Center),
-            ),
-            |ui| {
-                icon_button_ghost_with_color(
-                    ui,
-                    Lucide::X,
-                    14.0,
-                    palette.text_secondary,
-                    "关闭",
-                    palette.bg_tertiary,
-                    egui::Stroke::new(1.0, palette.border),
-                )
-                .clicked()
-            },
-        )
-        .inner;
 
-    SettingsModalHeaderResponse {
-        close_clicked,
-        bottom: rect.bottom(),
+    ModalWindowHeaderResponse {
+        close_clicked: close_response.clicked(),
+        rect,
     }
+}
+
+pub(crate) fn settings_modal_window(
+    ctx: &egui::Context,
+    id: egui::Id,
+    title: &str,
+    add_contents: impl FnOnce(&mut Ui, f32),
+) -> bool {
+    let palette = crate::theme::palette(ctx);
+    let available_size =
+        (ctx.content_rect().size() - egui::Vec2::splat(16.0)).max(egui::Vec2::ZERO);
+    let default_size = SETTINGS_WINDOW_DEFAULT_SIZE.min(available_size);
+    let min_size = SETTINGS_WINDOW_MIN_SIZE.min(default_size);
+    let initial_pos = ctx.content_rect().center() - default_size * 0.5;
+    let window_id = id.with("window");
+    let drag_id = id.with("header").with("drag");
+    let current_pos = ctx
+        .memory(|memory| memory.area_rect(window_id).map(|rect| rect.min))
+        .unwrap_or(initial_pos);
+    let current_pos = if ctx
+        .read_response(drag_id)
+        .is_some_and(|response| response.dragged())
+    {
+        current_pos + ctx.input(|input| input.pointer.delta())
+    } else {
+        current_pos
+    };
+    let mut open = true;
+    let mut close_clicked = false;
+
+    let response = egui::Modal::new(id.with("modal"))
+        .backdrop_color(palette.overlay_bg)
+        .show(ctx, |_modal_ui| {
+            egui::Window::new(title)
+                .id(window_id)
+                .open(&mut open)
+                .order(egui::Order::Foreground)
+                .title_bar(false)
+                .collapsible(false)
+                .movable(false)
+                .resizable(true)
+                .constrain(true)
+                .default_pos(initial_pos)
+                .current_pos(current_pos)
+                .default_size(default_size)
+                .min_size(min_size)
+                .max_size(available_size)
+                .frame(modal_window_frame(ctx))
+                .show(ctx, |ui| {
+                    ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                    let header = modal_window_header(ui, id.with("header"), title);
+                    close_clicked = header.close_clicked;
+                    add_contents(ui, header.rect.bottom());
+                });
+        });
+    !open || close_clicked || response.should_close()
 }
 
 pub(crate) fn settings_modal_nav_item(
@@ -344,6 +400,82 @@ pub(crate) fn settings_modal_footer(
     divider_x: f32,
     divider_top: f32,
 ) -> SettingsModalFooterResponse {
+    settings_modal_footer_with_accessible_label(
+        ui,
+        confirm_label,
+        None,
+        true,
+        true,
+        divider_x,
+        divider_top,
+    )
+}
+
+fn settings_modal_action_button(ui: &mut Ui, label: &str, primary: bool) -> Response {
+    let palette = crate::theme::palette(ui.ctx());
+    let (
+        inactive_fill,
+        hovered_fill,
+        active_fill,
+        inactive_stroke,
+        hovered_stroke,
+        active_stroke,
+        text,
+    ) = if primary {
+        (
+            palette.accent,
+            palette.accent_hover,
+            palette.accent.gamma_multiply(0.88),
+            egui::Stroke::new(1.0, palette.accent),
+            egui::Stroke::new(1.0, palette.accent_hover),
+            egui::Stroke::new(1.0, palette.accent),
+            palette.accent_foreground,
+        )
+    } else {
+        (
+            palette.bg_secondary,
+            palette.bg_tertiary,
+            palette.bg_primary,
+            egui::Stroke::new(1.0, palette.border),
+            egui::Stroke::new(1.0, palette.border),
+            egui::Stroke::new(1.0, palette.accent),
+            palette.text_primary,
+        )
+    };
+
+    ui.scope(|ui| {
+        let widgets = &mut ui.visuals_mut().widgets;
+        widgets.inactive.bg_fill = inactive_fill;
+        widgets.inactive.weak_bg_fill = inactive_fill;
+        widgets.inactive.bg_stroke = inactive_stroke;
+        widgets.hovered.bg_fill = hovered_fill;
+        widgets.hovered.weak_bg_fill = hovered_fill;
+        widgets.hovered.bg_stroke = hovered_stroke;
+        widgets.active.bg_fill = active_fill;
+        widgets.active.weak_bg_fill = active_fill;
+        widgets.active.bg_stroke = active_stroke;
+        ui.add(
+            egui::Button::new(
+                egui::RichText::new(label)
+                    .font(crate::theme::sans_font(11.0, 500))
+                    .color(text),
+            )
+            .min_size(egui::vec2(0.0, 26.0))
+            .corner_radius(CornerRadius::same(4)),
+        )
+    })
+    .inner
+}
+
+pub(crate) fn settings_modal_footer_with_accessible_label(
+    ui: &mut Ui,
+    confirm_label: &str,
+    confirm_accessible_label: Option<&str>,
+    reset_enabled: bool,
+    confirm_enabled: bool,
+    divider_x: f32,
+    divider_top: f32,
+) -> SettingsModalFooterResponse {
     let palette = crate::theme::palette(ui.ctx());
     let (rect, _) = ui.allocate_exact_size(
         egui::vec2(ui.available_width(), SETTINGS_MODAL_FOOTER_HEIGHT),
@@ -366,16 +498,31 @@ pub(crate) fn settings_modal_footer(
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
     );
     footer.add_space(16.0);
-    let reset_clicked = button(&mut footer, "恢复默认", ButtonVariant::Default).clicked();
+    let reset_clicked = footer
+        .add_enabled_ui(reset_enabled, |ui| {
+            settings_modal_action_button(ui, "恢复默认", false)
+        })
+        .inner
+        .clicked();
     let mut cancel_clicked = false;
     let mut confirm_clicked = false;
     footer.with_layout(
         egui::Layout::right_to_left(egui::Align::Center),
         |actions| {
             actions.add_space(12.0);
-            confirm_clicked = button(actions, confirm_label, ButtonVariant::Accent).clicked();
+            let confirm = actions
+                .add_enabled_ui(confirm_enabled, |ui| {
+                    settings_modal_action_button(ui, confirm_label, true)
+                })
+                .inner;
+            if let Some(label) = confirm_accessible_label {
+                confirm.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::Role::Button, confirm_enabled, label)
+                });
+            }
+            confirm_clicked = confirm.clicked();
             actions.add_space(8.0);
-            cancel_clicked = button(actions, "取消", ButtonVariant::Default).clicked();
+            cancel_clicked = settings_modal_action_button(actions, "取消", false).clicked();
             actions.add_space(8.0);
         },
     );
@@ -1164,6 +1311,57 @@ mod tests {
         harness.run();
         drop(harness);
         assert!(clicked);
+    }
+
+    #[test]
+    fn settings_window_has_shared_default_size_and_can_move_and_resize() {
+        let id = egui::Id::unique("settings-window-geometry-test");
+        let window_id = id.with("window");
+        let mut harness = Harness::builder()
+            .with_size([1200.0, 900.0])
+            .allow_missing_glyphs()
+            .build_ui(|ui| {
+                settings_modal_window(ui.ctx(), id, "设置测试", |ui, _| {
+                    ui.allocate_exact_size(ui.available_size(), egui::Sense::hover());
+                });
+            });
+        harness.run();
+
+        let initial_rect = harness
+            .ctx
+            .memory(|memory| memory.area_rect(window_id))
+            .unwrap();
+        assert_eq!(initial_rect.size(), SETTINGS_WINDOW_DEFAULT_SIZE);
+
+        let drag_start = egui::pos2(initial_rect.center().x, initial_rect.top() + 10.0);
+        let drag_end = drag_start + egui::vec2(60.0, 40.0);
+        harness.drag_at(drag_start);
+        harness.run();
+        harness.hover_at(drag_end);
+        harness.run();
+        harness.drop_at(drag_end);
+        harness.run();
+
+        let moved_rect = harness
+            .ctx
+            .memory(|memory| memory.area_rect(window_id))
+            .unwrap();
+        assert_ne!(moved_rect.min, initial_rect.min);
+
+        let resize_start = moved_rect.right_bottom() - egui::Vec2::splat(1.0);
+        let resize_end = resize_start + egui::vec2(60.0, 40.0);
+        harness.drag_at(resize_start);
+        harness.run();
+        harness.hover_at(resize_end);
+        harness.run();
+        harness.drop_at(resize_end);
+        harness.run();
+
+        let resized_rect = harness
+            .ctx
+            .memory(|memory| memory.area_rect(window_id))
+            .unwrap();
+        assert_ne!(resized_rect.size(), moved_rect.size());
     }
 
     #[test]
