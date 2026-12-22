@@ -52,91 +52,84 @@ impl FrameTableSettingsWindow {
         };
         let mut apply = false;
         let mut cancel = false;
-        let mut close_button = false;
-        let available = (ctx.content_rect().size() - Vec2::splat(24.0)).max(Vec2::ZERO);
-        let size = Vec2::new(820.0, 640.0).min(available);
-        let modal_response = egui::Modal::new(egui::Id::unique(egui::IdSalt::new(
-            "frame-table-settings-modal",
-        )))
-        .backdrop_color(palette.overlay_bg)
-        .frame(crate::ui::components::settings_modal_frame(ctx))
-        .show(ctx, |ui| {
-            ui.set_min_size(size);
-            ui.set_max_size(size);
-            ui.spacing_mut().item_spacing = Vec2::ZERO;
+        let window_closed = crate::ui::components::settings_modal_window(
+            ctx,
+            egui::Id::unique("frame-table-settings-window"),
+            "报文监控设置",
+            |ui| {
+                let content_top = ui.max_rect().top();
+                ui.spacing_mut().item_spacing = Vec2::ZERO;
 
-            let header = crate::ui::components::settings_modal_header(ui, "报文监控设置");
-            close_button = header.close_clicked;
-
-            let body_height = (ui.available_height()
-                - crate::ui::components::SETTINGS_MODAL_FOOTER_HEIGHT)
-                .max(0.0);
-            let body_row = ui.horizontal(|ui| {
-                ui.allocate_ui_with_layout(
-                    Vec2::new(crate::ui::components::SETTINGS_MODAL_NAV_WIDTH, body_height),
-                    Layout::top_down(Align::Min),
-                    |nav| {
-                        nav.set_min_width(crate::ui::components::SETTINGS_MODAL_NAV_WIDTH);
-                        nav.set_max_width(crate::ui::components::SETTINGS_MODAL_NAV_WIDTH);
-                        nav.set_min_height(body_height);
-                        nav.set_max_height(body_height);
-                        nav.painter()
-                            .rect_filled(nav.max_rect(), 0.0, palette.bg_primary);
-                        nav.spacing_mut().item_spacing.y = 3.0;
-                        nav.add_space(16.0);
-                        for (item, label) in [
-                            (Category::Columns, "显示列"),
-                            (Category::Time, "时间显示"),
-                            (Category::CanId, "CAN ID 显示"),
-                            (Category::Behavior, "行为"),
-                        ] {
-                            if crate::ui::components::settings_modal_nav_item(
-                                nav,
-                                nav.scope_id().with(("frame-settings-category", label)),
-                                label,
-                                self.category == item,
-                            )
-                            .clicked()
-                            {
-                                self.category = item;
+                let body_height = (ui.available_height()
+                    - crate::ui::components::SETTINGS_MODAL_FOOTER_HEIGHT)
+                    .max(0.0);
+                let body_row = ui.horizontal(|ui| {
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(crate::ui::components::SETTINGS_MODAL_NAV_WIDTH, body_height),
+                        Layout::top_down(Align::Min),
+                        |nav| {
+                            nav.set_min_width(crate::ui::components::SETTINGS_MODAL_NAV_WIDTH);
+                            nav.set_max_width(crate::ui::components::SETTINGS_MODAL_NAV_WIDTH);
+                            nav.set_min_height(body_height);
+                            nav.set_max_height(body_height);
+                            nav.painter()
+                                .rect_filled(nav.max_rect(), 0.0, palette.bg_primary);
+                            nav.spacing_mut().item_spacing.y = 3.0;
+                            nav.add_space(16.0);
+                            for (item, label) in [
+                                (Category::Columns, "显示列"),
+                                (Category::Time, "时间显示"),
+                                (Category::CanId, "CAN ID 显示"),
+                                (Category::Behavior, "行为"),
+                            ] {
+                                if crate::ui::components::settings_modal_nav_item(
+                                    nav,
+                                    nav.scope_id().with(("frame-settings-category", label)),
+                                    label,
+                                    self.category == item,
+                                )
+                                .clicked()
+                                {
+                                    self.category = item;
+                                }
                             }
-                        }
-                    },
-                );
-                let (divider_rect, _) =
-                    ui.allocate_exact_size(Vec2::new(8.0, body_height), egui::Sense::hover());
-                ui.add_space(26.0);
-                ui.allocate_ui_with_layout(
-                    Vec2::new(ui.available_width().max(0.0), body_height),
-                    Layout::top_down(Align::Min),
-                    |content| {
-                        content.add_space(22.0);
-                        render_category(
-                            content,
-                            draft,
-                            self.category,
-                            has_dbc,
-                            content.available_width(),
-                        );
-                    },
-                );
-                divider_rect.center().x
-            });
+                        },
+                    );
+                    let (divider_rect, _) =
+                        ui.allocate_exact_size(Vec2::new(8.0, body_height), egui::Sense::hover());
+                    ui.add_space(26.0);
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(ui.available_width().max(0.0), body_height),
+                        Layout::top_down(Align::Min),
+                        |content| {
+                            content.add_space(22.0);
+                            render_category(
+                                content,
+                                draft,
+                                self.category,
+                                has_dbc,
+                                content.available_width(),
+                            );
+                        },
+                    );
+                    divider_rect.center().x
+                });
 
-            let footer = crate::ui::components::settings_modal_footer(
-                ui,
-                "确定",
-                body_row.inner,
-                header.bottom,
-            );
-            if footer.reset_clicked {
-                let column_widths = draft.column_widths.clone();
-                *draft = FrameSettings::default();
-                draft.column_widths = column_widths;
-            }
-            apply = footer.confirm_clicked;
-            cancel = footer.cancel_clicked;
-        });
+                let footer = crate::ui::components::settings_modal_footer(
+                    ui,
+                    "确定",
+                    body_row.inner,
+                    content_top,
+                );
+                if footer.reset_clicked {
+                    let column_widths = draft.column_widths.clone();
+                    *draft = FrameSettings::default();
+                    draft.column_widths = column_widths;
+                }
+                apply = footer.confirm_clicked;
+                cancel = footer.cancel_clicked;
+            },
+        );
 
         if apply {
             if !has_dbc {
@@ -146,7 +139,7 @@ impl FrameTableSettingsWindow {
             }
             *settings = draft.clone();
         }
-        if apply || cancel || close_button || modal_response.should_close() {
+        if apply || cancel || window_closed {
             self.open = false;
             self.draft = None;
         }
