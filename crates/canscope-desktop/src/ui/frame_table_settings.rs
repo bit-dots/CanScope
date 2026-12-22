@@ -59,47 +59,25 @@ impl FrameTableSettingsWindow {
             "frame-table-settings-modal",
         )))
         .backdrop_color(palette.overlay_bg)
-        .frame(
-            egui::Frame::new()
-                .fill(palette.bg_secondary)
-                .stroke(egui::Stroke::new(1.0, palette.border))
-                .corner_radius(egui::CornerRadius::same(8))
-                .inner_margin(egui::Margin::same(0)),
-        )
+        .frame(crate::ui::components::settings_modal_frame(ctx))
         .show(ctx, |ui| {
             ui.set_min_size(size);
             ui.set_max_size(size);
             ui.spacing_mut().item_spacing = Vec2::ZERO;
 
-            ui.horizontal(|ui| {
-                ui.add_space(14.0);
-                ui.heading("报文监控设置");
-                ui.add_space(ui.available_width() - 50.0);
-                if crate::ui::components::icon_button_ghost_with_color(
-                    ui,
-                    egui_lucide::Lucide::X,
-                    15.0,
-                    palette.text_secondary,
-                    "关闭",
-                    palette.bg_tertiary,
-                    egui::Stroke::new(1.0, palette.border),
-                )
-                .clicked()
-                {
-                    close_button = true;
-                }
-                ui.add_space(8.0);
-            });
-            ui.separator();
+            let header = crate::ui::components::settings_modal_header(ui, "报文监控设置");
+            close_button = header.close_clicked;
 
-            let body_height = (ui.available_height() - 52.0).max(0.0);
-            ui.horizontal(|ui| {
+            let body_height = (ui.available_height()
+                - crate::ui::components::SETTINGS_MODAL_FOOTER_HEIGHT)
+                .max(0.0);
+            let body_row = ui.horizontal(|ui| {
                 ui.allocate_ui_with_layout(
-                    Vec2::new(168.0, body_height),
+                    Vec2::new(crate::ui::components::SETTINGS_MODAL_NAV_WIDTH, body_height),
                     Layout::top_down(Align::Min),
                     |nav| {
-                        nav.set_min_width(168.0);
-                        nav.set_max_width(168.0);
+                        nav.set_min_width(crate::ui::components::SETTINGS_MODAL_NAV_WIDTH);
+                        nav.set_max_width(crate::ui::components::SETTINGS_MODAL_NAV_WIDTH);
                         nav.set_min_height(body_height);
                         nav.set_max_height(body_height);
                         nav.painter()
@@ -112,23 +90,21 @@ impl FrameTableSettingsWindow {
                             (Category::CanId, "CAN ID 显示"),
                             (Category::Behavior, "行为"),
                         ] {
-                            let mut clicked = false;
-                            nav.horizontal(|row| {
-                                row.add_space(10.0);
-                                clicked = row
-                                    .add_sized(
-                                        Vec2::new(148.0, 30.0),
-                                        egui::Button::new(label).selected(self.category == item),
-                                    )
-                                    .clicked();
-                            });
-                            if clicked {
+                            if crate::ui::components::settings_modal_nav_item(
+                                nav,
+                                nav.scope_id().with(("frame-settings-category", label)),
+                                label,
+                                self.category == item,
+                            )
+                            .clicked()
+                            {
                                 self.category = item;
                             }
                         }
                     },
                 );
-                ui.separator();
+                let (divider_rect, _) =
+                    ui.allocate_exact_size(Vec2::new(8.0, body_height), egui::Sense::hover());
                 ui.add_space(26.0);
                 ui.allocate_ui_with_layout(
                     Vec2::new(ui.available_width().max(0.0), body_height),
@@ -144,26 +120,22 @@ impl FrameTableSettingsWindow {
                         );
                     },
                 );
+                divider_rect.center().x
             });
 
-            ui.separator();
-            ui.horizontal(|ui| {
-                ui.add_space(16.0);
-                if ui.button("恢复默认").clicked() {
-                    let column_widths = draft.column_widths.clone();
-                    *draft = FrameSettings::default();
-                    draft.column_widths = column_widths;
-                }
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.button("确定").clicked() {
-                        apply = true;
-                    }
-                    if ui.button("取消").clicked() {
-                        cancel = true;
-                    }
-                    ui.add_space(8.0);
-                });
-            });
+            let footer = crate::ui::components::settings_modal_footer(
+                ui,
+                "确定",
+                body_row.inner,
+                header.bottom,
+            );
+            if footer.reset_clicked {
+                let column_widths = draft.column_widths.clone();
+                *draft = FrameSettings::default();
+                draft.column_widths = column_widths;
+            }
+            apply = footer.confirm_clicked;
+            cancel = footer.cancel_clicked;
         });
 
         if apply {
