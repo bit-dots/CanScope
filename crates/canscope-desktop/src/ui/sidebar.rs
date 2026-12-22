@@ -840,30 +840,59 @@ fn render_add_signal_dialog(
 
 fn signal_picker_button(ui: &mut Ui, label: &str, primary: bool) -> egui::Response {
     let palette = crate::theme::palette(ui.ctx());
-    let (fill, stroke, text) = if primary {
+    let (
+        inactive_fill,
+        hovered_fill,
+        active_fill,
+        inactive_stroke,
+        hovered_stroke,
+        active_stroke,
+        text,
+    ) = if primary {
         (
             palette.accent,
+            palette.accent_hover,
+            palette.accent.gamma_multiply(0.88),
+            egui::Stroke::new(1.0, palette.accent),
+            egui::Stroke::new(1.0, palette.accent_hover),
             egui::Stroke::new(1.0, palette.accent),
             palette.accent_foreground,
         )
     } else {
         (
+            palette.bg_secondary,
+            palette.bg_tertiary,
             palette.bg_primary,
             egui::Stroke::new(1.0, palette.border),
+            egui::Stroke::new(1.0, palette.border),
+            egui::Stroke::new(1.0, palette.accent),
             palette.text_primary,
         )
     };
-    ui.add(
-        egui::Button::new(
-            egui::RichText::new(label)
-                .font(sans_font(11.0, 500))
-                .color(text),
+    ui.scope(|ui| {
+        {
+            let widgets = &mut ui.visuals_mut().widgets;
+            widgets.inactive.bg_fill = inactive_fill;
+            widgets.inactive.weak_bg_fill = inactive_fill;
+            widgets.inactive.bg_stroke = inactive_stroke;
+            widgets.hovered.bg_fill = hovered_fill;
+            widgets.hovered.weak_bg_fill = hovered_fill;
+            widgets.hovered.bg_stroke = hovered_stroke;
+            widgets.active.bg_fill = active_fill;
+            widgets.active.weak_bg_fill = active_fill;
+            widgets.active.bg_stroke = active_stroke;
+        }
+        ui.add(
+            egui::Button::new(
+                egui::RichText::new(label)
+                    .font(sans_font(11.0, 500))
+                    .color(text),
+            )
+            .min_size(egui::vec2(0.0, 26.0))
+            .corner_radius(egui::CornerRadius::same(4)),
         )
-        .min_size(egui::vec2(0.0, 26.0))
-        .fill(fill)
-        .stroke(stroke)
-        .corner_radius(egui::CornerRadius::same(4)),
-    )
+    })
+    .inner
 }
 
 fn signal_group_matches_query(group: &DbcSignalGroup, query: &str) -> bool {
@@ -1598,6 +1627,61 @@ mod tests {
             );
         });
         harness.run();
+    }
+
+    fn signal_picker_button_fill(harness: &Harness<'_>, rect: egui::Rect) -> egui::Color32 {
+        harness
+            .output()
+            .shapes
+            .iter()
+            .find_map(|clipped| match &clipped.shape {
+                egui::Shape::Rect(shape) if shape.rect == rect => Some(shape.fill),
+                _ => None,
+            })
+            .unwrap()
+    }
+
+    #[test]
+    fn signal_picker_buttons_show_hover_and_pressed_feedback() {
+        let mut harness = Harness::builder().allow_missing_glyphs().build_ui(|ui| {
+            ui.horizontal(|ui| {
+                signal_picker_button(ui, "取消", false);
+                signal_picker_button(ui, "应用", false);
+                signal_picker_button(ui, "确定", true);
+            });
+        });
+        harness.run();
+
+        for label in ["取消", "应用", "确定"] {
+            let rect = harness.get_by_label(label).rect();
+            let inactive_fill = signal_picker_button_fill(&harness, rect);
+
+            harness.hover_at(rect.center());
+            harness.run();
+            let hovered_fill = signal_picker_button_fill(&harness, rect);
+            assert_ne!(inactive_fill, hovered_fill, "{label} should react to hover");
+
+            harness.event(egui::Event::PointerButton {
+                pos: rect.center(),
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            });
+            harness.run();
+            let active_fill = signal_picker_button_fill(&harness, rect);
+            assert_ne!(
+                hovered_fill, active_fill,
+                "{label} should react when pressed"
+            );
+
+            harness.event(egui::Event::PointerButton {
+                pos: rect.center(),
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            });
+            harness.run();
+        }
     }
 
     #[test]
