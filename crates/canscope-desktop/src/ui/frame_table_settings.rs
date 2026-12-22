@@ -56,8 +56,7 @@ impl FrameTableSettingsWindow {
             ctx,
             egui::Id::unique("frame-table-settings-window"),
             "报文监控设置",
-            |ui| {
-                let content_top = ui.max_rect().top();
+            |ui, content_top| {
                 ui.spacing_mut().item_spacing = Vec2::ZERO;
 
                 let body_height = (ui.available_height()
@@ -73,7 +72,7 @@ impl FrameTableSettingsWindow {
                             nav.set_min_height(body_height);
                             nav.set_max_height(body_height);
                             nav.painter()
-                                .rect_filled(nav.max_rect(), 0.0, palette.bg_primary);
+                                .rect_filled(nav.max_rect(), 0.0, palette.bg_secondary);
                             nav.spacing_mut().item_spacing.y = 3.0;
                             nav.add_space(16.0);
                             for (item, label) in [
