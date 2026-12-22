@@ -116,16 +116,6 @@ pub(super) fn render(
 
             ui.separator();
             ui.horizontal(|ui| {
-                if crate::ui::components::button(
-                    ui,
-                    "取消",
-                    crate::ui::components::ButtonVariant::Default,
-                )
-                .clicked()
-                {
-                    panel_state.discard_draft(bindings, conflict);
-                    *close_dialog = true;
-                }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let confirm = ui
                         .add_enabled_ui(can_edit, |ui| {
@@ -168,6 +158,17 @@ pub(super) fn render(
                             &mut events,
                         );
                         panel_state.dirty = false;
+                    }
+
+                    if crate::ui::components::button(
+                        ui,
+                        "取消",
+                        crate::ui::components::ButtonVariant::Default,
+                    )
+                    .clicked()
+                    {
+                        panel_state.discard_draft(bindings, conflict);
+                        *close_dialog = true;
                     }
                 });
             });
