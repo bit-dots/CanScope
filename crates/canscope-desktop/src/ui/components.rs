@@ -215,7 +215,7 @@ fn button_impl(
 
 pub(crate) const SETTINGS_MODAL_FOOTER_HEIGHT: f32 = 52.0;
 pub(crate) const SETTINGS_MODAL_NAV_WIDTH: f32 = 176.0;
-const SETTINGS_WINDOW_DEFAULT_SIZE: egui::Vec2 = egui::vec2(900.0, 640.0);
+const SETTINGS_WINDOW_DEFAULT_SIZE: egui::Vec2 = egui::vec2(840.0, 600.0);
 const SETTINGS_WINDOW_MIN_SIZE: egui::Vec2 = egui::vec2(720.0, 520.0);
 
 pub(crate) struct SettingsModalFooterResponse {
