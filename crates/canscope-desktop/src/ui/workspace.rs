@@ -1,9 +1,9 @@
 use crate::data::client::ChartDataClient;
 use crate::data::session_runtime::SessionRuntime;
+use crate::ui::chart_sidebar::SidebarState;
 use crate::ui::frame_table::FrameTableState;
 use crate::ui::playback::PlaybackPanelState;
 use crate::ui::resource::ResourcePanelState;
-use crate::ui::sidebar::SidebarState;
 use canscope_app_core::{AppState, ChartSignalRef, Event};
 use egui::Ui;
 use wgpu::TextureFormat;
