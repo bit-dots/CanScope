@@ -179,8 +179,11 @@ fn button_impl(
                     ),
                 };
                 widgets.inactive.bg_fill = inactive_fill;
+                widgets.inactive.weak_bg_fill = inactive_fill;
                 widgets.hovered.bg_fill = hovered_fill;
+                widgets.hovered.weak_bg_fill = hovered_fill;
                 widgets.active.bg_fill = active_fill;
+                widgets.active.weak_bg_fill = active_fill;
                 widgets.hovered.fg_stroke.color = palette.text_primary;
                 widgets.active.fg_stroke.color = palette.text_primary;
             }
@@ -1161,6 +1164,24 @@ mod tests {
         harness.run();
         drop(harness);
         assert!(clicked);
+    }
+
+    #[test]
+    fn accent_button_uses_accent_fill_when_idle() {
+        let button_rect = std::cell::Cell::new(None);
+        let mut harness = Harness::builder().allow_missing_glyphs().build_ui(|ui| {
+            button_rect.set(Some(button(ui, "Confirm", ButtonVariant::Accent).rect));
+        });
+        harness.run();
+
+        let rect = button_rect.get().unwrap();
+        let accent = crate::theme::palette(&harness.ctx).accent;
+        assert!(harness.output().shapes.iter().any(|clipped| {
+            matches!(
+                &clipped.shape,
+                egui::Shape::Rect(shape) if shape.rect == rect && shape.fill == accent
+            )
+        }));
     }
 
     #[test]
