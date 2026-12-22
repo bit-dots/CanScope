@@ -864,60 +864,42 @@ impl ChartSettingsWindow {
         let size = egui::Vec2::new(640.0, 420.0).min(available);
         let modal_response = egui::Modal::new(id.with("modal"))
             .backdrop_color(palette.overlay_bg)
-            .frame(
-                egui::Frame::new()
-                    .fill(palette.bg_secondary)
-                    .stroke(egui::Stroke::new(1.0, palette.border))
-                    .corner_radius(egui::CornerRadius::same(8))
-                    .inner_margin(egui::Margin::same(0)),
-            )
+            .frame(components::settings_modal_frame(ctx))
             .show(ctx, |ui| {
                 ui.set_min_size(size);
                 ui.set_max_size(size);
                 ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
 
-                ui.horizontal(|header| {
-                    header.add_space(14.0);
-                    header.heading("信号图设置");
-                    header.add_space((header.available_width() - 50.0).max(0.0));
-                    if components::icon_button_ghost_with_color(
-                        header,
-                        Lucide::X,
-                        15.0,
-                        palette.text_secondary,
-                        "关闭",
-                        palette.bg_tertiary,
-                        egui::Stroke::new(1.0, palette.border),
-                    )
-                    .clicked()
-                    {
-                        close_button = true;
-                    }
-                    header.add_space(8.0);
-                });
-                ui.separator();
+                let header = components::settings_modal_header(ui, "信号图设置");
+                close_button = header.close_clicked;
 
-                let body_height = (ui.available_height() - 52.0).max(0.0);
-                ui.horizontal(|ui| {
+                let body_height =
+                    (ui.available_height() - components::SETTINGS_MODAL_FOOTER_HEIGHT).max(0.0);
+                let body_row = ui.horizontal(|ui| {
                     ui.allocate_ui_with_layout(
-                        egui::Vec2::new(168.0, body_height),
+                        egui::Vec2::new(components::SETTINGS_MODAL_NAV_WIDTH, body_height),
                         egui::Layout::top_down(egui::Align::Min),
                         |nav| {
-                            nav.set_min_width(168.0);
-                            nav.set_max_width(168.0);
+                            nav.set_min_width(components::SETTINGS_MODAL_NAV_WIDTH);
+                            nav.set_max_width(components::SETTINGS_MODAL_NAV_WIDTH);
                             nav.set_min_height(body_height);
                             nav.set_max_height(body_height);
                             nav.painter()
                                 .rect_filled(nav.max_rect(), 0.0, palette.bg_primary);
                             nav.spacing_mut().item_spacing.y = 3.0;
                             nav.add_space(16.0);
-                            nav.add_sized(
-                                egui::Vec2::new(148.0, 30.0),
-                                egui::Button::new("游标").selected(true),
+                            components::settings_modal_nav_item(
+                                nav,
+                                nav.scope_id().with("chart-settings-cursor"),
+                                "游标",
+                                true,
                             );
                         },
                     );
-                    ui.separator();
+                    let (divider_rect, _) = ui.allocate_exact_size(
+                        egui::Vec2::new(8.0, body_height),
+                        egui::Sense::hover(),
+                    );
                     ui.add_space(26.0);
                     ui.allocate_ui_with_layout(
                         egui::Vec2::new(ui.available_width().max(0.0), body_height),
@@ -927,26 +909,18 @@ impl ChartSettingsWindow {
                             render_chart_settings_content(content, draft);
                         },
                     );
+                    divider_rect.center().x
                 });
 
-                ui.separator();
-                ui.horizontal(|ui| {
-                    ui.add_space(16.0);
-                    if ui.button("恢复默认").clicked() {
-                        let defaults = ChartViewState::default();
-                        draft.snap_to_samples = defaults.snap_to_samples;
-                        draft.y_axis_viewport_width = defaults.y_axis_viewport_width;
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("确定").clicked() {
-                            apply = true;
-                        }
-                        if ui.button("取消").clicked() {
-                            cancel = true;
-                        }
-                        ui.add_space(8.0);
-                    });
-                });
+                let footer =
+                    components::settings_modal_footer(ui, "确定", body_row.inner, header.bottom);
+                if footer.reset_clicked {
+                    let defaults = ChartViewState::default();
+                    draft.snap_to_samples = defaults.snap_to_samples;
+                    draft.y_axis_viewport_width = defaults.y_axis_viewport_width;
+                }
+                apply = footer.confirm_clicked;
+                cancel = footer.cancel_clicked;
             });
 
         let result = apply.then_some(*draft);
