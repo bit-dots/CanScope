@@ -722,126 +722,169 @@ pub(super) fn render_settings(
     }
 
     let mut close_dialog = false;
-    let response = egui::Modal::new(egui::Id::unique(egui::IdSalt::new(
-        "channel-config-settings-modal",
-    )))
-    .backdrop_color(palette.overlay_bg)
-    .frame(
-        egui::Frame::new()
-            .fill(palette.bg_secondary)
-            .stroke(egui::Stroke::new(1.0, palette.border))
-            .corner_radius(egui::CornerRadius::same(6))
-            .inner_margin(egui::Margin::same(16)),
-    )
-    .show(ctx, |ui| {
-        let can_edit = state.session.playback.state == PlaybackStatus::Stopped;
-        ui.set_min_size(Vec2::new(560.0, 340.0));
-        ui.horizontal(|ui| {
-            ui.add(crate::ui::components::icon(ui, Lucide::Settings, 16.0));
-            ui.heading("通道设置");
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if crate::ui::components::icon_button(ui, Lucide::X, 14.0, "关闭", true).clicked()
-                {
-                    close_dialog = true;
-                }
-            });
+    let window_closed = crate::ui::components::settings_modal_window(
+        ctx,
+        egui::Id::unique("channel-config-settings-window"),
+        "通道设置",
+        |ui| {
+            let can_edit = state.session.playback.state == PlaybackStatus::Stopped;
+            let content_top = ui.max_rect().top();
+            ui.spacing_mut().item_spacing = Vec2::ZERO;
+            let body_height = (ui.available_height()
+                - crate::ui::components::SETTINGS_MODAL_FOOTER_HEIGHT)
+                .max(0.0);
+            let body_row = ui.horizontal(|ui| {
+            ui.allocate_ui_with_layout(
+                Vec2::new(crate::ui::components::SETTINGS_MODAL_NAV_WIDTH, body_height),
+                Layout::top_down(Align::Min),
+                |nav| {
+                    nav.set_min_width(crate::ui::components::SETTINGS_MODAL_NAV_WIDTH);
+                    nav.set_max_width(crate::ui::components::SETTINGS_MODAL_NAV_WIDTH);
+                    nav.set_min_height(body_height);
+                    nav.set_max_height(body_height);
+                    nav.painter()
+                        .rect_filled(nav.max_rect(), 0.0, palette.bg_primary);
+                    nav.spacing_mut().item_spacing.y = 3.0;
+                    nav.add_space(16.0);
+                    crate::ui::components::settings_modal_nav_item(
+                        nav,
+                        nav.scope_id().with("channel-conflict-policy"),
+                        "冲突策略",
+                        true,
+                    );
+                },
+            );
+            let (divider_rect, _) =
+                ui.allocate_exact_size(Vec2::new(8.0, body_height), egui::Sense::hover());
+            ui.add_space(26.0);
+            ui.allocate_ui_with_layout(
+                Vec2::new(ui.available_width().max(0.0), body_height),
+                Layout::top_down(Align::Min),
+                |content| {
+                    content.add_space(22.0);
+                    content.label(
+                        RichText::new("重复 CAN ID 的处理方式")
+                            .font(crate::theme::sans_font(15.0, 600))
+                            .color(palette.text_primary),
+                    );
+                    content.add_space(18.0);
+                    for (policy, label, description) in [
+                        (
+                            DbcConflictPolicy::LastWins,
+                            "后绑定的 DBC 覆盖先绑定的",
+                            "同一通道、CAN ID 和帧格式下，列表中靠后的 DBC 定义生效。",
+                        ),
+                        (
+                            DbcConflictPolicy::FirstWins,
+                            "先绑定的 DBC 优先",
+                            "同一通道、CAN ID 和帧格式下，列表中靠前的 DBC 定义生效。",
+                        ),
+                    ] {
+                        let selected = panel_state.channel_settings_draft == policy;
+                        egui::Frame::new()
+                            .fill(if selected {
+                                palette.accent.gamma_multiply(0.10)
+                            } else {
+                                palette.bg_secondary
+                            })
+                            .stroke(egui::Stroke::new(1.0, palette.border))
+                            .corner_radius(egui::CornerRadius::same(4))
+                            .inner_margin(egui::Margin::symmetric(10, 8))
+                            .show(content, |option| {
+                                option.add_enabled_ui(can_edit, |option| {
+                                    option.radio_value(
+                                        &mut panel_state.channel_settings_draft,
+                                        policy,
+                                        RichText::new(label)
+                                            .font(crate::theme::sans_font(12.0, 600))
+                                            .color(palette.text_primary),
+                                    );
+                                });
+                                option.indent(label, |option| {
+                                    option.label(
+                                        RichText::new(description)
+                                            .font(crate::theme::sans_font(11.0, 400))
+                                            .color(palette.text_secondary),
+                                    );
+                                });
+                            });
+                        content.add_space(6.0);
+                    }
+                    content.add_space(10.0);
+                    content.label(
+                        RichText::new(
+                            "设置作用于整个工程。标准帧与扩展帧分别处理，不会互相覆盖；DBC 顺序决定优先级。",
+                        )
+                        .font(crate::theme::sans_font(11.0, 400))
+                        .color(palette.text_muted),
+                    );
+                },
+            );
+            divider_rect.center().x
         });
-        ui.separator();
-        ui.add_space(8.0);
-        ui.label(
-            RichText::new("重复 CAN ID 的处理方式")
-                .font(crate::theme::sans_font(13.0, 600))
-                .color(palette.text_primary),
-        );
-        ui.add_space(8.0);
-        for (policy, label, description) in [
-            (
-                DbcConflictPolicy::LastWins,
-                "后绑定的 DBC 覆盖先绑定的",
-                "同一通道、CAN ID 和帧格式下，列表中靠后的 DBC 定义生效。",
-            ),
-            (
-                DbcConflictPolicy::FirstWins,
-                "先绑定的 DBC 优先",
-                "同一通道、CAN ID 和帧格式下，列表中靠前的 DBC 定义生效。",
-            ),
-        ] {
-            let selected = panel_state.channel_settings_draft == policy;
-            egui::Frame::new()
-                .fill(if selected {
-                    palette.accent.gamma_multiply(0.10)
-                } else {
-                    palette.bg_secondary
-                })
-                .stroke(egui::Stroke::new(1.0, palette.border))
-                .corner_radius(egui::CornerRadius::same(4))
-                .inner_margin(egui::Margin::symmetric(10, 8))
-                .show(ui, |ui| {
-                    ui.add_enabled_ui(can_edit, |ui| {
-                        ui.radio_value(
-                            &mut panel_state.channel_settings_draft,
-                            policy,
-                            RichText::new(label)
-                                .font(crate::theme::sans_font(12.0, 600))
-                                .color(palette.text_primary),
-                        );
-                    });
-                    ui.indent(label, |ui| {
-                        ui.label(
-                            RichText::new(description)
-                                .font(crate::theme::sans_font(11.0, 400))
-                                .color(palette.text_secondary),
-                        );
-                    });
-                });
-            ui.add_space(6.0);
-        }
-        ui.label(
-            RichText::new(
-                "设置作用于整个工程。标准帧与扩展帧分别处理，不会互相覆盖；DBC 顺序决定优先级。",
-            )
-            .font(crate::theme::sans_font(11.0, 400))
-            .color(palette.text_muted),
-        );
-        ui.add_space(12.0);
-        ui.separator();
-        ui.horizontal(|ui| {
-            if ui
-                .add_enabled(can_edit, egui::Button::new("恢复默认"))
-                .clicked()
-            {
+            let footer = crate::ui::components::settings_modal_footer_with_accessible_label(
+                ui,
+                "确定",
+                None,
+                can_edit,
+                can_edit,
+                body_row.inner,
+                content_top,
+            );
+            if footer.reset_clicked {
                 panel_state.channel_settings_draft = DbcConflictPolicy::LastWins;
             }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui
-                    .add_enabled_ui(can_edit, |ui| {
-                        crate::ui::components::button(
-                            ui,
-                            "确定",
-                            crate::ui::components::ButtonVariant::Accent,
-                        )
-                    })
-                    .inner
-                    .clicked()
-                {
-                    if can_edit && panel_state.channel_settings_draft != panel_state.conflict {
-                        panel_state.conflict = panel_state.channel_settings_draft;
-                        panel_state.dirty = true;
-                    }
-                    close_dialog = true;
+            if footer.confirm_clicked {
+                if can_edit && panel_state.channel_settings_draft != panel_state.conflict {
+                    panel_state.conflict = panel_state.channel_settings_draft;
+                    panel_state.dirty = true;
                 }
-                if ui.button("取消").clicked() {
-                    close_dialog = true;
-                }
-            });
-        });
-    });
-    panel_state.channel_settings_open = !(close_dialog || response.should_close());
+                close_dialog = true;
+            }
+            if footer.cancel_clicked {
+                close_dialog = true;
+            }
+        },
+    );
+    panel_state.channel_settings_open = !(close_dialog || window_closed);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use egui_kittest::{Harness, kittest::Queryable};
+
+    #[test]
+    fn channel_settings_use_the_shared_window_layout() {
+        let state = AppState::default();
+        let mut panel_state = ResourcePanelState {
+            channel_settings_open: true,
+            ..ResourcePanelState::default()
+        };
+        let mut harness = Harness::builder()
+            .with_size([1200.0, 900.0])
+            .allow_missing_glyphs()
+            .build_ui(|ui| render_settings(ui.ctx(), &state, &mut panel_state));
+
+        harness.run();
+        harness.get_by_label("冲突策略");
+        harness.get_by_label("重复 CAN ID 的处理方式");
+        harness.get_by_label("恢复默认");
+
+        harness.get_by_label("先绑定的 DBC 优先").click();
+        harness.run();
+        harness.get_by_label("确定").click();
+        harness.run();
+        drop(harness);
+
+        assert!(!panel_state.channel_settings_open);
+        assert_eq!(
+            panel_state.channel_settings_draft,
+            DbcConflictPolicy::FirstWins
+        );
+        assert_eq!(panel_state.conflict, DbcConflictPolicy::FirstWins);
+        assert!(panel_state.dirty);
+    }
 
     #[test]
     fn adding_channel_uses_lowest_available_id_and_respects_channel_limit() {
