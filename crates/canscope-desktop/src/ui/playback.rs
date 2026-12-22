@@ -1068,8 +1068,7 @@ fn render_settings_modal(
         ctx,
         egui::Id::unique("playback-settings-window"),
         "回放设置",
-        |ui| {
-            let content_top = ui.max_rect().top();
+        |ui, content_top| {
             ui.spacing_mut().item_spacing = Vec2::ZERO;
 
             let content_height =
@@ -1080,7 +1079,7 @@ fn render_settings_modal(
                     Layout::top_down(Align::Min),
                     |nav| {
                         nav.painter()
-                            .rect_filled(nav.max_rect(), 0.0, palette.bg_primary);
+                            .rect_filled(nav.max_rect(), 0.0, palette.bg_secondary);
                         nav.add_space(16.0);
                         for (category, label) in [
                             (PlaybackSettingsCategory::PlaybackMode, "播放模式"),
