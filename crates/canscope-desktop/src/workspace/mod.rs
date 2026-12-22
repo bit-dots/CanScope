@@ -3,11 +3,11 @@ pub mod geometry;
 use crate::data::client::ChartDataClient;
 use crate::data::session_runtime::SessionRuntime;
 use crate::theme::sans_font;
+use crate::ui::chart_sidebar::SidebarState;
 use crate::ui::components;
 use crate::ui::frame_table::FrameTableState;
 use crate::ui::playback::PlaybackPanelState;
 use crate::ui::resource::ResourcePanelState;
-use crate::ui::sidebar::SidebarState;
 use canscope_app_core::{
     AppState, ChartSignalRef, Event, PanelId, PanelKind, PanelRect, SnapState,
 };
@@ -465,15 +465,17 @@ pub fn render(
                                                     |sidebar_ui| {
                                                         sidebar_ui.spacing_mut().item_spacing.x =
                                                             item_spacing;
-                                                        events.extend(crate::ui::sidebar::render(
-                                                            sidebar_ui,
-                                                            state,
-                                                            sidebar_state,
-                                                            signals,
-                                                            available_signal_groups,
-                                                            chart_client,
-                                                            latest,
-                                                        ));
+                                                        events.extend(
+                                                            crate::ui::chart_sidebar::render(
+                                                                sidebar_ui,
+                                                                state,
+                                                                sidebar_state,
+                                                                signals,
+                                                                available_signal_groups,
+                                                                chart_client,
+                                                                latest,
+                                                            ),
+                                                        );
                                                     },
                                                 );
                                                 body_ui.spacing_mut().item_spacing.x = item_spacing;
@@ -491,7 +493,7 @@ pub fn render(
                                                 );
                                             });
                                         } else {
-                                            events.extend(crate::ui::sidebar::render(
+                                            events.extend(crate::ui::chart_sidebar::render(
                                                 body_ui,
                                                 state,
                                                 sidebar_state,
