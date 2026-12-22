@@ -1064,128 +1064,126 @@ fn render_settings_modal(
     let mut apply = false;
     let mut cancel = false;
     let mut close = false;
-    let available = (ctx.content_rect().size() - Vec2::splat(24.0)).max(Vec2::ZERO);
-    let size = Vec2::new(680.0, 500.0).min(available);
-    let response = egui::Modal::new(egui::Id::unique(egui::IdSalt::new(
-        "playback-settings-modal",
-    )))
-    .backdrop_color(palette.overlay_bg)
-    .frame(components::settings_modal_frame(ctx))
-    .show(ctx, |ui| {
-        ui.set_min_size(size);
-        ui.set_max_size(size);
-        ui.spacing_mut().item_spacing = Vec2::ZERO;
-        let header = components::settings_modal_header(ui, "回放设置");
-        close = header.close_clicked;
+    let window_closed = components::settings_modal_window(
+        ctx,
+        egui::Id::unique("playback-settings-window"),
+        "回放设置",
+        |ui| {
+            let content_top = ui.max_rect().top();
+            ui.spacing_mut().item_spacing = Vec2::ZERO;
 
-        let content_height =
-            (ui.available_height() - components::SETTINGS_MODAL_FOOTER_HEIGHT).max(0.0);
-        let body_row = ui.horizontal(|body| {
-            body.allocate_ui_with_layout(
-                Vec2::new(components::SETTINGS_MODAL_NAV_WIDTH, content_height),
-                Layout::top_down(Align::Min),
-                |nav| {
-                    nav.painter()
-                        .rect_filled(nav.max_rect(), 0.0, palette.bg_primary);
-                    nav.add_space(16.0);
-                    for (category, label) in [
-                        (PlaybackSettingsCategory::PlaybackMode, "播放模式"),
-                        (PlaybackSettingsCategory::LoopScope, "循环范围"),
-                    ] {
-                        let selected = panel_state.settings_category == category;
-                        if components::settings_modal_nav_item(
-                            nav,
-                            nav.scope_id().with(("playback-settings-category", label)),
-                            label,
-                            selected,
-                        )
-                        .clicked()
-                        {
-                            panel_state.settings_category = category;
-                        }
-                    }
-                },
-            );
-            let (divider_rect, _) =
-                body.allocate_exact_size(Vec2::new(8.0, content_height), egui::Sense::hover());
-            body.add_space(26.0);
-            body.allocate_ui_with_layout(
-                Vec2::new(body.available_width().max(0.0), content_height),
-                Layout::top_down(Align::Min),
-                |content| {
-                    content.add_space(22.0);
-                    let title = match panel_state.settings_category {
-                        PlaybackSettingsCategory::PlaybackMode => "播放模式",
-                        PlaybackSettingsCategory::LoopScope => "循环范围",
-                    };
-                    content
-                        .label(egui::RichText::new(title).font(crate::theme::sans_font(15.0, 600)));
-                    content.add_space(18.0);
-                    let option_width = content.available_width();
-                    match panel_state.settings_category {
-                        PlaybackSettingsCategory::PlaybackMode => {
-                            if settings_option(
-                                content,
-                                option_width,
-                                mode == PlaybackMode::Continuous,
-                                "连续播放",
-                                "当前文件结束后继续播放下一个启用文件",
-                            ) {
-                                mode = PlaybackMode::Continuous;
-                            }
-                            content.add_space(2.0);
-                            if settings_option(
-                                content,
-                                option_width,
-                                mode == PlaybackMode::Single,
-                                "单文件播放",
-                                "当前文件结束后停止",
-                            ) {
-                                mode = PlaybackMode::Single;
+            let content_height =
+                (ui.available_height() - components::SETTINGS_MODAL_FOOTER_HEIGHT).max(0.0);
+            let body_row = ui.horizontal(|body| {
+                body.allocate_ui_with_layout(
+                    Vec2::new(components::SETTINGS_MODAL_NAV_WIDTH, content_height),
+                    Layout::top_down(Align::Min),
+                    |nav| {
+                        nav.painter()
+                            .rect_filled(nav.max_rect(), 0.0, palette.bg_primary);
+                        nav.add_space(16.0);
+                        for (category, label) in [
+                            (PlaybackSettingsCategory::PlaybackMode, "播放模式"),
+                            (PlaybackSettingsCategory::LoopScope, "循环范围"),
+                        ] {
+                            let selected = panel_state.settings_category == category;
+                            if components::settings_modal_nav_item(
+                                nav,
+                                nav.scope_id().with(("playback-settings-category", label)),
+                                label,
+                                selected,
+                            )
+                            .clicked()
+                            {
+                                panel_state.settings_category = category;
                             }
                         }
-                        PlaybackSettingsCategory::LoopScope => {
-                            if settings_option(
-                                content,
-                                option_width,
-                                scope == LoopScope::All,
-                                "全部循环",
-                                "播放列表结束后从头开始",
-                            ) {
-                                scope = LoopScope::All;
+                    },
+                );
+                let (divider_rect, _) =
+                    body.allocate_exact_size(Vec2::new(8.0, content_height), egui::Sense::hover());
+                body.add_space(26.0);
+                body.allocate_ui_with_layout(
+                    Vec2::new(body.available_width().max(0.0), content_height),
+                    Layout::top_down(Align::Min),
+                    |content| {
+                        content.add_space(22.0);
+                        let title = match panel_state.settings_category {
+                            PlaybackSettingsCategory::PlaybackMode => "播放模式",
+                            PlaybackSettingsCategory::LoopScope => "循环范围",
+                        };
+                        content.label(
+                            egui::RichText::new(title).font(crate::theme::sans_font(15.0, 600)),
+                        );
+                        content.add_space(18.0);
+                        let option_width = content.available_width();
+                        match panel_state.settings_category {
+                            PlaybackSettingsCategory::PlaybackMode => {
+                                if settings_option(
+                                    content,
+                                    option_width,
+                                    mode == PlaybackMode::Continuous,
+                                    "连续播放",
+                                    "当前文件结束后继续播放下一个启用文件",
+                                ) {
+                                    mode = PlaybackMode::Continuous;
+                                }
+                                content.add_space(2.0);
+                                if settings_option(
+                                    content,
+                                    option_width,
+                                    mode == PlaybackMode::Single,
+                                    "单文件播放",
+                                    "当前文件结束后停止",
+                                ) {
+                                    mode = PlaybackMode::Single;
+                                }
                             }
-                            content.add_space(2.0);
-                            if settings_option(
-                                content,
-                                option_width,
-                                scope == LoopScope::Single,
-                                "单文件循环",
-                                "当前文件结束后从头重播",
-                            ) {
-                                scope = LoopScope::Single;
-                            }
-                            content.add_space(12.0);
-                            content.label(
-                                egui::RichText::new("开启工具栏循环播放后，此范围优先于播放模式。")
+                            PlaybackSettingsCategory::LoopScope => {
+                                if settings_option(
+                                    content,
+                                    option_width,
+                                    scope == LoopScope::All,
+                                    "全部循环",
+                                    "播放列表结束后从头开始",
+                                ) {
+                                    scope = LoopScope::All;
+                                }
+                                content.add_space(2.0);
+                                if settings_option(
+                                    content,
+                                    option_width,
+                                    scope == LoopScope::Single,
+                                    "单文件循环",
+                                    "当前文件结束后从头重播",
+                                ) {
+                                    scope = LoopScope::Single;
+                                }
+                                content.add_space(12.0);
+                                content.label(
+                                    egui::RichText::new(
+                                        "开启工具栏循环播放后，此范围优先于播放模式。",
+                                    )
                                     .font(crate::theme::sans_font(11.0, 400))
                                     .color(palette.text_muted),
-                            );
+                                );
+                            }
                         }
-                    }
-                },
-            );
-            divider_rect.center().x
-        });
-        let footer = components::settings_modal_footer(ui, "确定", body_row.inner, header.bottom);
-        if footer.reset_clicked {
-            mode = PlaybackMode::Continuous;
-            scope = LoopScope::All;
-        }
-        apply = footer.confirm_clicked;
-        cancel = footer.cancel_clicked;
-    });
+                    },
+                );
+                divider_rect.center().x
+            });
+            let footer = components::settings_modal_footer(ui, "确定", body_row.inner, content_top);
+            if footer.reset_clicked {
+                mode = PlaybackMode::Continuous;
+                scope = LoopScope::All;
+            }
+            apply = footer.confirm_clicked;
+            cancel = footer.cancel_clicked;
+        },
+    );
 
-    close |= response.should_close();
+    close |= window_closed;
     if apply {
         events.push(state.apply(Command::Playback(PlaybackCommand::SetPlaybackMode(mode))));
         events.push(state.apply(Command::Playback(PlaybackCommand::SetLoopScope(scope))));
