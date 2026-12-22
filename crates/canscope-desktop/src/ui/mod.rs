@@ -1,4 +1,5 @@
 pub mod backstage;
+pub mod chart_sidebar;
 pub mod components;
 pub mod frame_table;
 pub mod frame_table_settings;
@@ -9,7 +10,7 @@ pub mod project_loading;
 pub mod resource;
 pub mod ribbon;
 pub mod settings;
-pub mod sidebar;
+pub(crate) mod signal_picker;
 pub mod statusbar;
 pub mod welcome;
 pub mod workspace;
