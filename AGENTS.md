@@ -21,6 +21,7 @@ Before implementing:
 - No features beyond what was asked.
 - No abstractions for single-use code.
 - No "flexibility" or "configurability" that wasn't requested.
+- Avoid unnecessary secondary labels and descriptions. Let the layout do the explaining.
 - No error handling for impossible scenarios.
 - If you write 200 lines and it could be 50, rewrite it.
 
