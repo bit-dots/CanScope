@@ -1726,14 +1726,14 @@ fn render_signal_subrow(ui: &mut Ui, total_width: f32, signal: &canscope_app_cor
             }
             if let Some(label) = signal.label.as_deref() {
                 row_ui.label(
-                    egui::RichText::new(format!("({label})"))
+                    egui::RichText::new(format!(" : {label}"))
                         .font(sans_font(11.0, 400))
                         .color(palette.text_secondary),
                 );
             }
             if let Some(comment) = signal.comment.as_deref() {
                 row_ui.label(
-                    egui::RichText::new(format!("· {comment}"))
+                    egui::RichText::new(format!(" | {comment}"))
                         .font(sans_font(11.0, 400))
                         .color(palette.text_muted),
                 );
@@ -3157,7 +3157,7 @@ mod tests {
         ));
         std::fs::write(
             &dbc_path,
-            "BO_ 291 ExampleMessage: 1 ECU\n SG_ Speed : 0|8@1+ (0.5,1) [0|127.5] \"km/h\" ECU\n",
+            "BO_ 291 ExampleMessage: 1 ECU\n SG_ Speed : 0|8@1+ (0.5,1) [0|127.5] \"km/h\" ECU\n VAL_ 291 Speed 42 \"高速\";\n CM_ SG_ 291 Speed \"车辆当前速度\";\n",
         )
         .unwrap();
 
@@ -3199,6 +3199,8 @@ mod tests {
         harness.get_by_label("Speed");
         harness.get_by_label("22.000000");
         harness.get_by_label("km/h");
+        harness.get_by_label(" : 高速");
+        harness.get_by_label(" | 车辆当前速度");
         harness.get_by_label("收起信号").click();
         harness.run();
         assert!(!state.borrow().expanded_rows.contains_key(&0));
