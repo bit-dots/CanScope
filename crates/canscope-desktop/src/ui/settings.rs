@@ -466,11 +466,6 @@ fn render_chart_settings(ui: &mut Ui, settings: &mut AppSettings) {
 fn render_cache_settings(ui: &mut Ui, settings: &mut AppSettings) {
     let palette = crate::theme::palette(ui.ctx());
     settings_heading(ui, "数据缓存");
-    ui.label(
-        egui::RichText::new("Trace 报文与曲线采样共用内存预算，达到上限时按下方策略处理")
-            .font(sans_font(11.0, 400))
-            .color(palette.text_secondary),
-    );
     settings_subheading(ui, "内存使用");
     let mut custom_limit = settings.cache.memory_limit_mb.is_some();
     if ui.checkbox(&mut custom_limit, "自定义内存上限").changed() {
@@ -497,6 +492,11 @@ fn render_cache_settings(ui: &mut Ui, settings: &mut AppSettings) {
                 ui.selectable_value(&mut settings.cache.full_policy, value.into(), label);
             }
         });
+    ui.label(
+        egui::RichText::new("按策略处理后仍无法容纳时，会暂停回放并丢弃当前批次。")
+            .font(sans_font(11.0, 400))
+            .color(palette.text_secondary),
+    );
 }
 
 fn render_log_settings(ui: &mut Ui, settings: &mut AppSettings) {
