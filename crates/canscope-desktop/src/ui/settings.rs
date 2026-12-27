@@ -487,15 +487,17 @@ fn render_cache_settings(ui: &mut Ui, settings: &mut AppSettings) {
             for (value, label) in [
                 ("evict-oldest", "淘汰最旧数据"),
                 ("clear-all", "清空缓存"),
-                ("stop-measurement", "暂停回放并保留缓存"),
+                ("stop-measurement", "停止回放并保留缓存"),
             ] {
                 ui.selectable_value(&mut settings.cache.full_policy, value.into(), label);
             }
         });
     ui.label(
-        egui::RichText::new("按策略处理后仍无法容纳时，会暂停回放并丢弃当前批次。")
-            .font(sans_font(11.0, 400))
-            .color(palette.text_secondary),
+        egui::RichText::new(
+            "无法容纳当前批次时，将停止回放并丢弃该批次；已缓存数据会保留，直到再次播放时清空。",
+        )
+        .font(sans_font(11.0, 400))
+        .color(palette.text_secondary),
     );
 }
 
@@ -612,7 +614,7 @@ fn chart_time_label(format: &str) -> &'static str {
 fn cache_policy_label(policy: &str) -> &'static str {
     match policy {
         "clear-all" => "清空缓存",
-        "stop-measurement" => "暂停回放并保留缓存",
+        "stop-measurement" => "停止回放并保留缓存",
         _ => "淘汰最旧数据",
     }
 }
