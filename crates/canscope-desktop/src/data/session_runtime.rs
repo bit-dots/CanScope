@@ -1095,7 +1095,6 @@ impl SessionRuntime {
 
     pub fn stop(&mut self) {
         self.driver.stop();
-        self.frame_log.clear();
     }
 
     pub fn set_speed(&mut self, speed: PlaybackSpeed) {
@@ -1362,6 +1361,16 @@ mod tests {
         assert_eq!(log.row(0).unwrap().previous_timestamp, None);
         assert_eq!(log.row(1).unwrap().previous_timestamp, Some(0.0));
         assert_eq!(log.row(2).unwrap().previous_timestamp, Some(0.1));
+    }
+
+    #[test]
+    fn stopping_playback_preserves_frame_log_rows() {
+        let mut runtime = SessionRuntime::default();
+        runtime.frame_log.append_test_row(frame_log_row(0.0));
+
+        runtime.stop();
+
+        assert_eq!(runtime.frame_log().len(), 1);
     }
 
     #[test]
