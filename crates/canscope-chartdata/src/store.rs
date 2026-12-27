@@ -131,6 +131,82 @@ impl ChartDataStore {
         Ok(())
     }
 
+    pub fn projected_append_bytes_f32(
+        &self,
+        batch: &[(SeriesKey, Vec<(f64, f32)>)],
+        clear_existing: bool,
+    ) -> Result<u64, AppendError> {
+        let inner = self.inner.read();
+        if clear_existing {
+            validate_f32_entries_after_clear(&inner, batch)?;
+        } else {
+            validate_f32_entries(&inner, batch)?;
+        }
+
+        let mut simulated_series: HashMap<SeriesKey, (Option<Chunk>, Option<f64>)> =
+            HashMap::new();
+        let mut projected_bytes = 0_u64;
+        for (key, samples) in batch {
+            let Some(series) = inner.series.get(key) else {
+                return Err(AppendError::UnknownSeries);
+            };
+            let (chunk, last_timestamp) = simulated_series.entry(key.clone()).or_insert_with(|| {
+                if clear_existing {
+                    (None, None)
+                } else {
+                    (series.chunks.back().cloned(), series.last_ts)
+                }
+            });
+            for &(timestamp, value) in samples {
+                if let Some(last) = *last_timestamp
+                    && timestamp < last
+                {
+                    return Err(AppendError::OutOfOrder {
+                        last,
+                        got: timestamp,
+                    });
+                }
+                if chunk.as_ref().is_none_or(|chunk| {
+                    chunk.is_full() || chunk.exceeds_time_span(timestamp)
+                }) {
+                    *chunk = Some(Chunk::new(timestamp, series.meta.precision));
+                }
+                let Some(chunk) = chunk.as_mut() else {
+                    return Err(AppendError::UnknownSeries);
+                };
+                let lod_lengths_before: [usize; 7] =
+                    std::array::from_fn(|index| chunk.lod[index].buckets.len());
+                chunk
+                    .append(timestamp, f64::from(value))
+                    .map_err(|error| match error {
+                        crate::chunk::ChunkAppendError::OutOfOrder { last, got } => {
+                            AppendError::OutOfOrder { last, got }
+                        }
+                        crate::chunk::ChunkAppendError::ChunkFull => AppendError::OutOfOrder {
+                            last: timestamp,
+                            got: timestamp,
+                        },
+                    })?;
+                projected_bytes = projected_bytes.saturating_add(match &chunk.raw {
+                    crate::chunk::RawColumn::F32 { .. } => {
+                        (std::mem::size_of::<f32>() * 2) as u64
+                    }
+                    crate::chunk::RawColumn::F64 { .. } => {
+                        (std::mem::size_of::<f64>() * 2) as u64
+                    }
+                });
+                for (index, level) in chunk.lod.iter().enumerate() {
+                    let added = level.buckets.len().saturating_sub(lod_lengths_before[index]);
+                    projected_bytes = projected_bytes.saturating_add(
+                        (added * std::mem::size_of::<LodBucket>()) as u64,
+                    );
+                }
+                *last_timestamp = Some(timestamp);
+            }
+        }
+        Ok(projected_bytes)
+    }
+
     pub fn append_f64(&self, key: &SeriesKey, samples: &[(f64, f64)]) -> Result<(), AppendError> {
         let mut inner = self.inner.write();
         if let Err(error) = validate_f64_entry(&inner, key, samples) {
@@ -415,6 +491,37 @@ fn validate_f32_entries(
         }
         if !samples.is_empty() {
             last_by_key.insert(key.clone(), last.unwrap());
+        }
+    }
+    Ok(())
+}
+
+fn validate_f32_entries_after_clear(
+    inner: &StoreInner,
+    batch: &[(SeriesKey, Vec<(f64, f32)>)],
+) -> Result<(), AppendError> {
+    let mut last_by_key: HashMap<SeriesKey, f64> = HashMap::new();
+    for (key, samples) in batch {
+        let Some(series) = inner.series.get(key) else {
+            return Err(AppendError::UnknownSeries);
+        };
+        if series.meta.precision != Precision::F32 {
+            return Err(AppendError::PrecisionMismatch);
+        }
+        let mut last = last_by_key.get(key).copied();
+        for &(timestamp, _) in samples {
+            if let Some(previous) = last
+                && timestamp < previous
+            {
+                return Err(AppendError::OutOfOrder {
+                    last: previous,
+                    got: timestamp,
+                });
+            }
+            last = Some(timestamp);
+        }
+        if let Some(last) = last {
+            last_by_key.insert(key.clone(), last);
         }
     }
     Ok(())
@@ -942,6 +1049,46 @@ mod tests {
                 timestamp: 1.5,
                 value: 20.0,
             })
+        );
+    }
+
+    #[test]
+    fn projected_append_bytes_match_store_accounting() {
+        let store = ChartDataStore::new(MemoryBudget::with_limit(16 * 1024 * 1024));
+        let key = key("speed");
+        store.register(key.clone(), SeriesMeta::default()).unwrap();
+        store.append(&key, &[(1.0, 10.0)]).unwrap();
+        let batch = vec![(key.clone(), vec![(1.5, 20.0), (165.1, 30.0)])];
+        let before = store.session_info();
+
+        let projected = store
+            .projected_append_bytes_f32(&batch, false)
+            .unwrap();
+        store.append_batch(&batch).unwrap();
+        let after = store.session_info();
+
+        assert_eq!(
+            projected,
+            after.raw_bytes + after.lod_bytes - before.raw_bytes - before.lod_bytes
+        );
+
+        let reset_store = ChartDataStore::new(MemoryBudget::with_limit(16 * 1024 * 1024));
+        reset_store
+            .register(key.clone(), SeriesMeta::default())
+            .unwrap();
+        reset_store.append(&key, &[(50.0, 40.0)]).unwrap();
+        let projected_after_clear = reset_store
+            .projected_append_bytes_f32(&batch, true)
+            .unwrap();
+        reset_store.clear();
+        reset_store
+            .register(key.clone(), SeriesMeta::default())
+            .unwrap();
+        reset_store.append_batch(&batch).unwrap();
+        let after_clear = reset_store.session_info();
+        assert_eq!(
+            projected_after_clear,
+            after_clear.raw_bytes + after_clear.lod_bytes
         );
     }
 
