@@ -1687,9 +1687,8 @@ fn seek_file_cursor(
         }
     } else {
         if let Some(sorted_index) = sorted_index {
-            let insertion = sorted_index.partition_point(|entry| {
-                entry.timestamp.total_cmp(&timestamp).is_lt()
-            });
+            let insertion =
+                sorted_index.partition_point(|entry| entry.timestamp.total_cmp(&timestamp).is_lt());
             let entry = sorted_index[insertion..]
                 .iter()
                 .find(|entry| !can_only || entry.is_can);

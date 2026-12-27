@@ -143,20 +143,20 @@ impl ChartDataStore {
             validate_f32_entries(&inner, batch)?;
         }
 
-        let mut simulated_series: HashMap<SeriesKey, (Option<Chunk>, Option<f64>)> =
-            HashMap::new();
+        let mut simulated_series: HashMap<SeriesKey, (Option<Chunk>, Option<f64>)> = HashMap::new();
         let mut projected_bytes = 0_u64;
         for (key, samples) in batch {
             let Some(series) = inner.series.get(key) else {
                 return Err(AppendError::UnknownSeries);
             };
-            let (chunk, last_timestamp) = simulated_series.entry(key.clone()).or_insert_with(|| {
-                if clear_existing {
-                    (None, None)
-                } else {
-                    (series.chunks.back().cloned(), series.last_ts)
-                }
-            });
+            let (chunk, last_timestamp) =
+                simulated_series.entry(key.clone()).or_insert_with(|| {
+                    if clear_existing {
+                        (None, None)
+                    } else {
+                        (series.chunks.back().cloned(), series.last_ts)
+                    }
+                });
             for &(timestamp, value) in samples {
                 if let Some(last) = *last_timestamp
                     && timestamp < last
@@ -166,9 +166,10 @@ impl ChartDataStore {
                         got: timestamp,
                     });
                 }
-                if chunk.as_ref().is_none_or(|chunk| {
-                    chunk.is_full() || chunk.exceeds_time_span(timestamp)
-                }) {
+                if chunk
+                    .as_ref()
+                    .is_none_or(|chunk| chunk.is_full() || chunk.exceeds_time_span(timestamp))
+                {
                     *chunk = Some(Chunk::new(timestamp, series.meta.precision));
                 }
                 let Some(chunk) = chunk.as_mut() else {
@@ -188,18 +189,16 @@ impl ChartDataStore {
                         },
                     })?;
                 projected_bytes = projected_bytes.saturating_add(match &chunk.raw {
-                    crate::chunk::RawColumn::F32 { .. } => {
-                        (std::mem::size_of::<f32>() * 2) as u64
-                    }
-                    crate::chunk::RawColumn::F64 { .. } => {
-                        (std::mem::size_of::<f64>() * 2) as u64
-                    }
+                    crate::chunk::RawColumn::F32 { .. } => (std::mem::size_of::<f32>() * 2) as u64,
+                    crate::chunk::RawColumn::F64 { .. } => (std::mem::size_of::<f64>() * 2) as u64,
                 });
                 for (index, level) in chunk.lod.iter().enumerate() {
-                    let added = level.buckets.len().saturating_sub(lod_lengths_before[index]);
-                    projected_bytes = projected_bytes.saturating_add(
-                        (added * std::mem::size_of::<LodBucket>()) as u64,
-                    );
+                    let added = level
+                        .buckets
+                        .len()
+                        .saturating_sub(lod_lengths_before[index]);
+                    projected_bytes = projected_bytes
+                        .saturating_add((added * std::mem::size_of::<LodBucket>()) as u64);
                 }
                 *last_timestamp = Some(timestamp);
             }
@@ -1061,9 +1060,7 @@ mod tests {
         let batch = vec![(key.clone(), vec![(1.5, 20.0), (165.1, 30.0)])];
         let before = store.session_info();
 
-        let projected = store
-            .projected_append_bytes_f32(&batch, false)
-            .unwrap();
+        let projected = store.projected_append_bytes_f32(&batch, false).unwrap();
         store.append_batch(&batch).unwrap();
         let after = store.session_info();
 

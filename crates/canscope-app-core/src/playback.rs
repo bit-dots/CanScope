@@ -993,8 +993,10 @@ mod tests {
             "canscope_channel_mapping_{}_b.asc",
             std::process::id()
         ));
-        let dbc_path =
-            std::env::temp_dir().join(format!("canscope_channel_mapping_{}.dbc", std::process::id()));
+        let dbc_path = std::env::temp_dir().join(format!(
+            "canscope_channel_mapping_{}.dbc",
+            std::process::id()
+        ));
         let cache_dir = std::env::temp_dir().join(format!(
             "canscope_channel_mapping_cache_{}",
             std::process::id()
@@ -1118,5 +1120,4 @@ mod tests {
         std::fs::remove_file(dbc_path).ok();
         std::fs::remove_dir_all(cache_dir).ok();
     }
-
 }

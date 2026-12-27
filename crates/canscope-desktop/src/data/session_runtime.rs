@@ -76,9 +76,18 @@ impl TickMetrics {
             ticks = self.ticks,
             frames = self.frames,
             frames_per_second = format!("{:.0}", frames_per_second),
-            avg_driver_tick_us = format!("{:.1}", self.driver_tick.as_secs_f64() * 1_000_000.0 / ticks as f64),
-            avg_append_decoded_us = format!("{:.1}", self.append_decoded.as_secs_f64() * 1_000_000.0 / ticks as f64),
-            avg_frame_log_us = format!("{:.1}", self.frame_log_append.as_secs_f64() * 1_000_000.0 / ticks as f64),
+            avg_driver_tick_us = format!(
+                "{:.1}",
+                self.driver_tick.as_secs_f64() * 1_000_000.0 / ticks as f64
+            ),
+            avg_append_decoded_us = format!(
+                "{:.1}",
+                self.append_decoded.as_secs_f64() * 1_000_000.0 / ticks as f64
+            ),
+            avg_frame_log_us = format!(
+                "{:.1}",
+                self.frame_log_append.as_secs_f64() * 1_000_000.0 / ticks as f64
+            ),
             "playback tick phase timing"
         );
         self.driver_tick = Duration::ZERO;
@@ -427,13 +436,12 @@ impl SessionRuntime {
                 self.index_total_files =
                     self.index_loaded_files + 1 + self.queued_indices.len() as u64;
             }
-            self.driver.session.load =
-                canscope_app_core::LoadState::Indexing {
-                    indexed_frames,
-                    current_file: Self::index_file_name(&pending.path),
-                    current_index: self.index_loaded_files + 1,
-                    total_files: self.index_total_files,
-                };
+            self.driver.session.load = canscope_app_core::LoadState::Indexing {
+                indexed_frames,
+                current_file: Self::index_file_name(&pending.path),
+                current_index: self.index_loaded_files + 1,
+                total_files: self.index_total_files,
+            };
         }
     }
 
@@ -461,8 +469,7 @@ impl SessionRuntime {
         let cache_dir = cache_dir.as_ref().to_path_buf();
         if self.pending_index.is_some() {
             self.queued_indices.push_back((path, cache_dir));
-            self.index_total_files =
-                self.index_loaded_files + 1 + self.queued_indices.len() as u64;
+            self.index_total_files = self.index_loaded_files + 1 + self.queued_indices.len() as u64;
             self.refresh_index_load_state(0);
             return;
         }
@@ -654,13 +661,12 @@ impl SessionRuntime {
         if self.index_total_files == 0 {
             self.index_total_files = self.index_loaded_files + 1;
         }
-        self.driver.session.load =
-            canscope_app_core::LoadState::Indexing {
-                indexed_frames: 0,
-                current_file: Self::index_file_name(&path),
-                current_index: self.index_loaded_files + 1,
-                total_files: self.index_total_files,
-            };
+        self.driver.session.load = canscope_app_core::LoadState::Indexing {
+            indexed_frames: 0,
+            current_file: Self::index_file_name(&path),
+            current_index: self.index_loaded_files + 1,
+            total_files: self.index_total_files,
+        };
         self.pending_index = Some(PendingIndex {
             path,
             receiver,
@@ -692,13 +698,12 @@ impl SessionRuntime {
                         self.index_total_files =
                             self.index_loaded_files + 1 + self.queued_indices.len() as u64;
                     }
-                    self.driver.session.load =
-                        canscope_app_core::LoadState::Indexing {
-                            indexed_frames,
-                            current_file: Self::index_file_name(&pending_path),
-                            current_index: self.index_loaded_files + 1,
-                            total_files: self.index_total_files,
-                        };
+                    self.driver.session.load = canscope_app_core::LoadState::Indexing {
+                        indexed_frames,
+                        current_file: Self::index_file_name(&pending_path),
+                        current_index: self.index_loaded_files + 1,
+                        total_files: self.index_total_files,
+                    };
                 }
                 Ok(IndexTaskMessage::Complete(result)) => {
                     let pending = self.pending_index.take().expect("pending task exists");
