@@ -117,6 +117,13 @@ pub struct SessionRuntime {
     tick_metrics: TickMetrics,
 }
 
+struct PreparedDecodedBatch {
+    samples: Vec<(SeriesKey, Vec<(f64, f32)>)>,
+    clear_store: bool,
+    clear_resume_floor: bool,
+    last_timestamp: f64,
+}
+
 #[derive(Clone)]
 pub struct FrameLog {
     chunks: VecDeque<Arc<FrameLogChunk>>,
@@ -954,8 +961,15 @@ impl SessionRuntime {
             .saturating_add(self.frame_log.estimated_memory_bytes())
     }
 
+    fn cache_budget_requires_action(&self) -> bool {
+        let used = self.cache_used_bytes();
+        used > self.cache_limit_bytes
+            || (used == self.cache_limit_bytes
+                && matches!(self.cache_full_policy, CacheFullPolicy::StopMeasurement))
+    }
+
     pub fn poll_memory_pressure(&mut self, now: Instant) -> Result<(), SessionRuntimeError> {
-        if self.cache_used_bytes() >= self.cache_limit_bytes {
+        if self.cache_budget_requires_action() {
             return self.enforce_cache_budget();
         }
         if self.memory_pressure(now)? == Some(true) {
@@ -965,7 +979,7 @@ impl SessionRuntime {
     }
 
     pub fn enforce_cache_budget(&mut self) -> Result<(), SessionRuntimeError> {
-        while self.cache_used_bytes() >= self.cache_limit_bytes {
+        while self.cache_budget_requires_action() {
             let used_before = self.cache_used_bytes();
             self.apply_memory_pressure_policy()?;
             if self.cache_used_bytes() >= used_before {
@@ -1139,6 +1153,21 @@ impl SessionRuntime {
     }
 
     pub fn tick(&mut self, now: Instant) -> Result<PlaybackTick, SessionRuntimeError> {
+        if self.cache_budget_requires_action() {
+            self.enforce_cache_budget()?;
+            if self.cache_budget_requires_action() {
+                self.driver.pause();
+                tracing::warn!(
+                    cache_used_bytes = self.cache_used_bytes(),
+                    cache_budget_bytes = self.cache_limit_bytes,
+                    "playback paused because the cache budget remains exhausted"
+                );
+                return Ok(PlaybackTick::default());
+            }
+            if self.driver.session.playback.state != canscope_app_core::PlaybackStatus::Playing {
+                return Ok(PlaybackTick::default());
+            }
+        }
         let driver_started = Instant::now();
         let tick = self.driver.tick(now)?;
         let driver_elapsed = driver_started.elapsed();
@@ -1153,8 +1182,15 @@ impl SessionRuntime {
         driver_elapsed: Duration,
         frames: usize,
     ) -> Result<(), SessionRuntimeError> {
+        let mut prepared = self.prepare_decoded(&tick.decoded);
+        if !self.ensure_batch_fits(tick.frames.len(), &tick.decoded, &mut prepared)? {
+            self.tick_metrics
+                .record(driver_elapsed, Duration::ZERO, Duration::ZERO, frames);
+            return Ok(());
+        }
+
         let decoded_started = Instant::now();
-        self.append_decoded(tick)?;
+        self.append_prepared_decoded(prepared)?;
         let decoded_elapsed = decoded_started.elapsed();
 
         let frame_log_started = Instant::now();
@@ -1168,6 +1204,10 @@ impl SessionRuntime {
     }
 
     fn append_step_tick(&mut self, tick: &PlaybackTick) -> Result<(), SessionRuntimeError> {
+        let mut prepared = None;
+        if !self.ensure_batch_fits(tick.frames.len(), &[], &mut prepared)? {
+            return Ok(());
+        }
         if let Some(last_appended) = self.last_appended_timestamp
             && let Some(step_timestamp) = tick.decoded.last().map(|sample| sample.timestamp)
         {
@@ -1208,48 +1248,133 @@ impl SessionRuntime {
         Ok(())
     }
 
-    fn append_decoded(&mut self, tick: &PlaybackTick) -> Result<(), SessionRuntimeError> {
-        if tick.decoded.is_empty() {
-            return Ok(());
+    fn ensure_batch_fits(
+        &mut self,
+        frame_count: usize,
+        decoded: &[canscope_app_core::DecodedSample],
+        prepared: &mut Option<PreparedDecodedBatch>,
+    ) -> Result<bool, SessionRuntimeError> {
+        loop {
+            let projected_usage = self.projected_cache_usage(frame_count, prepared.as_ref())?;
+            if projected_usage <= self.cache_limit_bytes {
+                return Ok(true);
+            }
+
+            let decoded_sample_count = prepared.as_ref().map_or(0, |batch| {
+                batch.samples.iter().map(|(_, samples)| samples.len()).sum()
+            });
+            match self.cache_full_policy {
+                CacheFullPolicy::StopMeasurement => {}
+                CacheFullPolicy::EvictOldest | CacheFullPolicy::ClearAll => {
+                    self.apply_memory_pressure_policy()?;
+                    *prepared = self.prepare_decoded(decoded);
+                    let next_usage = self.projected_cache_usage(frame_count, prepared.as_ref())?;
+                    if next_usage < projected_usage {
+                        continue;
+                    }
+                }
+            }
+
+            self.driver.pause();
+            tracing::warn!(
+                frames = frame_count,
+                decoded_samples = decoded_sample_count,
+                projected_cache_bytes = projected_usage,
+                cache_budget_bytes = self.cache_limit_bytes,
+                "playback batch discarded because it does not fit the cache budget"
+            );
+            return Ok(false);
         }
-        let rollback_start = tick
-            .decoded
+    }
+
+    fn projected_cache_usage(
+        &self,
+        frame_count: usize,
+        prepared: Option<&PreparedDecodedBatch>,
+    ) -> Result<u64, SessionRuntimeError> {
+        let current_usage = self.cache_used_bytes();
+        let chart_info = self.store.read().session_info();
+        let chart_bytes = chart_info.raw_bytes.saturating_add(chart_info.lod_bytes);
+        let clear_chart = prepared.is_some_and(|batch| batch.clear_store);
+        let current_without_chart = if clear_chart {
+            current_usage.saturating_sub(chart_bytes)
+        } else {
+            current_usage
+        };
+        let chart_growth = if let Some(batch) = prepared {
+            self.store
+                .read()
+                .projected_append_bytes_f32(&batch.samples, batch.clear_store)?
+        } else {
+            0
+        };
+        let frame_growth = (frame_count as u64).saturating_mul(FRAME_LOG_BYTES_PER_ROW_ESTIMATE);
+        Ok(current_without_chart
+            .saturating_add(frame_growth)
+            .saturating_add(chart_growth))
+    }
+
+    fn prepare_decoded(
+        &self,
+        decoded: &[canscope_app_core::DecodedSample],
+    ) -> Option<PreparedDecodedBatch> {
+        if decoded.is_empty() {
+            return None;
+        }
+        let rollback_start = decoded
             .windows(2)
             .rposition(|pair| pair[1].timestamp < pair[0].timestamp)
             .map_or(0, |index| index + 1);
-        if rollback_start > 0 {
-            self.store.read().clear();
-            self.register_selected_signals()?;
-            self.last_appended_timestamp = None;
-            self.chartdata_resume_floor = None;
-        }
-        let mut decoded = &tick.decoded[rollback_start..];
-        if let Some(resume_floor) = self.chartdata_resume_floor {
+        let mut clear_store = rollback_start > 0;
+        let mut clear_resume_floor = false;
+        let mut samples = &decoded[rollback_start..];
+        if !clear_store && let Some(resume_floor) = self.chartdata_resume_floor {
             let first_at_or_after_floor =
-                decoded.partition_point(|sample| sample.timestamp < resume_floor);
-            if first_at_or_after_floor == decoded.len() {
-                return Ok(());
+                samples.partition_point(|sample| sample.timestamp < resume_floor);
+            if first_at_or_after_floor == samples.len() {
+                return None;
             }
-            decoded = &decoded[first_at_or_after_floor..];
-            self.chartdata_resume_floor = None;
-        } else if self
-            .last_appended_timestamp
-            .is_some_and(|last| decoded[0].timestamp < last)
+            samples = &samples[first_at_or_after_floor..];
+            clear_resume_floor = true;
+        } else if !clear_store
+            && self
+                .last_appended_timestamp
+                .is_some_and(|last| samples[0].timestamp < last)
         {
-            self.store.read().clear();
-            self.register_selected_signals()?;
-            self.last_appended_timestamp = None;
+            clear_store = true;
         }
         let mut grouped: BTreeMap<SeriesKey, Vec<(f64, f32)>> = BTreeMap::new();
-        for sample in decoded {
+        for sample in samples {
             grouped
                 .entry(sample.key.clone())
                 .or_default()
                 .push((sample.timestamp, sample.value as f32));
         }
-        let batch = grouped.into_iter().collect::<Vec<_>>();
-        self.store.read().append_batch(&batch)?;
-        self.last_appended_timestamp = decoded.last().map(|sample| sample.timestamp);
+        Some(PreparedDecodedBatch {
+            samples: grouped.into_iter().collect(),
+            clear_store,
+            clear_resume_floor,
+            last_timestamp: samples.last()?.timestamp,
+        })
+    }
+
+    fn append_prepared_decoded(
+        &mut self,
+        prepared: Option<PreparedDecodedBatch>,
+    ) -> Result<(), SessionRuntimeError> {
+        let Some(prepared) = prepared else {
+            return Ok(());
+        };
+        if prepared.clear_store {
+            self.store.read().clear();
+            self.register_selected_signals()?;
+            self.last_appended_timestamp = None;
+            self.chartdata_resume_floor = None;
+        } else if prepared.clear_resume_floor {
+            self.chartdata_resume_floor = None;
+        }
+        self.store.read().append_batch(&prepared.samples)?;
+        self.last_appended_timestamp = Some(prepared.last_timestamp);
         Ok(())
     }
 
@@ -1316,6 +1441,22 @@ mod tests {
             start_time: None,
             previous_timestamp: None,
         }
+    }
+
+    fn playback_frame(timestamp: f64) -> PlaybackFrame {
+        PlaybackFrame::from(CanFrame {
+            timestamp,
+            bus_id: 0,
+            can_id: 0x100,
+            is_extended: false,
+            is_remote: false,
+            is_fd: false,
+            is_brs: false,
+            is_error: false,
+            is_tx: false,
+            dlc: 0,
+            data: [0; 64],
+        })
     }
 
     fn register_test_signal(runtime: &SessionRuntime) -> SeriesKey {
@@ -1547,6 +1688,45 @@ mod tests {
 
         assert_eq!(runtime.frame_log().len(), 1);
         assert_eq!(runtime.store.read().sample_count(&[key]), 1);
+    }
+
+    #[test]
+    fn evict_oldest_keeps_cache_that_exactly_fills_budget() {
+        let mut runtime = SessionRuntime::default();
+        let key = register_test_signal(&runtime);
+        runtime.frame_log.append_test_row(frame_log_row(0.0));
+        runtime.cache_limit_bytes = runtime.cache_used_bytes();
+        runtime.cache_full_policy = CacheFullPolicy::EvictOldest;
+        let now = Instant::now();
+        runtime.last_memory_pressure_sample = Some(now);
+
+        runtime.poll_memory_pressure(now).unwrap();
+
+        assert_eq!(runtime.frame_log().len(), 1);
+        assert_eq!(runtime.store.read().sample_count(&[key]), 1);
+    }
+
+    #[test]
+    fn stop_measurement_discards_decoded_batch_before_cache_write() {
+        let mut runtime = SessionRuntime::default();
+        let key = register_test_signal(&runtime);
+        runtime.cache_limit_bytes = 0;
+        runtime.cache_full_policy = CacheFullPolicy::StopMeasurement;
+        let tick = PlaybackTick {
+            frames: vec![playback_frame(1.0)],
+            decoded: vec![canscope_app_core::DecodedSample {
+                key: key.clone(),
+                timestamp: 1.0,
+                value: 2.0,
+                unit: String::new(),
+            }],
+            ..PlaybackTick::default()
+        };
+
+        runtime.append_tick(&tick, Duration::ZERO, 0).unwrap();
+
+        assert_eq!(runtime.store.read().sample_count(&[key]), 1);
+        assert_eq!(runtime.frame_log().len(), 0);
     }
 
     #[test]
