@@ -1156,11 +1156,11 @@ impl SessionRuntime {
         if self.cache_budget_requires_action() {
             self.enforce_cache_budget()?;
             if self.cache_budget_requires_action() {
-                self.driver.pause();
+                self.driver.stop();
                 tracing::warn!(
                     cache_used_bytes = self.cache_used_bytes(),
                     cache_budget_bytes = self.cache_limit_bytes,
-                    "playback paused because the cache budget remains exhausted"
+                    "playback stopped because the cache budget remains exhausted"
                 );
                 return Ok(PlaybackTick::default());
             }
@@ -1243,7 +1243,7 @@ impl SessionRuntime {
                 self.last_appended_timestamp = None;
                 self.chartdata_resume_floor = None;
             }
-            CacheFullPolicy::StopMeasurement => self.driver.pause(),
+            CacheFullPolicy::StopMeasurement => self.driver.stop(),
         }
         Ok(())
     }
@@ -1275,7 +1275,7 @@ impl SessionRuntime {
                 }
             }
 
-            self.driver.pause();
+            self.driver.stop();
             tracing::warn!(
                 frames = frame_count,
                 decoded_samples = decoded_sample_count,
@@ -1688,6 +1688,7 @@ mod tests {
 
         assert_eq!(runtime.frame_log().len(), 1);
         assert_eq!(runtime.store.read().sample_count(&[key]), 1);
+        assert_eq!(runtime.snapshot().playback.state, PlaybackStatus::Stopped);
     }
 
     #[test]
@@ -1712,6 +1713,7 @@ mod tests {
         let key = register_test_signal(&runtime);
         runtime.cache_limit_bytes = 0;
         runtime.cache_full_policy = CacheFullPolicy::StopMeasurement;
+        runtime.frame_log.append_test_row(frame_log_row(0.0));
         let tick = PlaybackTick {
             frames: vec![playback_frame(1.0)],
             decoded: vec![canscope_app_core::DecodedSample {
@@ -1726,7 +1728,8 @@ mod tests {
         runtime.append_tick(&tick, Duration::ZERO, 0).unwrap();
 
         assert_eq!(runtime.store.read().sample_count(&[key]), 1);
-        assert_eq!(runtime.frame_log().len(), 0);
+        assert_eq!(runtime.frame_log().len(), 1);
+        assert_eq!(runtime.snapshot().playback.state, PlaybackStatus::Stopped);
     }
 
     #[test]
@@ -1986,6 +1989,14 @@ mod tests {
             42.0
         );
         assert_eq!(runtime.snapshot().playback.state, PlaybackStatus::Stopped);
+        assert_eq!(runtime.frame_log().len(), 1);
+        runtime.stop();
+        assert_eq!(runtime.store.read().session_info().total_samples, 1);
+        assert_eq!(runtime.frame_log().len(), 1);
+        runtime.play().unwrap();
+        assert_eq!(runtime.store.read().session_info().total_samples, 0);
+        assert_eq!(runtime.frame_log().len(), 0);
+        runtime.stop();
         runtime.seek_to(0.0).unwrap();
         assert_eq!(runtime.snapshot().playback.state, PlaybackStatus::Stopped);
         assert_eq!(runtime.store.read().session_info().total_samples, 0);
