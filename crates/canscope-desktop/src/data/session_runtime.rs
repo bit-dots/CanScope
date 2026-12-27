@@ -19,9 +19,9 @@ use canscope_dbc::{Dbc, DbcMessage};
 use parking_lot::RwLock;
 use thiserror::Error;
 
-const FRAME_LOG_LIMIT: usize = 200_000;
 const FRAME_LOG_CHUNK_CAPACITY: usize = 400;
 const FRAME_LOG_BYTES_PER_ROW_ESTIMATE: u64 = 256;
+const RUNTIME_MANAGED_CHART_BUDGET: u64 = u64::MAX;
 const MEMORY_PRESSURE_SAMPLE_INTERVAL: Duration = Duration::from_secs(1);
 const SYSTEM_MEMORY_PRESSURE_LOW_WATERMARK: u64 = 1024 * 1024 * 1024;
 const SYSTEM_MEMORY_PRESSURE_RECOVERY: u64 = 1_200 * 1024 * 1024;
@@ -126,8 +126,9 @@ pub struct FrameLog {
     transmitted_count: u64,
     error_count: u64,
     next_sequence: u64,
-    limit: usize,
     last_appended_timestamp: Option<f64>,
+    #[cfg(test)]
+    test_limit: Option<usize>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -158,8 +159,9 @@ impl Default for FrameLog {
             transmitted_count: 0,
             error_count: 0,
             next_sequence: 0,
-            limit: FRAME_LOG_LIMIT,
             last_appended_timestamp: None,
+            #[cfg(test)]
+            test_limit: None,
         }
     }
 }
@@ -198,8 +200,9 @@ impl FrameLog {
 
     #[cfg(test)]
     fn set_limit(&mut self, limit: usize) {
-        self.limit = limit.clamp(1, FRAME_LOG_LIMIT);
-        while self.len > self.limit {
+        let limit = limit.max(1);
+        self.test_limit = Some(limit);
+        while self.len > limit {
             self.evict_oldest();
         }
     }
@@ -263,7 +266,8 @@ impl FrameLog {
     }
 
     fn append_row(&mut self, mut row: FrameRow) {
-        if self.len >= self.limit {
+        #[cfg(test)]
+        if self.test_limit.is_some_and(|limit| self.len >= limit) {
             self.evict_oldest();
         }
         self.update_monitor_counts(row.frame.is_tx(), trace_record_is_error(&row.frame), true);
@@ -377,7 +381,7 @@ impl Default for SessionRuntime {
     fn default() -> Self {
         Self {
             store: Arc::new(RwLock::new(ChartDataStore::new(MemoryBudget::with_limit(
-                512 * 1024 * 1024,
+                RUNTIME_MANAGED_CHART_BUDGET,
             )))),
             driver: PlaybackDriver::default(),
             signals: Vec::new(),
@@ -951,11 +955,22 @@ impl SessionRuntime {
     }
 
     pub fn poll_memory_pressure(&mut self, now: Instant) -> Result<(), SessionRuntimeError> {
-        let Some(memory_pressure) = self.memory_pressure(now)? else {
-            return Ok(());
-        };
-        if memory_pressure {
+        if self.cache_used_bytes() >= self.cache_limit_bytes {
+            return self.enforce_cache_budget();
+        }
+        if self.memory_pressure(now)? == Some(true) {
             self.apply_memory_pressure_policy()?;
+        }
+        Ok(())
+    }
+
+    pub fn enforce_cache_budget(&mut self) -> Result<(), SessionRuntimeError> {
+        while self.cache_used_bytes() >= self.cache_limit_bytes {
+            let used_before = self.cache_used_bytes();
+            self.apply_memory_pressure_policy()?;
+            if self.cache_used_bytes() >= used_before {
+                break;
+            }
         }
         Ok(())
     }
@@ -969,7 +984,6 @@ impl SessionRuntime {
             || MemoryBudget::default_budget().total_limit_bytes,
             |limit| u64::from(limit.max(16)).saturating_mul(1024 * 1024),
         );
-        self.store.read().set_budget(budget);
         self.cache_full_policy = CacheFullPolicy::from_setting(&settings.full_policy);
         self.cache_limit_bytes = budget;
         self.memory_limit_mb = settings.memory_limit_mb;
@@ -985,25 +999,6 @@ impl SessionRuntime {
         }
         self.last_memory_pressure_sample = Some(now);
 
-        if let Some(limit_mb) = self.memory_limit_mb {
-            let rss = canscope_chartdata::current_process_rss_bytes()
-                .map_err(|message| SessionRuntimeError::MemoryPressure {
-                    metric: "current process RSS",
-                    message,
-                })?
-                .ok_or_else(|| SessionRuntimeError::MemoryPressure {
-                    metric: "current process RSS",
-                    message: "measurement unavailable".into(),
-                })?;
-            let limit_bytes = u64::from(limit_mb).saturating_mul(1024 * 1024);
-            return Ok(Some(self.update_memory_pressure_state(
-                rss,
-                limit_bytes,
-                limit_bytes.saturating_mul(9) / 10,
-                false,
-            )));
-        }
-
         let available = canscope_chartdata::available_system_memory_bytes()
             .map_err(|message| SessionRuntimeError::MemoryPressure {
                 metric: "available system memory",
@@ -1013,14 +1008,14 @@ impl SessionRuntime {
                 metric: "available system memory",
                 message: "measurement unavailable".into(),
             })?;
-        let budget = MemoryBudget::from_available_memory(available).total_limit_bytes;
-        self.store.read().set_budget(budget);
-        self.cache_limit_bytes = budget;
+        if self.memory_limit_mb.is_none() {
+            self.cache_limit_bytes =
+                MemoryBudget::from_available_memory(available).total_limit_bytes;
+        }
         Ok(Some(self.update_memory_pressure_state(
             available,
             SYSTEM_MEMORY_PRESSURE_LOW_WATERMARK,
             SYSTEM_MEMORY_PRESSURE_RECOVERY,
-            true,
         )))
     }
 
@@ -1029,18 +1024,11 @@ impl SessionRuntime {
         measured_bytes: u64,
         trigger_bytes: u64,
         recovery_bytes: u64,
-        low_value_means_pressure: bool,
     ) -> bool {
         self.memory_pressure_active = if self.memory_pressure_active {
-            if low_value_means_pressure {
-                measured_bytes <= recovery_bytes
-            } else {
-                measured_bytes >= recovery_bytes
-            }
-        } else if low_value_means_pressure {
-            measured_bytes < trigger_bytes
+            measured_bytes <= recovery_bytes
         } else {
-            measured_bytes >= trigger_bytes
+            measured_bytes < trigger_bytes
         };
         self.memory_pressure_active
     }
@@ -1330,6 +1318,22 @@ mod tests {
         }
     }
 
+    fn register_test_signal(runtime: &SessionRuntime) -> SeriesKey {
+        let key = SeriesKey {
+            bus_id: 0,
+            can_id: 0x100,
+            is_extended: false,
+            signal_name: "Speed".into(),
+        };
+        runtime
+            .store
+            .read()
+            .register(key.clone(), SeriesMeta::default())
+            .unwrap();
+        runtime.store.read().append(&key, &[(0.0, 1.0)]).unwrap();
+        key
+    }
+
     #[test]
     fn frame_log_monitor_counts_follow_eviction_and_clear() {
         let mut log = FrameLog::default();
@@ -1505,10 +1509,9 @@ mod tests {
 
         assert_eq!(
             runtime.store.read().session_info().budget_bytes,
-            16 * 1024 * 1024
+            RUNTIME_MANAGED_CHART_BUDGET
         );
         assert_eq!(runtime.cache_limit_bytes(), 16 * 1024 * 1024);
-        assert_eq!(runtime.frame_log.limit, FRAME_LOG_LIMIT);
         assert_eq!(runtime.memory_limit_mb, Some(16));
         assert!(matches!(
             runtime.cache_full_policy,
@@ -1519,25 +1522,64 @@ mod tests {
     #[test]
     fn cache_usage_combines_frame_log_with_curve_bytes_for_full_policy() {
         let mut runtime = SessionRuntime::default();
-        runtime.cache_limit_bytes = FRAME_LOG_BYTES_PER_ROW_ESTIMATE;
+        let key = register_test_signal(&runtime);
+        runtime.cache_limit_bytes = 1;
         runtime.cache_full_policy = CacheFullPolicy::ClearAll;
         runtime.frame_log.append_test_row(frame_log_row(0.0));
 
-        assert_eq!(runtime.cache_used_bytes(), FRAME_LOG_BYTES_PER_ROW_ESTIMATE);
+        assert!(runtime.cache_used_bytes() > FRAME_LOG_BYTES_PER_ROW_ESTIMATE);
         runtime.apply_memory_pressure_policy().unwrap();
         assert_eq!(runtime.frame_log.len(), 0);
+        assert_eq!(runtime.store.read().sample_count(&[key]), 0);
     }
 
     #[test]
-    fn manual_memory_pressure_uses_rss_threshold_and_hysteresis() {
+    fn stop_measurement_preserves_trace_and_curve_data_at_global_budget() {
         let mut runtime = SessionRuntime::default();
-        let limit = 100 * 1024 * 1024;
-        let recovery = limit * 9 / 10;
+        let key = register_test_signal(&runtime);
+        runtime.frame_log.append_test_row(frame_log_row(0.0));
+        runtime.cache_limit_bytes = 1;
+        runtime.cache_full_policy = CacheFullPolicy::StopMeasurement;
+        let now = Instant::now();
+        runtime.last_memory_pressure_sample = Some(now);
 
-        assert!(!runtime.update_memory_pressure_state(99 * 1024 * 1024, limit, recovery, false));
-        assert!(runtime.update_memory_pressure_state(limit, limit, recovery, false));
-        assert!(runtime.update_memory_pressure_state(recovery, limit, recovery, false));
-        assert!(!runtime.update_memory_pressure_state(recovery - 1, limit, recovery, false));
+        runtime.poll_memory_pressure(now).unwrap();
+
+        assert_eq!(runtime.frame_log().len(), 1);
+        assert_eq!(runtime.store.read().sample_count(&[key]), 1);
+    }
+
+    #[test]
+    fn evict_oldest_policy_applies_to_trace_and_curve_data_at_global_budget() {
+        let mut runtime = SessionRuntime::default();
+        let key = register_test_signal(&runtime);
+        for index in 0..5 {
+            runtime
+                .frame_log
+                .append_test_row(frame_log_row(index as f64));
+        }
+        runtime.cache_limit_bytes = 1;
+        runtime.cache_full_policy = CacheFullPolicy::EvictOldest;
+        let now = Instant::now();
+        runtime.last_memory_pressure_sample = Some(now);
+
+        runtime.poll_memory_pressure(now).unwrap();
+
+        assert!(runtime.frame_log().len() < 5);
+        assert_eq!(runtime.store.read().sample_count(&[key]), 0);
+    }
+
+    #[test]
+    fn frame_log_keeps_rows_beyond_legacy_fixed_limit() {
+        const LEGACY_FRAME_LOG_LIMIT: usize = 200_000;
+
+        let mut log = FrameLog::default();
+        for index in 0..=LEGACY_FRAME_LOG_LIMIT {
+            log.append_test_row(frame_log_row(index as f64));
+        }
+
+        assert_eq!(log.len(), LEGACY_FRAME_LOG_LIMIT + 1);
+        assert_eq!(log.first_sequence(), 0);
     }
 
     #[test]
@@ -1547,26 +1589,22 @@ mod tests {
         assert!(!runtime.update_memory_pressure_state(
             SYSTEM_MEMORY_PRESSURE_LOW_WATERMARK,
             SYSTEM_MEMORY_PRESSURE_LOW_WATERMARK,
-            SYSTEM_MEMORY_PRESSURE_RECOVERY,
-            true
+            SYSTEM_MEMORY_PRESSURE_RECOVERY
         ));
         assert!(runtime.update_memory_pressure_state(
             SYSTEM_MEMORY_PRESSURE_LOW_WATERMARK - 1,
             SYSTEM_MEMORY_PRESSURE_LOW_WATERMARK,
-            SYSTEM_MEMORY_PRESSURE_RECOVERY,
-            true
+            SYSTEM_MEMORY_PRESSURE_RECOVERY
         ));
         assert!(runtime.update_memory_pressure_state(
             SYSTEM_MEMORY_PRESSURE_RECOVERY,
             SYSTEM_MEMORY_PRESSURE_LOW_WATERMARK,
-            SYSTEM_MEMORY_PRESSURE_RECOVERY,
-            true
+            SYSTEM_MEMORY_PRESSURE_RECOVERY
         ));
         assert!(!runtime.update_memory_pressure_state(
             SYSTEM_MEMORY_PRESSURE_RECOVERY + 1,
             SYSTEM_MEMORY_PRESSURE_LOW_WATERMARK,
-            SYSTEM_MEMORY_PRESSURE_RECOVERY,
-            true
+            SYSTEM_MEMORY_PRESSURE_RECOVERY
         ));
     }
 
