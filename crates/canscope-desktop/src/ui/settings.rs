@@ -467,7 +467,7 @@ fn render_cache_settings(ui: &mut Ui, settings: &mut AppSettings) {
     let palette = crate::theme::palette(ui.ctx());
     settings_heading(ui, "数据缓存");
     ui.label(
-        egui::RichText::new("达到内存上限时，淘汰最旧的报文与曲线数据")
+        egui::RichText::new("Trace 报文与曲线采样共用内存预算，达到上限时按下方策略处理")
             .font(sans_font(11.0, 400))
             .color(palette.text_secondary),
     );
