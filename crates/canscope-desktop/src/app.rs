@@ -1425,10 +1425,14 @@ impl CanScopeApp {
         match config::save_settings(&settings) {
             Ok(()) => {
                 self.session.configure_cache(&settings.cache);
+                let cache_policy_error = self.session.enforce_cache_budget().err();
                 self.runtime_log_filter.update(&settings.log);
                 theme::apply_theme(&self.egui_ctx, settings.theme_preference);
                 self.state.settings = settings;
                 self.settings_draft = None;
+                if let Some(error) = cache_policy_error {
+                    self.show_project_error(format!("应用缓存预算策略失败：{error}"));
+                }
             }
             Err(error) => {
                 self.show_project_error(format!("保存设置失败：{error}"));
